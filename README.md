@@ -9,8 +9,9 @@ inputs, and a structured report. All plan state lives on disk
 - **Design:** [`DESIGN.md`](./DESIGN.md) — the full specification (concepts, state
   format, worker runner, conductor protocol, UI, git policy, experiment plan,
   milestones). Read this first.
-- **Status:** design agreed; implementation starts at milestone M0 (see
-  `DESIGN.md` §15).
+- **Status:** M0 (scaffold + plan store + recovery scan) and M1 (worker runner:
+  spawn, stream parse, guards, report extract, resume) implemented; milestones M2+
+  remain (see `DESIGN.md` §15).
 
 ## Layout
 
@@ -20,8 +21,15 @@ inputs, and a structured report. All plan state lives on disk
 
 ## Requirements
 
-- pi (`@earendil-works/pi-coding-agent`) — version pinned here once M1 verifies
-  the JSON event-stream shape against the installed pi.
+- pi (`@earendil-works/pi-coding-agent`) — **pinned: 0.84.2**.
+  Verified on that version (2026-08-19): `pi -p --mode json --session <absolute-path>`
+  creates the session file (auto-creating parent dirs) on first run and resumes it
+  (stable session id, entries appended) on later runs; JSON event stream emits
+  `session` / `agent_start` / `turn_*` / `message_start|update|end` / `agent_end`
+  with `message_update` carrying delta-only `assistantMessageEvent` + cumulative
+  top-level `usage`, and `tool_execution_start|end` for tool activity.
+  Worker stream parsing in `worker.ts` is defensive (unknown events ignored), but
+  re-verify on upgrade before bumping this pin.
 - A local OpenAI-compatible model server (developed against: unsloth server,
   Qwen 27B GGUF, 262k context) configured via `~/.pi/agent/models.json`.
 

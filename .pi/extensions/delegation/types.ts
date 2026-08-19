@@ -1,0 +1,111 @@
+/**
+ * PiDelegation — shared types (DESIGN.md §3, §6).
+ */
+
+export type PlanStatus = "active" | "complete" | "aborted";
+
+export type TaskStatus = "running" | "done" | "failed" | "cancelled" | "interrupted";
+
+/** Why a task did not finish cleanly. Null when status is "done" or "running". */
+export type FailureReason =
+	| "error" // process error / non-zero exit / LLM error
+	| "aborted" // user Esc (→ status "cancelled")
+	| "context_budget_exceeded"
+	| "max_turns"
+	| "loop_detected"
+	| null;
+
+export interface Usage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+}
+
+export const EMPTY_USAGE: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+export interface Task {
+	/** Sequential per plan: "t1", "t2", ... */
+	id: string;
+	title: string;
+	/** Full mission text as dispatched. */
+	mission: string;
+	/** Ids of tasks whose full report.md was attached to this worker. */
+	attachedReports: string[];
+	status: TaskStatus;
+	failureReason: FailureReason;
+	/** ≤ digestCapBytes. From report `### Digest` (or derived — see digestDerived). */
+	digest?: string;
+	/** True when the executor had to fall back (worker omitted `### Digest`). */
+	digestDerived?: boolean;
+	reportPath?: string;
+	sessionPath?: string;
+	// git bookkeeping (omitted/undefined when repo is not git or gitRecord is off)
+	preSha?: string;
+	postSha?: string;
+	dirtyAfter?: boolean;
+	changedFiles?: string[];
+	// telemetry
+	peakContextTokens?: number;
+	turns?: number;
+	usage?: Usage;
+	startedAt?: string;
+	endedAt?: string;
+}
+
+export interface Plan {
+	/** <YYYYMMDD-HHMMSS>-<goal slug, ≤3 words> */
+	id: string;
+	version: number;
+	goal: string;
+	/** Absolute path of the target repo (worker cwd). */
+	repo: string;
+	createdAt: string;
+	updatedAt: string;
+	status: PlanStatus;
+	/** Advisory ordered list of intended-but-undispatched task titles. */
+	outlook: string[];
+	tasks: Task[];
+}
+
+export interface DelegationConfig {
+	/** Context watchdog abort threshold per worker (usage.totalTokens). */
+	contextBudgetTokens: number;
+	/** Worker report cap (instructed in mission + enforced by truncate-and-flag). */
+	reportCapBytes: number;
+	/** Conductor digest cap. */
+	digestCapBytes: number;
+	/** Total attached report content per dispatch (default 4× report cap). */
+	maxAttachedReportBytes: number;
+	/** Per-worker turn cap. */
+	maxTurns: number;
+	/** Identical consecutive (toolName+args) calls → warn at this count. */
+	loopThresholdWarn: number;
+	/** Identical consecutive (toolName+args) calls → abort at this count. */
+	loopThresholdAbort: number;
+	/** Optional worker model override "provider/id"; null = inherit conductor. */
+	model: string | null;
+	/** Optional worker thinking level override; null = inherit conductor. */
+	thinking: string | null;
+	/** Record preSha/dirty state per task (requires a git repo). */
+	gitRecord: boolean;
+}
+
+export const DEFAULT_CONFIG: DelegationConfig = {
+	contextBudgetTokens: 96_000,
+	reportCapBytes: 8_192,
+	digestCapBytes: 1_536,
+	maxAttachedReportBytes: 32_768,
+	maxTurns: 60,
+	loopThresholdWarn: 3,
+	loopThresholdAbort: 5,
+	model: null,
+	thinking: null,
+	gitRecord: true,
+};
+
+export const IS_TERMINAL_PLAN = (p: Plan) => p.status === "complete" || p.status === "aborted";
+
+/** Tasks that can be re-run fresh or resumed via dispatch_task(resumeTaskId). */
+export const IS_RESUMABLE_TASK = (t: Task) =>
+	t.status === "failed" || t.status === "interrupted" || t.status === "cancelled";

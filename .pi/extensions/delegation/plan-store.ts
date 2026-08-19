@@ -1,0 +1,229 @@
+/**
+ * PiDelegation — plan store (DESIGN.md §5.4, §6.1, §10).
+ *
+ * Layout: ~/.pi/plans/<plan-id>/
+ *   plan.json            — atomically rewritten on every change
+ *   tasks/<id>/report.md
+ *   tasks/<id>/session.jsonl
+ *   final-report.md
+ */
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import type { Plan, Task } from "./types.ts";
+import { IS_TERMINAL_PLAN } from "./types.ts";
+
+// ---------------------------------------------------------------- paths
+
+export function plansDir(): string {
+	return path.join(os.homedir(), CONFIG_DIR_NAME, "plans");
+}
+
+export function planDir(planId: string): string {
+	return path.join(plansDir(), planId);
+}
+
+export function planJsonPath(planId: string): string {
+	return path.join(planDir(planId), "plan.json");
+}
+
+export function taskDir(planId: string, taskId: string): string {
+	return path.join(planDir(planId), "tasks", taskId);
+}
+
+export function reportPath(planId: string, taskId: string): string {
+	return path.join(taskDir(planId, taskId), "report.md");
+}
+
+export function sessionPath(planId: string, taskId: string): string {
+	return path.join(taskDir(planId, taskId), "session.jsonl");
+}
+
+// ---------------------------------------------------------------- ids
+
+export function newPlanId(goal: string): string {
+	const now = new Date();
+	const pad = (n: number) => String(n).padStart(2, "0");
+	const stamp =
+		`${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+		`-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+	const slug =
+		goal
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.split("-")
+			.filter(Boolean)
+			.slice(0, 3)
+			.join("-") || "plan";
+	return `${stamp}-${slug}`;
+}
+
+/** Next sequential task id in a plan: t1, t2, ... */
+export function nextTaskId(plan: Plan): string {
+	return `t${plan.tasks.length + 1}`;
+}
+
+// ---------------------------------------------------------------- atomic IO
+
+/**
+ * Atomic write: write to a temp file in the same directory, then rename over
+ * the target. A crash mid-write therefore never leaves a truncated plan.json.
+ */
+export function atomicWrite(file: string, data: string): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+	fs.writeFileSync(tmp, data, { encoding: "utf8" });
+	fs.renameSync(tmp, file);
+}
+
+/** Read + parse a plan.json. Returns null when missing or malformed. */
+export function loadPlan(planId: string): Plan | null {
+	try {
+		const raw = fs.readFileSync(planJsonPath(planId), "utf8");
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object" || !parsed.id || !Array.isArray(parsed.tasks)) return null;
+		return parsed as Plan;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Persist a plan atomically. Stamps updatedAt. Never throws for I/O on a
+ * healthy disk; callers may still catch for genuinely broken systems.
+ */
+export function savePlan(plan: Plan): void {
+	const json = JSON.stringify(plan, null, 2) + "\n";
+	atomicWrite(planJsonPath(plan.id), json);
+}
+
+export function ensureTaskDir(planId: string, taskId: string): void {
+	fs.mkdirSync(taskDir(planId, taskId), { recursive: true });
+}
+
+/** List all plans on disk (any repo), newest first. Malformed dirs are skipped. */
+export function listPlans(): Plan[] {
+	let entries: string[] = [];
+	try {
+		entries = fs.readdirSync(plansDir());
+	} catch {
+		return [];
+	}
+	const plans: Plan[] = [];
+	for (const entry of entries) {
+		const plan = loadPlan(entry);
+		if (plan) plans.push(plan);
+	}
+	plans.sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+	return plans;
+}
+
+/** Non-terminal plans (recovery affordance for plan_status / startup scan). */
+export function listRecoverablePlans(): Plan[] {
+	return listPlans().filter((p) => !IS_TERMINAL_PLAN(p));
+}
+
+// ---------------------------------------------------------------- mutations
+
+export function createPlan(goal: string, repo: string, outlook: string[], planId?: string): Plan {
+	// second-granular ids can collide on rapid successive plans → suffix -2, -3, ...
+	let id = planId ?? newPlanId(goal);
+	if (planId) {
+		if (fs.existsSync(planJsonPath(id))) throw new Error(`plan already exists: ${id}`);
+	} else {
+		const base = id;
+		let n = 2;
+		while (fs.existsSync(planJsonPath(id))) id = `${base}-${n++}`;
+	}
+	const now = new Date().toISOString();
+	const plan: Plan = {
+		id,
+		version: 1,
+		goal,
+		repo,
+		createdAt: now,
+		updatedAt: now,
+		status: "active",
+		outlook: [...outlook],
+		tasks: [],
+	};
+	if (fs.existsSync(planJsonPath(plan.id))) {
+		throw new Error(`plan already exists: ${plan.id}`);
+	}
+	fs.mkdirSync(planDir(plan.id), { recursive: true });
+	savePlan(plan);
+	return plan;
+}
+
+export function addTask(plan: Plan, task: Task): Plan {
+	plan.tasks.push(task);
+	savePlan(plan);
+	return plan;
+}
+
+export function updateTask(plan: Plan, taskId: string, patch: Partial<Task>): Plan {
+	const task = plan.tasks.find((t) => t.id === taskId);
+	if (!task) throw new Error(`unknown task: ${taskId}`);
+	Object.assign(task, patch);
+	savePlan(plan);
+	return plan;
+}
+
+/**
+ * Startup recovery scan (DESIGN.md §5.4 step 1): find every non-terminal plan
+ * with tasks still marked "running" (crash / kill / power loss) and mark them
+ * "interrupted". Returns the plans that were modified.
+ */
+export function recoverStalePlans(): Plan[] {
+	const changed: Plan[] = [];
+	for (const plan of listRecoverablePlans()) {
+		let dirty = false;
+		for (const task of plan.tasks) {
+			if (task.status === "running") {
+				task.status = "interrupted";
+				if (!task.endedAt) task.endedAt = new Date().toISOString();
+				dirty = true;
+			}
+		}
+		if (dirty) {
+			savePlan(plan);
+			changed.push(plan);
+		}
+	}
+	return changed;
+}
+
+/**
+ * Read the last assistant text from a worker session file (used to build a
+ * partial report / resume preamble after interruption). Session files are
+ * JSONL entry trees; defensively skip anything malformed.
+ */
+export function readLastAssistantText(sessionFile: string): string {
+	let raw = "";
+	try {
+		raw = fs.readFileSync(sessionFile, "utf8");
+	} catch {
+		return "";
+	}
+	let last = "";
+	for (const line of raw.split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			const entry = JSON.parse(line);
+			if (entry?.type !== "message") continue;
+			const msg = entry.message;
+			if (!msg || msg.role !== "assistant") continue;
+			const text = (msg.content ?? [])
+				.filter((c: { type?: string }) => c?.type === "text")
+				.map((c: { text?: string }) => c.text ?? "")
+				.join("");
+			if (text.trim()) last = text;
+		} catch {
+			// ignore malformed line
+		}
+	}
+	return last;
+}
