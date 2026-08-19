@@ -10,8 +10,12 @@ inputs, and a structured report. All plan state lives on disk
   format, worker runner, conductor protocol, UI, git policy, experiment plan,
   milestones). Read this first.
 - **Status:** M0 (scaffold + plan store + recovery scan) and M1 (worker runner:
-  spawn, stream parse, guards, report extract, resume) implemented; milestones M2+
-  remain (see `DESIGN.md` §15).
+  spawn, stream parse, guards, report extract, resume) implemented and verified;
+  milestones M2+ remain (see `DESIGN.md` §15).
+- **Handoff:** [`HANDOFF.md`](./HANDOFF.md) — current state, verified environment
+  facts, operational gotchas, and the M2 scope/checklist. Read this before
+  continuing work.
+- **Tests:** `node test/guards.test.mjs` — worker guard/abort unit tests (no LLM).
 
 ## Layout
 

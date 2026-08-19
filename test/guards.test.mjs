@@ -1,0 +1,196 @@
+/**
+ * PiDelegation — worker guard/abort unit tests (no LLM, no network).
+ *
+ * Run from anywhere:  node test/guards.test.mjs
+ *
+ * Uses pi's bundled jiti to load the extension's TS directly. Locate jiti via
+ * PI_JITI env var, or auto-derive from `which pi`.
+ */
+import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function findJiti() {
+	const candidates = [];
+	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
+	try {
+		const piBin = execFileSync("which", ["pi"], { encoding: "utf8" }).trim();
+		const real = fs.realpathSync(piBin); // → …/node_modules/@earendil-works/pi-coding-agent/dist/cli.js
+		candidates.push(
+			path.join(path.dirname(real), "..", "node_modules", "jiti", "lib", "jiti.mjs"),
+		);
+	} catch {
+		/* no pi on PATH */
+	}
+	candidates.push(
+		path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "jiti", "lib", "jiti.mjs"),
+	);
+	for (const c of candidates) {
+		if (c && fs.existsSync(c)) return c;
+	}
+	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
+}
+
+const { createJiti } = await import(pathToFileSafe(findJiti()));
+const jiti = createJiti(import.meta.url);
+const { runWorker } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+
+function pathToFileSafe(p) {
+	return new URL(`file://${p}`).href;
+}
+
+const CFG = {
+	contextBudgetTokens: 96000,
+	reportCapBytes: 8192,
+	digestCapBytes: 1536,
+	maxAttachedReportBytes: 32768,
+	maxTurns: 60,
+	loopThresholdWarn: 3,
+	loopThresholdAbort: 5,
+	model: null,
+	thinking: null,
+	gitRecord: true,
+};
+
+// Fake transport: emits scripted events, exits on abort or explicit finish.
+class FakeTransport {
+	constructor(script) {
+		this.script = script;
+		this.aborted = false;
+		this.running = true;
+		this.onEventCb = null;
+		this.onExitCb = null;
+	}
+	start(onEvent, onExit) {
+		this.onEventCb = onEvent;
+		this.onExitCb = onExit;
+		for (const ev of this.script) this.push(ev);
+		if (this.running) setTimeout(() => this.finish(0), 20); // clean-exit fallback
+	}
+	push(ev) {
+		this.onEventCb(ev);
+	}
+	abort() {
+		this.aborted = true;
+		if (this.running) this.finish(null);
+	}
+	finish(code) {
+		if (!this.running) return;
+		this.running = false;
+		this.onExitCb({ code, stderr: "" });
+	}
+}
+
+const base = { cwd: "/tmp", sessionPath: "/tmp/x.jsonl", name: "t", missionPrompt: "m", config: CFG };
+const usage = (total) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: total });
+const toolStart = (args) => ({ type: "tool_start", toolName: "bash", toolArgs: args, text: "→ bash" });
+
+let failures = 0;
+const check = (name, cond, extra = "") => {
+	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`);
+	if (!cond) failures++;
+};
+
+// 1. loop detector: 5× identical consecutive calls → loop_detected + abort
+{
+	const t = new FakeTransport([
+		{ type: "session", sessionId: "s1" },
+		toolStart({ command: "ls" }),
+		toolStart({ command: "ls" }),
+		toolStart({ command: "ls" }),
+		toolStart({ command: "ls" }),
+		toolStart({ command: "ls" }),
+	]);
+	const r = await runWorker({ ...base, transport: t });
+	check(
+		"loop-detector",
+		r.failureReason === "loop_detected" && t.aborted,
+		`reason=${r.failureReason} aborted=${t.aborted}`,
+	);
+}
+
+// 2. loop reset: alternating / different-args calls never trip
+{
+	const t = new FakeTransport([
+		toolStart({ command: "ls" }),
+		toolStart({ command: "pwd" }),
+		toolStart({ command: "ls" }),
+		toolStart({ command: "pwd" }),
+		toolStart({ command: "ls", extra: 1 }),
+		toolStart({ command: "ls", extra: 1 }),
+		toolStart({ command: "ls", extra: 1 }),
+		toolStart({ command: "ls", extra: 2 }),
+		{ type: "turn", turns: 1, finalText: "### Digest\n- ok" },
+	]);
+	const r = await runWorker({ ...base, transport: t });
+	check("loop-reset", r.failureReason === null && !t.aborted, `reason=${r.failureReason}`);
+}
+
+// 3. context watchdog: totalTokens > budget → context_budget_exceeded
+{
+	const t = new FakeTransport([
+		{ type: "turn", turns: 1, finalText: "x", usage: usage(50000) },
+		{ type: "text_delta", text: "working…", usage: usage(100001) },
+	]);
+	const r = await runWorker({ ...base, transport: t });
+	check(
+		"context-watchdog",
+		r.failureReason === "context_budget_exceeded" && t.aborted && r.peakContextTokens === 100001,
+		`reason=${r.failureReason} peak=${r.peakContextTokens}`,
+	);
+}
+
+// 4. turn cap: 3 assistant messages with maxTurns=2 → max_turns
+{
+	const evs = [];
+	for (let i = 0; i < 3; i++) evs.push({ type: "turn", turns: 1, finalText: `m${i}`, usage: usage(1000) });
+	const t = new FakeTransport(evs);
+	const r = await runWorker({ ...base, config: { ...CFG, maxTurns: 2 }, transport: t });
+	check("turn-cap", r.failureReason === "max_turns" && r.turns === 3 && t.aborted, `reason=${r.failureReason} turns=${r.turns}`);
+}
+
+// 5. user abort (signal) → failureReason "aborted", transport aborted
+{
+	const ac = new AbortController();
+	const t = new FakeTransport([{ type: "text_delta", text: "start" }]); // no exit on its own
+	const p = runWorker({ ...base, transport: t, signal: ac.signal });
+	setTimeout(() => ac.abort(), 10);
+	const r = await p;
+	check("user-abort", r.failureReason === "aborted" && t.aborted, `reason=${r.failureReason}`);
+}
+
+// 6. clean completion: finalText from message_end authoritative, usage summed
+{
+	const t = new FakeTransport([
+		{ type: "text_delta", text: "partial" },
+		{ type: "turn", turns: 1, finalText: "### Digest\n- done", usage: usage(1234) },
+		{ type: "turn", turns: 1, finalText: "### Digest\n- final text", usage: usage(2000) },
+	]);
+	const r = await runWorker({ ...base, transport: t });
+	check(
+		"clean-run",
+		r.failureReason === null &&
+			r.finalText === "### Digest\n- final text" &&
+			r.turns === 2 &&
+			r.peakContextTokens === 2000 &&
+			r.exitCode === 0,
+		`reason=${r.failureReason} final=${JSON.stringify(r.finalText)} turns=${r.turns}`,
+	);
+}
+
+// 7. process error: non-zero exit → error
+{
+	const t = new FakeTransport([]);
+	const p = runWorker({ ...base, transport: t });
+	setTimeout(() => t.finish(1), 5);
+	const r = await p;
+	check("process-error", r.failureReason === "error" && r.exitCode === 1, `reason=${r.failureReason}`);
+}
+
+console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);
+process.exit(failures === 0 ? 0 : 1);
