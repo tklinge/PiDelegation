@@ -2,40 +2,123 @@
  * PiDelegation — entry point (DESIGN.md §15).
  *
  * M0: startup recovery scan (marks stale "running" tasks "interrupted").
- * M1: worker runner + hidden /delegation-test command to exercise it.
- *
- * M2/M3 add the conductor tools (start_plan, dispatch_task, ...) and UI.
+ * M1: worker runner + hidden /delegation-test command (kept for dev use).
+ * M2: conductor tools (start_plan, dispatch_task, set_outlook, complete_plan,
+ *     plan_status) + conductor protocol injection (§8.2) + widget (§9.1).
  */
 
 import * as fs from "node:fs";
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { Plan, Task } from "./types.ts";
+import * as path from "node:path";
+import { Type } from "typebox";
+import type {
+	ExtensionAPI,
+	ExtensionCommandContext,
+	ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import type { DelegationConfig, Plan, Task } from "./types.ts";
 import { IS_RESUMABLE_TASK } from "./types.ts";
 import { loadConfig } from "./config.ts";
 import {
+	addTask,
+	completePlan,
 	createPlan,
 	ensureTaskDir,
+	listRecoverablePlans,
 	loadPlan,
 	nextTaskId,
 	readLastAssistantText,
 	recoverStalePlans,
 	reportPath,
-	savePlan,
 	sessionPath,
+	setOutlook,
 	updateTask,
 } from "./plan-store.ts";
+import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
 import { extractReport, gitStatusBlock, recordGitState, runWorker } from "./worker.ts";
+import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
+import {
+	clearPlanWidget,
+	dispatchRenderCall,
+	dispatchRenderResult,
+	formatDuration,
+	formatTokensK,
+	notifyUser,
+	setPlanWidget,
+	usageString,
+	type DispatchResultDetails,
+	type RunningInfo,
+} from "./ui.ts";
 
-// ---------------------------------------------------------------- concurrency lock
+// ---------------------------------------------------------------- session state
+
+// DESIGN.md §6.4: one active plan per pi session. In-memory per session
+// (extension instances are per-session); recovered from disk via
+// plan.ownerSession on session_start.
+let activePlanId: string | null = null;
+let piApi: ExtensionAPI | null = null;
 
 // DESIGN.md §4: the executor refuses a second dispatch while one is running.
-// In-memory per pi session (extension instances are per-session); plan.json on
-// disk is the durable source of truth (the recovery scan handles crashes).
+// Shared by the conductor tools and the /delegation-test command.
 const runningPlans = new Set<string>();
 const isBusy = (planId: string) => runningPlans.has(planId);
 
-// ---------------------------------------------------------------- output helpers
+function getActivePlan(): Plan | null {
+	if (!activePlanId) return null;
+	const plan = loadPlan(activePlanId);
+	return plan && plan.status === "active" ? plan : null;
+}
+
+function sessionFileOf(ctx: ExtensionContext | ExtensionCommandContext | undefined): string | null {
+	try {
+		return ctx?.sessionManager?.getSessionFile?.() ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/** Rebind (or clear) the in-memory active plan from disk for this session. */
+function refreshOwnership(ctx: ExtensionContext): void {
+	const sf = sessionFileOf(ctx);
+	activePlanId = sf ? (listRecoverablePlans().find((p) => p.ownerSession === sf)?.id ?? null) : null;
+}
+
+/**
+ * Keep the plan-driving tools active only while this session owns an active
+ * plan (DESIGN.md §8.2: no plan → minimal footprint). start_plan and
+ * plan_status stay active at all times (bootstrap + recovery affordance).
+ */
+function refreshPlanTools(): void {
+	if (!piApi) return;
+	try {
+		const names = new Set(piApi.getActiveTools());
+		const hasPlan = !!getActivePlan();
+		for (const tool of ["dispatch_task", "set_outlook", "complete_plan"]) {
+			if (hasPlan) names.add(tool);
+			else names.delete(tool);
+		}
+		piApi.setActiveTools([...names]);
+	} catch (err) {
+		console.error(`[delegation] refreshPlanTools failed: ${err}`);
+	}
+}
+
+function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Plan): void {
+	try {
+		pi.sendMessage(
+			{
+				customType: PROTOCOL_CUSTOM_TYPE,
+				content: conductorProtocolText(plan),
+				display: false,
+			},
+			{ deliverAs: "steer" },
+		);
+	} catch {
+		/* before_agent_start will (re)inject on the next run */
+	}
+}
+
+// ---------------------------------------------------------------- output helpers (commands)
 
 function makeLineSink(ctx: ExtensionCommandContext): (line: string) => void {
 	if (ctx.hasUI) {
@@ -56,23 +139,34 @@ function emit(ctx: ExtensionCommandContext, text: string): void {
 
 // ---------------------------------------------------------------- task execution
 
+export interface ExecuteTaskOptions {
+	plan: Plan;
+	task: Task;
+	model?: string;
+	thinking?: string;
+	/** User-abort signal (Esc in the conductor) → status "cancelled". */
+	signal?: AbortSignal;
+	/** Live tail line (already throttled by runWorker). */
+	onLine?: (line: string) => void;
+	/** Live telemetry (throttled ~1s): peak context + turns (for the widget). */
+	onStats?: (stats: { peakContextTokens: number; turns: number }) => void;
+	/** Pre-assembled mission prompt (resume preamble / attached reports). */
+	missionPromptOverride?: string;
+	/** Per-dispatch config overrides (DESIGN.md §8.1). */
+	overrides?: Partial<Pick<DelegationConfig, "contextBudgetTokens" | "maxTurns">>;
+}
+
 /**
  * Run (or resume) one task end-to-end: mark running, record git state, spawn
- * the worker, extract the report, persist plan + report files.
- *
- * @param missionPromptOverride resume preamble (WORKING STATE); otherwise the
- *   prompt is assembled from the task's stored mission.
+ * the worker, extract the report, persist plan + report files. Returns the
+ * updated task and the worker exit code. Never throws for worker failures —
+ * they are recorded on the task (DESIGN.md §5.2).
  */
-async function executeTask(
-	plan: Plan,
-	task: Task,
-	model: string | undefined,
-	thinking: string | undefined,
-	ctx: ExtensionCommandContext,
-	onLine: (line: string) => void,
-	missionPromptOverride?: string,
-): Promise<{ task: Task }> {
-	const cfg = loadConfig(plan.repo);
+async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exitCode: number | null }> {
+	const { plan, task } = opts;
+	const cfg: DelegationConfig = { ...loadConfig(plan.repo) };
+	if (opts.overrides?.contextBudgetTokens != null) cfg.contextBudgetTokens = opts.overrides.contextBudgetTokens;
+	if (opts.overrides?.maxTurns != null) cfg.maxTurns = opts.overrides.maxTurns;
 	const now = () => new Date().toISOString();
 
 	const preGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
@@ -84,7 +178,7 @@ async function executeTask(
 	});
 
 	const missionPrompt =
-		missionPromptOverride ??
+		opts.missionPromptOverride ??
 		buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission });
 
 	const result = await runWorker({
@@ -94,9 +188,11 @@ async function executeTask(
 		missionPrompt,
 		systemAppend: workerProtocol(cfg),
 		config: cfg,
-		model,
-		thinking,
-		onUpdate: onLine,
+		model: opts.model,
+		thinking: opts.thinking,
+		signal: opts.signal,
+		onUpdate: opts.onLine,
+		onStats: opts.onStats,
 	});
 
 	const extracted = extractReport(result.finalText, cfg);
@@ -140,25 +236,41 @@ async function executeTask(
 		endedAt: now(),
 	});
 
-	// telemetry for the demo/tool result
-	const icon = status === "done" ? "✓" : status === "cancelled" ? "↷" : "✗";
 	const doneTask = plan.tasks.find((t) => t.id === task.id)!;
-	const lines = [
-		`${icon} ${doneTask.id} [${status}${result.failureReason ? `: ${result.failureReason}` : ""}] ${doneTask.title}`,
-		`   turns ${result.turns} · ctx peak ${result.peakContextTokens} · exit ${result.exitCode}`,
-		`   digest: ${doneTask.digest?.split("\n").slice(0, 3).join(" ") ?? "(none)"}`,
-	];
-	if (doneTask.digestDerived) lines.push("   ⚠ digest derived (worker omitted `### Digest`)");
-	lines.push(`   report: ${doneTask.reportPath}`);
-	lines.push(`   session: ${doneTask.sessionPath}`);
-	lines.push(`   plan: ${plan.id}`);
-	emit(ctx, lines.join("\n"));
-	return { task: doneTask };
+	return { task: doneTask, exitCode: result.exitCode };
+}
+
+// ---------------------------------------------------------------- conductor result text
+
+function nextStepNudge(plan: Plan): string {
+	const done = plan.tasks.filter((t) => t.status === "done").length;
+	return `Plan ${plan.id} active: ${plan.outlook.length} outlook item(s), ${done}/${plan.tasks.length} task(s) done, 0 running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying.`;
+}
+
+/** Full tool result text for a finished dispatch (what the conductor LLM reads). */
+function formatDispatchResult(plan: Plan, t: Task): string {
+	const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
+	const lines: string[] = [];
+	lines.push(`${icon} ${t.id} "${t.title}" — ${t.status}${t.failureReason ? ` (${t.failureReason})` : ""}`);
+	if (t.digest) lines.push(`Digest${t.digestDerived ? " (derived — worker omitted `### Digest`)" : ""}:\n${t.digest}`);
+	lines.push(`changed files: ${t.changedFiles?.length ? t.changedFiles.join(", ") : "none"}`);
+	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
+	if (t.reportPath) lines.push(`report: ${t.reportPath}`);
+	if (t.sessionPath) lines.push(`worker session: ${t.sessionPath} (resume with resumeTaskId="${t.id}")`);
+	if (t.status !== "done") {
+		lines.push(
+			`Failure decision is yours: re-run fresh (sharpen the mission), resume via resumeTaskId="${t.id}", re-scope, or drop from the outlook — say what you chose.`,
+		);
+	}
+	lines.push(nextStepNudge(plan));
+	return lines.join("\n");
 }
 
 // ---------------------------------------------------------------- entry
 
 export default function (pi: ExtensionAPI) {
+	piApi = pi;
+
 	// M0: startup recovery scan (DESIGN.md §5.4 step 1)
 	pi.on("session_start", (_event, ctx) => {
 		let changed;
@@ -175,10 +287,28 @@ export default function (pi: ExtensionAPI) {
 						`${p.id} (${p.repo}) — ${p.tasks.filter((t) => t.status === "interrupted").length} interrupted task(s)`,
 				)
 				.join("; ");
-			if (ctx.hasUI) ctx.ui.notify(`Recovery: marked stale running tasks interrupted — ${summary}`, "info");
-			else console.log(`[delegation] recovery: ${summary}`);
+			notifyUser(ctx, `Recovery: marked stale running tasks interrupted — ${summary}`, "info");
+		}
+		// M2: rebind ownership + widget + plan-tool visibility for this session
+		try {
+			refreshOwnership(ctx);
+			const plan = getActivePlan();
+			if (plan) setPlanWidget(ctx, plan, null);
+			else clearPlanWidget(ctx);
+			refreshPlanTools();
+		} catch (err) {
+			console.error(`[delegation] session_start setup failed: ${err}`);
 		}
 	});
+
+	// M2: (re)inject the conductor protocol when compaction removed it (§8.2)
+	pi.on("before_agent_start", (_event, ctx) => {
+		const plan = getActivePlan();
+		if (!plan) return undefined;
+		return protocolInjection(ctx, plan);
+	});
+
+	registerTools(pi);
 
 	// M1: hidden dev command to exercise the worker runner.
 	//   /delegation-test <mission>              fresh run (scratch plan in ~/.pi/plans)
@@ -188,7 +318,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Dev: exercise the delegation worker runner (PiDelegation M1)",
 		handler: async (args, ctx) => {
 			try {
-			await runDelegationTest(args, ctx);
+				await runDelegationTest(args, ctx);
 			} catch (err) {
 				const e = err instanceof Error ? err : new Error(String(err));
 				console.error(`[delegation-test] ${e.stack ?? e.message}`);
@@ -198,88 +328,451 @@ export default function (pi: ExtensionAPI) {
 	});
 }
 
-async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Promise<void> {
-	const argStr = args.trim();
-	if (!argStr) {
-		emit(ctx, "Usage: /delegation-test <mission> | /delegation-test --resume <planId>[:tN]");
-		return;
-		}
-	{
+// ---------------------------------------------------------------- tools (§8.1)
 
-			const onLine = makeLineSink(ctx);
-			const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-
-			const resumeMatch = argStr.match(/^--resume\s+(\S+)(?::(t\d+))?$/);
-			if (resumeMatch) {
-				const [, planArg, taskArg] = resumeMatch;
-				const plan = loadPlan(planArg);
-				if (!plan) {
-					emit(ctx, `No such plan: ${planArg}`);
-					return;
-				}
-				const task = taskArg
-					? plan.tasks.find((t) => t.id === taskArg)
-					: [...plan.tasks].reverse().find((t) => IS_RESUMABLE_TASK(t));
-				if (!task) {
-					emit(
-						ctx,
-						`Plan ${plan.id} has no resumable task${taskArg ? ` ${taskArg}` : ""} (statuses: ${plan.tasks
-							.map((t) => `${t.id}:${t.status}`)
-							.join(", ") || "empty"})`,
-					);
-					return;
-				}
-				const partial = readLastAssistantText(task.sessionPath!);
-				const prompt = buildMissionPrompt({
-					taskId: task.id,
-					title: task.title,
-					mission: task.mission,
-					workingState: {
-						resumedTaskId: task.id,
-						resumedTaskStatus: task.status,
-						partialReport: partial,
-						gitState: gitStatusBlock(plan.repo),
+function registerTools(pi: ExtensionAPI): void {
+	pi.registerTool({
+		name: "start_plan",
+		label: "Start Plan",
+		description:
+			"Start a delegation plan in this session: creates ~/.pi/plans/<id>/plan.json with a goal, target repo and an advisory outlook. One active plan per session. Workers then run one at a time via dispatch_task.",
+		promptSnippet: "Start a delegation plan for this session (goal + advisory outlook)",
+		promptGuidelines: [
+			"Use start_plan to begin delegated multi-task work (one active plan per session); advance it with dispatch_task.",
+		],
+		parameters: Type.Object({
+			goal: Type.String({ description: "What the plan accomplishes (1-2 sentences)" }),
+			repo: Type.Optional(
+				Type.String({ description: "Absolute path of the target repo (default: current working directory)" }),
+			),
+			outlook: Type.Optional(
+				Type.Array(Type.String(), {
+					description: "Advisory ordered list of intended task titles (~5-20 short titles); not a contract",
+				}),
+			),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const sf = sessionFileOf(ctx);
+			const existing = sf ? listRecoverablePlans().find((p) => p.ownerSession === sf) : undefined;
+			if (existing) {
+				throw new Error(
+					`This session already owns active plan ${existing.id} — advance it with plan_status / dispatch_task (one active plan per session, DESIGN.md §6.4).`,
+				);
+			}
+			const repo = params.repo ? path.resolve(ctx.cwd, params.repo) : ctx.cwd;
+			if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) {
+				throw new Error(`repo not found or not a directory: ${repo}`);
+			}
+			const plan = createPlan(params.goal, repo, params.outlook ?? [], undefined, sf ?? undefined);
+			activePlanId = plan.id;
+			refreshPlanTools();
+			setPlanWidget(ctx, plan, null);
+			injectProtocolMessage(pi, ctx, plan);
+			notifyUser(ctx, `Plan ${plan.id} started (${plan.outlook.length} outlook items, repo ${repo})`, "info");
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Plan ${plan.id} created (repo: ${repo}).\n` +
+							`outlook (${plan.outlook.length}): ${plan.outlook.join(" · ") || "(none)"}\n` +
+							`Now dispatch the first task: dispatch_task(mission=...) — the mission must name exact file paths and acceptance criteria. One task at a time (serial).`,
 					},
-				});
-				if (isBusy(plan.id)) {
-					emit(ctx, `Plan ${plan.id} already has a running task — wait for it to finish (DESIGN.md §4).`);
-					return;
+				],
+				details: { planId: plan.id, repo, outlook: plan.outlook },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "dispatch_task",
+		label: "Dispatch Task",
+		description:
+			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path.",
+		promptSnippet: "Run one worker task serially on the active plan (long-running)",
+		promptGuidelines: [
+			"dispatch_task missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters.",
+			"Run exactly one dispatch_task at a time; after each result decide: next task / set_outlook / ask the user / complete_plan.",
+		],
+		parameters: Type.Object({
+			mission: Type.String({
+				description: "Full mission text: exact file paths, what to do, acceptance criteria",
+			}),
+			title: Type.Optional(Type.String({ description: "Short task title (default: first words of the mission)" })),
+			attachReports: Type.Optional(
+				Type.Array(Type.String(), { description: 'Task ids whose full report.md to attach (e.g. ["t1"])' }),
+			),
+			resumeTaskId: Type.Optional(
+				Type.String({ description: 'Resume a failed/interrupted/cancelled task (e.g. "t2") with its worker session' }),
+			),
+			contextBudgetTokens: Type.Optional(
+				Type.Number({ description: "Per-task context watchdog override (abort threshold)" }),
+			),
+			maxTurns: Type.Optional(Type.Number({ description: "Per-task turn cap override" })),
+		}),
+		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+			const plan = getActivePlan();
+			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
+			if (isBusy(plan.id)) {
+				throw new Error(`Plan ${plan.id} already has a running task — wait for it to finish (serial execution, DESIGN.md §4).`);
+			}
+			const cfg = loadConfig(plan.repo);
+
+			// attach reports (full report.md; total capped, DESIGN.md §7.3)
+			const attached: AttachedReport[] = [];
+			if (params.attachReports?.length) {
+				let totalBytes = 0;
+				for (const id of params.attachReports) {
+					const t = plan.tasks.find((x) => x.id === id);
+					if (!t?.reportPath || !fs.existsSync(t.reportPath)) {
+						throw new Error(
+							`attachReports: unknown task or missing report "${id}" (tasks: ${plan.tasks.map((x) => x.id).join(", ") || "none"})`,
+						);
+					}
+					const content = fs.readFileSync(t.reportPath, "utf8");
+					totalBytes += Buffer.byteLength(content, "utf8");
+					attached.push({ taskId: t.id, title: t.title, content });
 				}
-				runningPlans.add(plan.id);
-				emit(ctx, `▶ ${plan.id} ${task.id}: resuming worker (session ${task.sessionPath})…`);
-				try {
-					await executeTask(plan, task, model, ctx.thinkingLevel, ctx, onLine, prompt);
-				} finally {
-					runningPlans.delete(plan.id);
-					if (ctx.hasUI) ctx.ui.setStatus("delegation", undefined);
+				if (totalBytes > cfg.maxAttachedReportBytes) {
+					throw new Error(
+						`Dispatch rejected: attached reports total ${totalBytes} bytes, exceeding maxAttachedReportBytes ${cfg.maxAttachedReportBytes}. Remove attachments or split the work across tasks.`,
+					);
 				}
-				return;
 			}
 
-			const mission = argStr;
-			const plan = createPlan("delegation test", ctx.cwd, []);
+			// resume preamble (DESIGN.md §5.3) + dirty-tree communication (§10)
+			const workingState: WorkingState | undefined = (() => {
+				const gitState = cfg.gitRecord ? gitStatusBlock(plan.repo) : "";
+				if (params.resumeTaskId) {
+					const t = plan.tasks.find((x) => x.id === params.resumeTaskId);
+					if (!t) throw new Error(`resumeTaskId: unknown task "${params.resumeTaskId}"`);
+					if (!IS_RESUMABLE_TASK(t)) {
+						throw new Error(
+							`resumeTaskId: task ${t.id} is "${t.status}" — only failed/interrupted/cancelled tasks can be resumed; dispatch a fresh task to re-run.`,
+						);
+					}
+					return {
+						resumedTaskId: t.id,
+						resumedTaskStatus: t.status,
+						partialReport: t.sessionPath ? readLastAssistantText(t.sessionPath) : "",
+						gitState,
+					};
+				}
+				return gitState ? { gitState } : undefined;
+			})();
+
 			const taskId = nextTaskId(plan);
 			const task: Task = {
 				id: taskId,
-				title: mission.split(/\s+/).slice(0, 8).join(" "),
-				mission,
-				attachedReports: [],
+				title: params.title ?? params.mission.split(/\s+/).slice(0, 8).join(" "),
+				mission: params.mission,
+				attachedReports: attached.map((a) => a.taskId),
 				status: "running",
 				failureReason: null,
 				reportPath: reportPath(plan.id, taskId),
 				sessionPath: sessionPath(plan.id, taskId),
 			};
 			ensureTaskDir(plan.id, taskId);
-			plan.tasks.push(task);
-			savePlan(plan);
+			addTask(plan, task);
+
+			const missionPrompt = buildMissionPrompt({
+				taskId,
+				title: task.title,
+				mission: params.mission,
+				attachedReports: attached.length > 0 ? attached : undefined,
+				workingState,
+			});
+
+			const startedAtMs = Date.now();
+			const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0 };
+			let lastWidgetUpdate = 0;
+			setPlanWidget(ctx, plan, running);
+			notifyUser(ctx, `▶ ${plan.id} ${taskId} "${task.title}" started (cwd ${plan.repo})`, "info");
 
 			runningPlans.add(plan.id);
-			emit(ctx, `▶ ${plan.id} ${task.id}: running worker (cwd ${plan.repo})…`);
 			try {
-				await executeTask(plan, task, model, ctx.thinkingLevel, ctx, onLine);
+				const { task: doneTask } = await executeTask({
+					plan,
+					task,
+					model,
+					thinking: ctx.thinkingLevel,
+					signal,
+					onLine: (line) => {
+						// live tail on the tool row (TUI) + console fallback (print/json)
+						try {
+							onUpdate?.({ content: [{ type: "text", text: line }] });
+						} catch {
+							/* ignore */
+						}
+						if (!ctx.hasUI && (line.startsWith("→") || line.startsWith("✗") || line.startsWith("⚠"))) {
+							console.log(`  ${line}`);
+						}
+					},
+					onStats: (stats) => {
+						running.peakContextTokens = stats.peakContextTokens;
+						const now = Date.now();
+						if (now - lastWidgetUpdate >= 2000) {
+							lastWidgetUpdate = now;
+							setPlanWidget(ctx, plan, running);
+						}
+					},
+					missionPromptOverride: missionPrompt,
+					overrides: {
+						contextBudgetTokens: params.contextBudgetTokens,
+						maxTurns: params.maxTurns,
+					},
+				});
+
+				setPlanWidget(ctx, plan, null);
+				if (doneTask.status !== "done") {
+					notifyUser(
+						ctx,
+						`Task ${doneTask.id} ${doneTask.status}${doneTask.failureReason ? ` (${doneTask.failureReason})` : ""} — ${plan.id}`,
+						"warning",
+					);
+				}
+				const details: DispatchResultDetails = {
+					status: doneTask.status,
+					failureReason: doneTask.failureReason,
+					taskId: doneTask.id,
+					title: doneTask.title,
+					digest: doneTask.digest,
+					digestDerived: doneTask.digestDerived,
+					changedFiles: doneTask.changedFiles,
+					turns: doneTask.turns,
+					peakContextTokens: doneTask.peakContextTokens,
+					usage: doneTask.usage,
+					reportPath: doneTask.reportPath,
+					durationMs: Date.now() - startedAtMs,
+				};
+				return {
+					content: [{ type: "text", text: formatDispatchResult(plan, doneTask) }],
+					details,
+				};
 			} finally {
 				runningPlans.delete(plan.id);
-				if (ctx.hasUI) ctx.ui.setStatus("delegation", undefined);
 			}
+		},
+		renderCall: dispatchRenderCall,
+		renderResult: dispatchRenderResult,
+	});
+
+	pi.registerTool({
+		name: "set_outlook",
+		label: "Set Outlook",
+		description:
+			"Replace the advisory outlook (ordered list of intended-but-undispatched task titles) of the active plan. The outlook is advisory — progress insight and re-briefing, not a contract.",
+		promptSnippet: "Replace the advisory outlook list of the active plan",
+		promptGuidelines: [
+			"Use set_outlook when reality diverges from the plan's intended task list (add, drop, reorder, rename).",
+		],
+		parameters: Type.Object({
+			titles: Type.Array(Type.String(), { description: "New ordered list of intended task titles (replaces the outlook)" }),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const plan = getActivePlan();
+			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
+			setOutlook(plan, params.titles);
+			setPlanWidget(ctx, plan, null);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Outlook replaced with ${params.titles.length} item(s): ${params.titles.join(" · ") || "(none)"}\n${nextStepNudge(plan)}`,
+					},
+				],
+				details: { outlook: params.titles },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "complete_plan",
+		label: "Complete Plan",
+		description:
+			"Complete the active plan: writes final-report.md (summary + per-task index with digests + aggregated 'Needs Decision' items + git log --stat of plan commits), sets status complete, clears the widget. Review gate (protocol): independently verify the cumulative diff, run the repo's checks, and resolve or explicitly defer each task's 'Needs Decision' items BEFORE calling this.",
+		promptSnippet: "Complete the active plan and write final-report.md (verify first)",
+		promptGuidelines: [
+			"Use complete_plan only after independently verifying the cumulative diff and the repo's checks, and after resolving or deferring every task's 'Needs Decision' items.",
+		],
+		parameters: Type.Object({
+			summary: Type.String({
+				description: "Final summary: what was done, what was verified and how, what remains open",
+			}),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const plan = getActivePlan();
+			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
+			if (isBusy(plan.id)) throw new Error("A task is still running — wait for it to finish before completing the plan.");
+			const finalReport = completePlan(plan, params.summary);
+			activePlanId = null;
+			refreshPlanTools();
+			clearPlanWidget(ctx);
+			notifyUser(ctx, `Plan ${plan.id} completed — ${finalReport}`, "info");
+			const notDone = plan.tasks.filter((t) => t.status !== "done").length;
+			return {
+				content: [
+					{
+						type: "text",
+						text:
+							`Plan ${plan.id} complete.\nfinal report: ${finalReport}` +
+							(notDone > 0
+								? `\n⚠ ${notDone} task(s) ended in a non-done state — make sure the user knows what that means for the goal.`
+								: "") +
+							`\nNow tell the user: what was accomplished, what you verified and how, and anything still open.`,
+					},
+				],
+				details: { planId: plan.id, finalReport, tasks: plan.tasks.length, notDone },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "plan_status",
+		label: "Plan Status",
+		description:
+			"Read-only state of the active delegation plan (goal, repo, task log with digests, outlook, counts, git state) plus any stale/interrupted plans found on disk (recovery affordance).",
+		promptSnippet: "Show active delegation plan state and recoverable plans",
+		promptGuidelines: ["Use plan_status to re-brief on plan progress or to find recoverable plans after a restart."],
+		parameters: Type.Object({}),
+		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+			const plan = getActivePlan();
+			const lines: string[] = [];
+			if (plan) {
+				const done = plan.tasks.filter((t) => t.status === "done").length;
+				const notDone = plan.tasks.filter((t) => t.status !== "done" && t.status !== "running").length;
+				lines.push(`Active plan: ${plan.id}`);
+				lines.push(`goal: ${plan.goal}`);
+				lines.push(`repo: ${plan.repo}`);
+				const git = recordGitState(plan.repo);
+				if (git.isGit) lines.push(`git: HEAD ${git.preSha ?? "?"} · dirty: ${git.dirty ? "yes" : "no"}`);
+				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
+				for (const t of plan.tasks) {
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}`);
+					if (t.digest) {
+						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
+						if (firstBullet) lines.push(`      ${firstBullet}`);
+					}
+				}
+				lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.join(" · ") || "none"}`);
+				lines.push(nextStepNudge(plan));
+			} else {
+				lines.push("No active plan in this session (start one with start_plan).");
+				const stale = listRecoverablePlans();
+				if (stale.length > 0) {
+					lines.push("Non-terminal plans on disk (recovery affordance):");
+					for (const p of stale) {
+						const age = formatDuration(Date.now() - new Date(p.updatedAt).getTime());
+						const interrupted = p.tasks.filter((t) => t.status === "interrupted").length;
+						lines.push(
+							`  ${p.id} — ${p.goal} — repo ${p.repo} — ${p.tasks.length} task(s), ${interrupted} interrupted — updated ${age} ago${p.ownerSession ? ` — owner session: ${p.ownerSession}` : ""}`,
+						);
+					}
+					lines.push("A session that owns such a plan (matching owner session) can drive it again; otherwise start a fresh plan.");
+				}
+			}
+			return { content: [{ type: "text", text: lines.join("\n") }], details: {} };
+		},
+	});
+}
+
+// ---------------------------------------------------------------- M1 dev command
+
+async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Promise<void> {
+	const argStr = args.trim();
+	if (!argStr) {
+		emit(ctx, "Usage: /delegation-test <mission> | /delegation-test --resume <planId>[:tN]");
+		return;
 	}
+
+	const onLine = makeLineSink(ctx);
+	const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+
+	const resumeMatch = argStr.match(/^--resume\s+(\S+)(?::(t\d+))?$/);
+	if (resumeMatch) {
+		const [, planArg, taskArg] = resumeMatch;
+		const plan = loadPlan(planArg);
+		if (!plan) {
+			emit(ctx, `No such plan: ${planArg}`);
+			return;
+		}
+		const task = taskArg
+			? plan.tasks.find((t) => t.id === taskArg)
+			: [...plan.tasks].reverse().find((t) => IS_RESUMABLE_TASK(t));
+		if (!task) {
+			emit(
+				ctx,
+				`Plan ${plan.id} has no resumable task${taskArg ? ` ${taskArg}` : ""} (statuses: ${plan.tasks
+					.map((t) => `${t.id}:${t.status}`)
+					.join(", ") || "empty"})`,
+			);
+			return;
+		}
+		const partial = task.sessionPath ? readLastAssistantText(task.sessionPath) : "";
+		const prompt = buildMissionPrompt({
+			taskId: task.id,
+			title: task.title,
+			mission: task.mission,
+			workingState: {
+				resumedTaskId: task.id,
+				resumedTaskStatus: task.status,
+				partialReport: partial,
+				gitState: gitStatusBlock(plan.repo),
+			},
+		});
+		if (isBusy(plan.id)) {
+			emit(ctx, `Plan ${plan.id} already has a running task — wait for it to finish (DESIGN.md §4).`);
+			return;
+		}
+		runningPlans.add(plan.id);
+		emit(ctx, `▶ ${plan.id} ${task.id}: resuming worker (session ${task.sessionPath})…`);
+		try {
+			const { task: doneTask } = await executeTask({ plan, task, model, thinking: ctx.thinkingLevel, onLine, missionPromptOverride: prompt });
+			emitTaskOutcome(ctx, plan, doneTask);
+		} finally {
+			runningPlans.delete(plan.id);
+			if (ctx.hasUI) ctx.ui.setStatus("delegation", undefined);
+		}
+		return;
+	}
+
+	const mission = argStr;
+	const plan = createPlan("delegation test", ctx.cwd, []);
+	const taskId = nextTaskId(plan);
+	const task: Task = {
+		id: taskId,
+		title: mission.split(/\s+/).slice(0, 8).join(" "),
+		mission,
+		attachedReports: [],
+		status: "running",
+		failureReason: null,
+		reportPath: reportPath(plan.id, taskId),
+		sessionPath: sessionPath(plan.id, taskId),
+	};
+	ensureTaskDir(plan.id, taskId);
+	addTask(plan, task);
+
+	runningPlans.add(plan.id);
+	emit(ctx, `▶ ${plan.id} ${task.id}: running worker (cwd ${plan.repo})…`);
+	try {
+		const { task: doneTask } = await executeTask({ plan, task, model, thinking: ctx.thinkingLevel, onLine });
+		emitTaskOutcome(ctx, plan, doneTask);
+	} finally {
+		runningPlans.delete(plan.id);
+		if (ctx.hasUI) ctx.ui.setStatus("delegation", undefined);
+	}
+}
+
+function emitTaskOutcome(ctx: ExtensionCommandContext, plan: Plan, doneTask: Task): void {
+	const icon = doneTask.status === "done" ? "✓" : doneTask.status === "cancelled" ? "↷" : "✗";
+	const lines = [
+		`${icon} ${doneTask.id} [${doneTask.status}${doneTask.failureReason ? `: ${doneTask.failureReason}` : ""}] ${doneTask.title}`,
+		`   turns ${doneTask.turns ?? 0} · ctx peak ${doneTask.peakContextTokens ?? 0}`,
+		`   digest: ${doneTask.digest?.split("\n").slice(0, 3).join(" ") ?? "(none)"}`,
+	];
+	if (doneTask.digestDerived) lines.push("   ⚠ digest derived (worker omitted `### Digest`)");
+	lines.push(`   report: ${doneTask.reportPath}`);
+	lines.push(`   session: ${doneTask.sessionPath}`);
+	lines.push(`   plan: ${plan.id}`);
+	emit(ctx, lines.join("\n"));
 }

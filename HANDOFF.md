@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (small; read top to bottom: types → config →
 > plan-store → prompts → worker → index).
 
-## State (as of commit `4beb7e3`)
+## State (as of commit `4beb7e3` + M2)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -17,7 +17,30 @@
   verified-and-finished instead of redoing work), `max_turns` guard live, plus
   fake-transport unit tests for every guard (`test/guards.test.mjs`, run with
   `node test/guards.test.mjs` — no LLM needed).
-- **M2 is next.** M3 (UI), M4 (handoffs/review drill), M5 (pilot) remain.
+- **M2 done & verified:** conductor tools (DESIGN.md §8): `start_plan`,
+  `dispatch_task` (attachReports w/ byte cap, resumeTaskId, per-dispatch
+  contextBudgetTokens/maxTurns overrides, Esc→signal→cancelled wiring, serial
+  lock shared with /delegation-test), `set_outlook`, `complete_plan` (writes
+  `final-report.md`: summary + per-task index w/ digests + aggregated
+  "Needs Decision" + `git log --stat --grep "plan <id>"`), `plan_status` (active
+  plan + stale plans on disk). Conductor protocol message
+  (`customType: "delegation-protocol"`, display off): injected via
+  `pi.sendMessage(deliverAs: "steer")` at plan start AND re-injected in
+  `before_agent_start` if compaction removed it; no plan → zero footprint
+  (plan-driving tools also dynamically deactivated via `setActiveTools`).
+  Widget (§9.1): `⏳ <slug> · n done · m planned · [tN running 2m13s · ctx 41k | idle]`,
+  live-updated (throttled 2s via new `runWorker` `onStats` callback), cleared on
+  complete. Notifications: plan start/complete, task failure (warning).
+  Minimal `dispatch_task` renderCall/renderResult (TUI; full live renderer is M3).
+  Verification: scripted 3-task plan in a fresh scratch repo driven by the local
+  Qwen as conductor in one print run — t1 done, t2 forced `max_turns` failure
+  (per-dispatch `maxTurns=1`), fresh re-dispatch t3 done, t4 done,
+  `complete_plan`; plan.json + final-report.md + partial failure report all per
+  spec (demo artifacts: `~/.pi/plans/20260819-160215-m2-verification-three/`).
+  New no-LLM test: `node test/tools.test.mjs` (fake ExtensionAPI, fake HOME,
+  full plan lifecycle + protocol injection, 20 checks).
+- **M3 is next** (UI: /plan overlay, rich tool-row rendering). M4 (handoffs/
+  review drill), M5 (pilot) remain.
 
 ## Environment facts (verified against pi 0.84.2 — pinned in README)
 
@@ -66,13 +89,31 @@
    (esp. `registerTool` incl. `promptSnippet`/`promptGuidelines`, `sendMessage`,
    `before_agent_start` message injection, widgets). Bundled
    `examples/extensions/subagent/index.ts` is the worker-spawn pattern we reused.
-7. **Demo artifacts** from M1 verification live in `~/.pi/plans/`
-   (`20260819-*` plans: one done, one kill→interrupted→resumed, one
-   max_turns-failed) — useful as format reference; feel free to delete.
-8. **Workers run with `--no-extensions`** (deliberate, in `JsonTransport`): no
-   recursion into the delegation extension, no project-trust prompt hangs.
+7. **pi internals verified for M2** (dist, 0.84.2): `setActiveTools` updates
+   `agent.state.tools`, and `prepareNextTurnWithContext` re-slices it for every
+   LLM call — tools enabled mid-run (e.g. `dispatch_task` after `start_plan`)
+   are callable in the *same* agent run. The system prompt's "Available tools"
+   text is NOT re-rendered mid-run (stale snippets are cosmetic; tool schemas +
+   descriptions are live). `pi.sendMessage({deliverAs:"steer"})` from inside a
+   tool's `execute` works and lands as a `custom_message` entry before the next
+   LLM call.
+8. **Standalone jiti tests needing `typebox`/`pi-tui`** (see
+   `test/tools.test.mjs`): alias `typebox` →
+   `…/pi-coding-agent/node_modules/typebox/build/index.mjs`,
+   `@earendil-works/pi-tui` →
+   `…/pi-coding-agent/node_modules/@earendil-works/pi-tui/dist/index.js`, and
+   stub `@earendil-works/pi-coding-agent` with a tiny mjs exporting
+   `CONFIG_DIR_NAME` + `getAgentDir` (avoids loading all of pi). Set a fake
+   `process.env.HOME` *before* importing the extension to isolate `~/.pi/plans`
+9. **Demo artifacts** from M1 + M2 verification live in `~/.pi/plans/`
+   (M1: `20260819-*` plans — one done, one kill→interrupted→resumed, one
+   max_turns-failed; M2: `20260819-160215-m2-verification-three` — complete
+   3-task plan with forced max_turns failure + retry) — useful as format
+   reference; feel free to delete.
+10. **Workers run with `--no-extensions`** (deliberate, in `JsonTransport`): no
+    recursion into the delegation extension, no project-trust prompt hangs.
 
-## M2 scope (DESIGN.md §8, §9.1, §15 — "conductor tools")
+## M2 scope (DESIGN.md §8, §9.1, §15 — "conductor tools") — done
 
 New/changed files per the design's layout: **`conductor.ts`** (protocol message
 text + reinjection), **`ui.ts`** (widget + notifications; keep M3's overlay out
@@ -120,7 +161,7 @@ mission the model must fail — your call), ending in `complete_plan`; plus
 `plan m2: conductor tools + protocol + widget`.
 
 **Suggested first actions for a fresh session:**
-1. Read DESIGN.md, this file, then the six extension files (~900 lines total).
+1. Read DESIGN.md, this file, then the six extension files (~1,400 lines total).
 2. `node test/guards.test.mjs` (sanity, no LLM).
 3. One short live smoke: `pi -p --no-extensions -e .pi/extensions/delegation
    --thinking off "/delegation-test list the .md files in this repo and report"`.

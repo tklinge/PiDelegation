@@ -65,6 +65,8 @@ export interface Plan {
 	status: PlanStatus;
 	/** Advisory ordered list of intended-but-undispatched task titles. */
 	outlook: string[];
+	/** pi session file that owns this plan (one-active-plan-per-session, §6.4; recovered from disk). */
+	ownerSession?: string;
 	tasks: Task[];
 }
 

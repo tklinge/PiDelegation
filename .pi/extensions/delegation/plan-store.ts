@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import type { Plan, Task } from "./types.ts";
 import { IS_TERMINAL_PLAN } from "./types.ts";
+import { runGit } from "./worker.ts";
 
 // ---------------------------------------------------------------- paths
 
@@ -39,6 +40,10 @@ export function reportPath(planId: string, taskId: string): string {
 
 export function sessionPath(planId: string, taskId: string): string {
 	return path.join(taskDir(planId, taskId), "session.jsonl");
+}
+
+export function finalReportPath(planId: string): string {
+	return path.join(planDir(planId), "final-report.md");
 }
 
 // ---------------------------------------------------------------- ids
@@ -128,7 +133,7 @@ export function listRecoverablePlans(): Plan[] {
 
 // ---------------------------------------------------------------- mutations
 
-export function createPlan(goal: string, repo: string, outlook: string[], planId?: string): Plan {
+export function createPlan(goal: string, repo: string, outlook: string[], planId?: string, ownerSession?: string): Plan {
 	// second-granular ids can collide on rapid successive plans → suffix -2, -3, ...
 	let id = planId ?? newPlanId(goal);
 	if (planId) {
@@ -148,6 +153,7 @@ export function createPlan(goal: string, repo: string, outlook: string[], planId
 		updatedAt: now,
 		status: "active",
 		outlook: [...outlook],
+		ownerSession: ownerSession ?? undefined,
 		tasks: [],
 	};
 	if (fs.existsSync(planJsonPath(plan.id))) {
@@ -162,6 +168,17 @@ export function addTask(plan: Plan, task: Task): Plan {
 	plan.tasks.push(task);
 	savePlan(plan);
 	return plan;
+}
+
+/** Patch plan-level fields (outlook, status, ownerSession, ...). */
+export function updatePlan(plan: Plan, patch: Partial<Plan>): Plan {
+	Object.assign(plan, patch);
+	savePlan(plan);
+	return plan;
+}
+
+export function setOutlook(plan: Plan, titles: string[]): Plan {
+	return updatePlan(plan, { outlook: [...titles] });
 }
 
 export function updateTask(plan: Plan, taskId: string, patch: Partial<Task>): Plan {
@@ -194,6 +211,99 @@ export function recoverStalePlans(): Plan[] {
 		}
 	}
 	return changed;
+}
+
+// ---------------------------------------------------------------- final report (§8.1)
+
+/**
+ * Aggregate the "## Open Issues / Needs Decision" sections of all task
+ * reports (excluding "None" answers and empty sections).
+ */
+export function aggregateOpenIssues(plan: Plan): { taskId: string; lines: string[] }[] {
+	const out: { taskId: string; lines: string[] }[] = [];
+	for (const t of plan.tasks) {
+		if (!t.reportPath) continue;
+		let raw = "";
+		try {
+			raw = fs.readFileSync(t.reportPath, "utf8");
+		} catch {
+			continue;
+		}
+		const start = raw.search(/^##[ \t]+Open Issues[ \t]*\/\s*Needs Decision[ \t]*\r?\n/m);
+		if (start === -1) continue;
+		const body = raw.slice(start).replace(/^##[^\n]*\n/, "");
+		const nextHeading = body.search(/\n[ \t]*#{1,6}[ \t]/);
+		const section = (nextHeading === -1 ? body : body.slice(0, nextHeading)).trim();
+		const lines = section
+			.split("\n")
+			.map((l) => l.trim())
+			.filter((l) => l && !/^[-*][ \t]*$/.test(l) && !/^none\.?$/i.test(l.replace(/^[-*][ \t]*/, "")));
+		if (lines.length > 0) out.push({ taskId: t.id, lines });
+	}
+	return out;
+}
+
+/** Build final-report.md content (DESIGN.md §8.1). */
+export function buildFinalReport(plan: Plan, summary: string): string {
+	const lines: string[] = [];
+	lines.push(`# Final report — ${plan.id}`);
+	lines.push("");
+	lines.push(`**Goal:** ${plan.goal}`);
+	lines.push(`**Repo:** ${plan.repo}`);
+	lines.push(`**Completed:** ${new Date().toISOString()}`);
+	lines.push("");
+	lines.push("## Summary");
+	lines.push(summary.trim());
+	lines.push("");
+	lines.push("## Tasks");
+	for (const t of plan.tasks) {
+		const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
+		lines.push(`### ${t.id} ${icon} ${t.title}`);
+		const meta = [
+			t.status,
+			t.failureReason ? `failure: ${t.failureReason}` : null,
+			t.turns != null ? `turns ${t.turns}` : null,
+			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
+			t.changedFiles?.length ? `files: ${t.changedFiles.join(", ")}` : null,
+			durationLabel(t),
+			t.reportPath ? `report: ${t.reportPath}` : null,
+		].filter(Boolean).join(" · ");
+		lines.push(`_${meta}_`);
+		if (t.digest) lines.push(t.digest);
+		lines.push("");
+	}
+	lines.push("## Open Issues / Needs Decision");
+	const issues = aggregateOpenIssues(plan);
+	if (issues.length === 0) lines.push("None");
+	for (const issue of issues) {
+		for (const line of issue.lines) lines.push(`- [${issue.taskId}] ${line.replace(/^[-*][ \t]*/, "")}`);
+	}
+	lines.push("");
+	lines.push("## Plan commits (git log --stat)");
+	const log =
+		plan.repo && runGit(plan.repo, ["log", "--stat", `--grep=plan ${plan.id}`, "-20"])?.trim();
+	if (log) lines.push("```\n" + log + "\n```");
+	else lines.push(`No commits matching the \`plan ${plan.id}\` convention found (convention: plan <id> t<n>: <title>).`);
+	return lines.join("\n") + "\n";
+}
+
+function durationLabel(t: Task): string | null {
+	if (!t.startedAt || !t.endedAt) return null;
+	const ms = new Date(t.endedAt).getTime() - new Date(t.startedAt).getTime();
+	if (!Number.isFinite(ms) || ms < 0) return null;
+	const s = Math.round(ms / 1000);
+	if (s < 60) return `${s}s`;
+	const m = Math.floor(s / 60);
+	return `${m}m${s % 60}s`;
+}
+
+/** Write final-report.md, mark the plan complete, persist. Returns the report path. */
+export function completePlan(plan: Plan, summary: string): string {
+	atomicWrite(finalReportPath(plan.id), buildFinalReport(plan, summary));
+	plan.status = "complete";
+	plan.updatedAt = new Date().toISOString();
+	savePlan(plan);
+	return finalReportPath(plan.id);
 }
 
 /**

@@ -300,6 +300,8 @@ export interface RunWorkerOptions {
 	signal?: AbortSignal;
 	/** Live tail line (throttled ~1s) + per-event line. */
 	onUpdate?: (line: string) => void;
+	/** Live telemetry (throttled ~1s): current peak context + turn count. */
+	onStats?: (stats: { peakContextTokens: number; turns: number }) => void;
 	/** Optional transport override (tests / future RPC). */
 	transport?: WorkerTransport;
 }
@@ -356,6 +358,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	let loopCount = 0;
 	let loopWarned = false;
 	let lastUpdate = 0;
+	let lastStats = 0;
 
 	const emit = (line: string) => {
 		const now = Date.now();
@@ -366,6 +369,17 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 			} catch {
 				/* UI must never kill the run */
 			}
+		}
+	};
+
+	const emitStats = () => {
+		const now = Date.now();
+		if (now - lastStats < 1000) return;
+		lastStats = now;
+		try {
+			opts.onStats?.({ peakContextTokens: result.peakContextTokens, turns: result.turns });
+		} catch {
+			/* UI must never kill the run */
 		}
 	};
 
@@ -396,6 +410,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 			if (ev.usage.totalTokens > result.peakContextTokens) {
 				result.peakContextTokens = ev.usage.totalTokens;
 			}
+			emitStats();
 			// context watchdog
 			if (ev.usage.totalTokens > cfg.contextBudgetTokens) {
 				abortFor("context_budget_exceeded");
@@ -439,6 +454,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 					result.usage.cacheWrite += ev.usage.cacheWrite;
 				}
 				tailText = "";
+				emitStats();
 				if (result.turns > cfg.maxTurns) {
 					abortFor("max_turns");
 				}
@@ -526,7 +542,8 @@ export interface GitState {
 	changedFiles: string[];
 }
 
-function git(cwd: string, args: string[]): string | null {
+/** Run one git command, capturing stdout; null on any error (incl. non-repo). */
+export function runGit(cwd: string, args: string[]): string | null {
 	try {
 		return execFileSync("git", args, {
 			cwd,
@@ -540,12 +557,12 @@ function git(cwd: string, args: string[]): string | null {
 }
 
 export function recordGitState(repo: string, maxLines = 50): GitState {
-	const top = git(repo, ["rev-parse", "--is-inside-work-tree"]);
+	const top = runGit(repo, ["rev-parse", "--is-inside-work-tree"]);
 	if (top !== "true\n") {
 		return { isGit: false, dirty: false, statusLines: [], changedFiles: [] };
 	}
-	const sha = git(repo, ["rev-parse", "HEAD"])?.trim();
-	const porcelain = git(repo, ["status", "--porcelain=v1"]) ?? "";
+	const sha = runGit(repo, ["rev-parse", "HEAD"])?.trim();
+	const porcelain = runGit(repo, ["status", "--porcelain=v1"]) ?? "";
 	const lines = porcelain.split("\n").filter(Boolean);
 	return {
 		isGit: true,
@@ -562,7 +579,7 @@ export function recordGitState(repo: string, maxLines = 50): GitState {
 export function gitStatusBlock(repo: string): string {
 	const state = recordGitState(repo);
 	if (!state.isGit || !state.dirty) return "";
-	const diffstat = git(repo, ["diff", "--stat", "HEAD"]);
+	const diffstat = runGit(repo, ["diff", "--stat", "HEAD"]);
 	const parts = ["git status --porcelain:", ...state.statusLines.map((l) => `  ${l}`)];
 	if (diffstat?.trim()) parts.push("git diff --stat:", `  ${diffstat.trim()}`);
 	return parts.join("\n");

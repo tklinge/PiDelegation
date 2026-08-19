@@ -9,13 +9,16 @@ inputs, and a structured report. All plan state lives on disk
 - **Design:** [`DESIGN.md`](./DESIGN.md) — the full specification (concepts, state
   format, worker runner, conductor protocol, UI, git policy, experiment plan,
   milestones). Read this first.
-- **Status:** M0 (scaffold + plan store + recovery scan) and M1 (worker runner:
-  spawn, stream parse, guards, report extract, resume) implemented and verified;
-  milestones M2+ remain (see `DESIGN.md` §15).
+- **Status:** M0 (scaffold + plan store + recovery scan), M1 (worker runner:
+  spawn, stream parse, guards, report extract, resume) and M2 (conductor tools
+  start_plan / dispatch_task / set_outlook / complete_plan / plan_status, protocol
+  injection, widget) implemented and verified; milestones M3+ remain
+  (see `DESIGN.md` §15).
 - **Handoff:** [`HANDOFF.md`](./HANDOFF.md) — current state, verified environment
   facts, operational gotchas, and the M2 scope/checklist. Read this before
   continuing work.
-- **Tests:** `node test/guards.test.mjs` — worker guard/abort unit tests (no LLM).
+- **Tests:** `node test/guards.test.mjs` — worker guard/abort unit tests (no LLM);
+  `node test/tools.test.mjs` — conductor plan-lifecycle tool tests (no LLM).
 
 ## Layout
 

@@ -1,0 +1,60 @@
+/**
+ * PiDelegation — conductor protocol (DESIGN.md §8.2).
+ *
+ * While a plan is active, one persistent custom message
+ * (`customType: "delegation-protocol"`, display off) exists in the conductor
+ * session. It is (re)injected in `before_agent_start` when missing (compaction
+ * may remove it) and immediately via `pi.sendMessage` when a plan starts.
+ * When no plan is active the session has zero delegation footprint.
+ */
+
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Plan } from "./types.ts";
+
+export const PROTOCOL_CUSTOM_TYPE = "delegation-protocol";
+
+/** The conductor protocol (~300 tokens, DESIGN.md §8.2). */
+export function conductorProtocolText(plan: Plan): string {
+	return `Delegation protocol — plan ${plan.id} is ACTIVE.
+Goal: ${plan.goal}
+Repo: ${plan.repo}
+Plan truth lives on disk (~/.pi/plans/${plan.id}/); your own context is disposable.
+
+Loop (one decision at a time):
+1. dispatch_task runs ONE worker at a time (serial). Missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters to the next task.
+2. After each dispatch result, decide: dispatch the next task / set_outlook when reality diverges / ask the user / complete_plan.
+3. Never do worker work yourself: you may read files and run checks only to VERIFY results.
+4. Weigh every user message at each decision point and fold it into the next mission.
+5. On task failure you choose: re-run fresh (sharpen the mission), resume via resumeTaskId, re-scope, or drop from the outlook — and say what you chose.
+6. Before complete_plan, verify independently: review the cumulative git diff since the plan started, run the repo's checks on the touched files, and resolve or explicitly defer each task's "Needs Decision" items. Commit standalone work when it makes sense, with messages like "plan ${plan.id} t<n>: <title>" (workers never commit).`;
+}
+
+/** True when the active session context already carries the protocol message. */
+function sessionHasProtocolMessage(ctx: ExtensionContext): boolean {
+	try {
+		return ctx.sessionManager
+			.buildContextEntries()
+			.some((e) => (e as { type?: string; customType?: string })?.type === "custom_message" &&
+				(e as { customType?: string }).customType === PROTOCOL_CUSTOM_TYPE);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Return a `before_agent_start` injection for the protocol message when the
+ * plan is active and the message is missing; undefined otherwise.
+ */
+export function protocolInjection(
+	ctx: ExtensionContext,
+	plan: Plan,
+): { message: { customType: string; content: string; display: boolean } } | undefined {
+	if (sessionHasProtocolMessage(ctx)) return undefined;
+	return {
+		message: {
+			customType: PROTOCOL_CUSTOM_TYPE,
+			content: conductorProtocolText(plan),
+			display: false,
+		},
+	};
+}
