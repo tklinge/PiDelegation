@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of the `plan 20260820-100357-polish-pass-before` commit (2df1ffd) — M0–M3 done + polish pass)
+## State (as of the `plan 20260820-120003-m4-handoffs-review` t1 commit (0638c02) — M0–M3 done + polish pass + M4 part 1)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -139,16 +139,25 @@
     keeps the old in-memory copy (observed: a dispatch from the pre-fix
     conductor process used the old resume path even after the fix was
     committed). Restart/re-launch pi to pick up extension changes.
-  - **Known footguns intentionally deferred** (M4+ candidates): cross-session
-    recovery-scan semantics (opening a second live pi window marks another
-    live session's running task `interrupted` on disk; self-heals but needs a
-    design decision — folded into M4's recovery drill); mission+reports passed
-    via argv (visible in `ps`, ARG_MAX-bounded); `createPlan` TOCTOU;
+  - **Known footguns intentionally deferred** (M4+ candidates): mission+reports
+    passed via argv (visible in `ps`, ARG_MAX-bounded); `createPlan` TOCTOU;
     plan-store→worker import layering; notify console-log fallback in TUI.
-- **M4 is next** (handoffs & review per DESIGN.md §15: git-state recording
-  into task records + mission preambles (§5.4.4), the crash-recovery drill —
-  `kill -9` mid-task → new session → `plan_status` → resume → complete — and
-  the review-gate protocol (§8.3) exercised for real). M5 (pilot) remains.
+    (The cross-session recovery-scan item was removed from this list on
+    2026-08-20 — observed live 3× and decided: Option A, heartbeat liveness;
+    see operational note 16 + the M4 part 2 section.)
+- **M4 part 1 done & verified (2026-08-20)** — plan
+  `20260820-120003-m4-handoffs-review` (t1–t3, all conductor-verified with the
+  local model; t1 committed): git-state recording per §5.4.4 (per-task
+  `changedFiles` delta + capped diffstat in partial reports), the
+  crash-recovery drill (`kill -9` mid-task → new session on the same session
+  file → recovery scan → resume → complete, no redo), and a scripted
+  budget-overflow re-dispatch verification. Full details in the "M4 part 1
+  (done) / M4 part 2 (spec)" section below.
+- **Original "M4 is next" bullet — SUPERSEDED 2026-08-20:** part 1 landed
+  (above); the only remaining M4 work is **part 2 — the cross-session
+  recovery-scan fix** (decision: Option A, heartbeat liveness; implementation
+  spec + paste-ready kickoff prompt in the M4 part 2 section below). M5
+  (pilot) remains.
 
 ## Environment facts (verified against pi 0.84.2 — pinned in README)
 
@@ -219,13 +228,19 @@
    `CONFIG_DIR_NAME` + `getAgentDir` (avoids loading all of pi). Set a fake
    `process.env.HOME` *before* importing the extension to isolate `~/.pi/plans`
 9. **Demo artifacts** in `~/.pi/plans/` (M1 scratch plans were deleted on
-   2026-08-19; keep these three terminal references): `20260819-160215-m2-verification-three`
+   2026-08-19; keep these five terminal references): `20260819-160215-m2-verification-three`
    (complete 3-task plan, forced `max_turns` failure + retry, final-report.md),
    `20260819-180614-m3-pre-check` (complete plan whose single task was
-   Esc-cancelled mid-run — reference for cancelled/partial-report shape), and
+   Esc-cancelled mid-run — reference for cancelled/partial-report shape),
    `20260820-111108-polish-resume-verify` (t1 failed `max_turns` mid-drill,
    t2 resumed via `resumeTaskId` on the SAME session file without redoing work
-   — reference for session-resume shape, see the 2026-08-20 polish entry).
+   — reference for session-resume shape, see the 2026-08-20 polish entry),
+   `20260820-125433-m4-crash-drill` (`kill -9` crash drill: t1 interrupted
+   mid-run, t2 resumed on the same session file in a fresh session, no redo —
+   reference for crash-recovery shape, see the M4 part 1 section), and
+   `20260820-132717-m4-verification-pass` (forced `context_budget_exceeded`
+   + fresh re-dispatch + `attachReports` — reference for budget-overflow
+   re-dispatch shape).
 10. **Workers run with `--no-extensions`** (deliberate, in `JsonTransport`): no
     recursion into the delegation extension, no project-trust prompt hangs.
 11. **M3/`ctx.ui.custom` facts** (verified against dist, 0.84.2): the factory
@@ -251,6 +266,32 @@
     triggering keypress and check new bytes with an offset window (the
     `saw(marker, since)` pattern in `/tmp/m3-verify/m3_tui_test.py`), not a
     second sequential `wait_for`.
+14. **A plain `kill -9` of the conductor ORPHANS the worker** (M4 crash
+    drill, 2026-08-20): the worker is a child of the conductor process; a
+    plain `kill -9` of the conductor leaves the worker running, and it would
+    race the resumed worker. Any crash drill must kill the **whole process
+    group**: launch the conductor under `setsid` and kill with
+    `kill -9 -- -PGID`, then `pgrep`-check that no worker survived (this is
+    exactly what `/tmp/m4-crash-drill/drill.sh` does).
+15. **Provider `totalTokens` calibration (unsloth local server):** the server
+    reports FAR smaller `usage.totalTokens` than real context — measured
+    worker baseline ~2.2k; the assumed 13–15k baseline does NOT hold for this
+    server's numbers (measured 2026-08-20). Consequence: `contextBudgetTokens`
+    of 24000 and 20000 both let the drill task finish; the context-budget
+    watchdog was only forced to abort at 2500. All recorded
+    `peakContextTokens` values are on this scale. **Flag for M5: §11/§12
+    budget calibration must be done against this server's usage numbers, not
+    against assumed context sizes.**
+16. **Cross-session recovery-scan false-stamping — observed live, DECIDED
+    (2026-08-20):** ANY new pi session start — even a quick load-check
+    `pi -p` — runs the startup recovery scan, and a scan from one window
+    stamps another LIVE window's running task `interrupted` on disk + fires a
+    bogus Recovery notify; it self-heals only when the live executor's final
+    status write lands. Observed 3× live in the M4 sessions. Decided with the
+    user: fix via **Option A — heartbeat liveness** ("running in plan.json ⟹
+    a live executor owns it"). Implementation spec + kickoff prompt: M4 part
+    2 section below. Until part 2 lands, treat a recovery notify for a plan
+    owned by another live window as cosmetic — do not re-dispatch from it.
 
 ## M2 scope (DESIGN.md §8, §9.1, §15 — "conductor tools") — done
 
@@ -386,13 +427,18 @@ Pty-script alternative (automates 1,2,4–6; known to race the fast model —
 see notes 12–13): `python3 -u /tmp/m3-verify/m3_tui_test.py` (recreates
 `/tmp/m3-verify/repo`; needs the scratch plans in `~/.pi/plans` cleaned first).
 
-## M4 kickoff notes (M3 signed off 2026-08-20 — full kickoff prompt can be written now)
+## M4 kickoff notes (M3 signed off 2026-08-20) — **SUPERSEDED 2026-08-20: M4 part 1 landed** (kept for the record)
 
-**Resume (DESIGN.md §5.3) is now fixed and live-verified** (see the
-2026-08-20 polish entry in State), so M4's crash-recovery drill can rely on it;
-M4 still needs git-state recording (§5.4.4), the recovery drill (incl. the
-cross-session recovery-scan decision noted in the polish entry), and the
-review-gate protocol (§8.3) exercised for real.
+**SUPERSEDED (2026-08-20):** M4 part 1 has landed — git-state recording (t1,
+committed), the crash-recovery drill (t2) and the budget-overflow scripted
+verification (t3) all passed, and the cross-session recovery-scan decision is
+made: **Option A, heartbeat liveness** (implementation spec + M4 part 2
+kickoff prompt in the section below). The kickoff prompt below is kept for
+the record.
+
+Context that was current when written: **Resume (DESIGN.md §5.3) is fixed and
+live-verified** (see the 2026-08-20 polish entry in State), which the
+crash-recovery drill relied on.
 
 M4 = DESIGN.md §15 M4 row "handoffs & review": git-state recording (surface a
 task's uncommitted repo delta in its record + the next mission preamble,
@@ -431,3 +477,96 @@ least one budget-overflow re-dispatch, plus no-LLM guard tests.
 > "plan <id> t<n>: <title>"); extension edits only apply to FRESH pi
 > processes; the local model is fast (15–30s per trivial task) — make drill
 > missions multi-step.
+
+## M4 part 1 (done) / M4 part 2 — recovery scan: decision, spec, kickoff
+
+### M4 part 1 — done & verified (2026-08-20, plan `20260820-120003-m4-handoffs-review`)
+
+t1–t3, all conductor-verified with the real local model:
+
+- **t1 — git-state recording (§5.4.4), committed:** `Task.changedFiles` is now
+  the PER-TASK delta (new `taskGitDelta(pre, post)` in worker.ts: porcelain
+  paths dirty in post but not pre; rename lines compare by destination path;
+  `[]` when either snapshot is non-git; fallback to the whole dirty tree when
+  there is no pre snapshot) — `dirtyAfter`/`postSha` stay whole-tree. Failed
+  tasks' partial reports ("Git State At Stop") now include a capped
+  `git diff --stat HEAD`. The next-mission WORKING STATE preamble path
+  (`gitStatusBlock`) was verified as-is. No-LLM tests added to both suites
+  (real /tmp git fixtures).
+- **t2 — crash-recovery drill (§5.4 end-to-end), no code changes:**
+  `/tmp/m4-crash-drill/drill.sh` proved it in a single run, all assertions
+  pass, ~2m44s total: session 1 (print-mode conductor pinned to `s1.jsonl`,
+  launched under `setsid`) starts the plan + dispatches a 400-line 8×seq
+  append drill; mid-run `kill -9 -- -PGID` (whole process group — see
+  operational note 14). plan.json still says "running" (the dead executor
+  never wrote a terminal status). Session 2 = a fresh pi process on the SAME
+  session file → the recovery scan printed "Recovery: marked stale running
+  tasks interrupted", ownership rebound, `plan_status` re-brief, resume via
+  `resumeTaskId`, `complete_plan`. Result plan
+  `20260820-125433-m4-crash-drill`: t1 interrupted, t2 done,
+  `t2.sessionPath === t1.sessionPath`, drill.txt exactly lines 1..400 with no
+  duplicates (no redo), final-report.md present. Artifacts in
+  `/tmp/m4-crash-drill/` (drill.sh, s1.log, s2.log, plan dumps, procs
+  evidence).
+- **t3 — scripted verification with budget-overflow re-dispatch, no code
+  changes:** `/tmp/m4-verify` — one print-mode Qwen conductor run drove a
+  3-task plan in a scratch repo: t1 forced `context_budget_exceeded` via a
+  per-dispatch `contextBudgetTokens` override, t2 fresh re-dispatch done,
+  t3 `attachReports: ["t2"]` done, `complete_plan`. Result plan
+  `20260820-132717-m4-verification-pass`: all 6 assertions pass (failure
+  marker + Git State At Stop in t1's partial report, t3's attachedReports,
+  notes.md content, no-commits fallback in final-report.md). (Budget
+  calibration caveat: see operational note 15.)
+
+### M4 part 2 — cross-session recovery scan: decision + implementation spec
+
+**Decision (with the user, 2026-08-20): heartbeat liveness (Option A)** —
+"running in plan.json ⟹ a live executor owns it". Rejected: B (startedAt
+grace only — long tasks still get falsely stamped), C (accept & document).
+Background: operational note 16 (footgun observed live 3× this session).
+
+Spec:
+
+- `types.ts`: add `heartbeatAt?: string` to `Task` (executor liveness stamp,
+  ISO).
+- `index.ts` `executeTask`: set `heartbeatAt` when stamping the task
+  "running"; while the worker runs, stamp `heartbeatAt` every 10s via a
+  private timer cleared in a `finally` (covers `dispatch_task` AND
+  `/delegation-test`, both go through `executeTask`).
+- `plan-store.ts` `recoverStalePlans`: `export const RECOVERY_GRACE_MS =
+  30_000`; new optional params `recoverStalePlans(nowMs = Date.now(),
+  graceMs = RECOVERY_GRACE_MS)`; a running task is marked `interrupted` ONLY
+  when `!t.heartbeatAt || nowMs - Date.parse(t.heartbeatAt) > graceMs`.
+- Known cosmetic: a scan within 30s of a real crash sees a still-fresh
+  heartbeat and changes nothing; the next session start picks it up. Fine.
+- No-LLM tests (tools.test.mjs or a new file): fake plans in the fake HOME,
+  using the `nowMs` injection: (a) running + no `heartbeatAt` → interrupted;
+  (b) running + `heartbeatAt` = now−60s → interrupted; (c) running +
+  `heartbeatAt` = now−5s → untouched; (d) terminal task → untouched.
+- Re-verification: extend `/tmp/m4-crash-drill/drill.sh` with a NEGATIVE case
+  — while t1 is running, run a quick load check `pi -p -e
+  .pi/extensions/delegation --thinking off "/delegation-test"` (prints usage,
+  exits); assert afterwards that t1 is STILL "running" in plan.json (no false
+  stamp, no Recovery line for this plan); then the existing kill →
+  interrupted → resume → complete assertions must still pass.
+- Then: review gate per DESIGN.md §8.3, `complete_plan`, HANDOFF sign-off;
+  conductor commits as "plan <id> t<n>: <title>".
+
+**M4 part 2 kickoff prompt** (paste as first message in a fresh pi session):
+
+> Continue PiDelegation M4 (part 2: recovery scan). Read DESIGN.md →
+> HANDOFF.md (M4 part 1 state, M4 part 2 spec, operational notes) → the code
+> in .pi/extensions/delegation/ (types.ts, plan-store.ts, index.ts,
+> worker.ts). Pre-flight: run node test/guards.test.mjs, node
+> test/tools.test.mjs and the /delegation-test load check — all must be
+> green. Then start a plan with outlook: (1) implement heartbeat liveness per
+> the M4 part 2 spec (types/executeTask timer/recoverStalePlans grace) + the
+> four no-LLM scan tests; (2) re-run the crash drill
+> /tmp/m4-crash-drill/drill.sh EXTENDED with the negative live-load-check
+> case — a live second window must not stamp a running task, and the kill →
+> interrupted → resume → complete path must still pass; (3) review gate per
+> §8.3 + complete + update HANDOFF to M4 done + sign-off commit. Reminders:
+> workers never commit (conductor commits as "plan <id> t<n>: <title>");
+> extension edits only apply to FRESH pi processes; crash kills must take the
+> whole process group (setsid + kill -9 -- -PGID); the local model is fast
+> (15–30s per trivial task) — make drill missions multi-step.

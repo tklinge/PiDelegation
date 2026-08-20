@@ -489,3 +489,8 @@ pi packages only); `package.json` added only when packaging for sharing.
   preference (recoverable, out of git).
 - Numbers: 96k budget / 8KB report / 1.5KB digest / 60 turns — initial values, tunable,
   to be set from pilot telemetry.
+- Cross-session recovery-scan false-stamping (any new session start — even a
+  quick load-check `pi -p` — stamped another live window's running task
+  `interrupted`) → **heartbeat liveness** (executor stamps `task.heartbeatAt`
+  ~every 10s while the task runs; the startup scan only interrupts tasks
+  whose heartbeat is >30s old or missing; decided with user 2026-08-20, M4).
