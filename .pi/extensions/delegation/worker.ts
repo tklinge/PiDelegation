@@ -148,31 +148,8 @@ class JsonTransport implements WorkerTransport {
 					break;
 				}
 				case "message_end": {
-					const msg = ev.message;
-					if (msg?.role === "assistant") {
-						const msgText = Array.isArray(msg.content)
-							? (msg.content as { type?: string; text?: string }[])
-									.filter((c) => c?.type === "text")
-									.map((c) => c.text ?? "")
-									.join("")
-							: "";
-						if (msg.usage && typeof msg.usage.totalTokens === "number") {
-							onEvent({
-								type: "turn",
-								finalText: msgText,
-								turns: 1,
-								usage: {
-									input: msg.usage.input ?? 0,
-									output: msg.usage.output ?? 0,
-									cacheRead: msg.usage.cacheRead ?? 0,
-									cacheWrite: msg.usage.cacheWrite ?? 0,
-									totalTokens: msg.usage.totalTokens,
-								},
-							});
-						} else if (msgText.trim()) {
-							onEvent({ type: "turn", finalText: msgText, turns: 0 });
-						}
-					}
+					const turn = parseMessageEnd(ev);
+					if (turn) onEvent(turn);
 					break;
 				}
 				case "tool_execution_start":
@@ -241,6 +218,34 @@ class JsonTransport implements WorkerTransport {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/**
+ * Parse a worker `message_end` JSONL event into a `turn` WorkerEvent.
+ * Every assistant message counts as exactly one turn, independent of whether
+ * the provider reported usage; `usage` is attached only when a numeric
+ * totalTokens is present. Returns null for non-assistant messages.
+ */
+export function parseMessageEnd(ev: any): WorkerEvent | null {
+	const msg = ev?.message;
+	if (!msg || msg.role !== "assistant") return null;
+	const msgText = Array.isArray(msg.content)
+		? (msg.content as { type?: string; text?: string }[])
+				.filter((c) => c?.type === "text")
+				.map((c) => c.text ?? "")
+				.join("")
+		: "";
+	const out: WorkerEvent = { type: "turn", turns: 1, finalText: msgText };
+	if (msg.usage && typeof msg.usage.totalTokens === "number") {
+		out.usage = {
+			input: msg.usage.input ?? 0,
+			output: msg.usage.output ?? 0,
+			cacheRead: msg.usage.cacheRead ?? 0,
+			cacheWrite: msg.usage.cacheWrite ?? 0,
+			totalTokens: msg.usage.totalTokens,
+		};
+	}
+	return out;
+}
 
 export function summarizeToolCall(toolName: string, args: unknown): string {
 	try {
@@ -575,12 +580,42 @@ export function recordGitState(repo: string, maxLines = 50): GitState {
 	};
 }
 
+/**
+ * Cap a git diffstat at `maxLines` lines and `maxBytes` bytes (whichever hits
+ * first), appending a "… N more line(s) omitted" marker line when truncated.
+ */
+export function capDiffstat(
+	text: string,
+	maxLines = 30,
+	maxBytes = 4096,
+): string {
+	const lines = text.split("\n");
+	let out = lines.slice(0, maxLines).join("\n");
+	if (Buffer.byteLength(out, "utf8") > maxBytes) {
+		// never truncate mid-line: drop to the last complete line
+		let cut = out.slice(0, maxBytes);
+		while (Buffer.byteLength(cut, "utf8") > maxBytes) cut = cut.slice(0, -1);
+		const nl = cut.lastIndexOf("\n");
+		out = nl >= 0 ? cut.slice(0, nl) : "";
+	}
+	const kept = out === "" ? 0 : out.split("\n").length;
+	const omitted = lines.length - kept;
+	if (omitted > 0) {
+		out = out ? `${out}\n  … ${omitted} more line(s) omitted` : `  … ${omitted} more line(s) omitted`;
+	}
+	return out;
+}
+
 /** git status block for the WORKING STATE preamble (porcelain + short diffstat). */
 export function gitStatusBlock(repo: string): string {
 	const state = recordGitState(repo);
 	if (!state.isGit || !state.dirty) return "";
 	const diffstat = runGit(repo, ["diff", "--stat", "HEAD"]);
 	const parts = ["git status --porcelain:", ...state.statusLines.map((l) => `  ${l}`)];
-	if (diffstat?.trim()) parts.push("git diff --stat:", `  ${diffstat.trim()}`);
+	if (diffstat?.trim()) {
+		const capped = capDiffstat(diffstat.trim());
+		const indented = capped.split("\n").map((l) => (l.startsWith("  …") ? l : `  ${l}`));
+		parts.push("git diff --stat:", ...indented);
+	}
 	return parts.join("\n");
 }

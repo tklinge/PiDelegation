@@ -216,13 +216,14 @@ export function recoverStalePlans(): Plan[] {
 // ---------------------------------------------------------------- final report (§8.1)
 
 /**
- * Parse the "## Open Issues / Needs Decision" section of one report
- * (excluding "None" answers and empty sections). Returns "" when absent.
+ * Parse the open-issues section of one report (matching "## Open Issues / Needs
+ * Decision", "## Open Issues", or "## Needs Decision" at any heading level 1-6;
+ * excluding "None" answers and empty sections). Returns [] when absent.
  */
 export function openIssuesInReport(raw: string): string[] {
-	const start = raw.search(/^##[ \t]+Open Issues[ \t]*\/\s*Needs Decision[ \t]*\r?\n/m);
+	const start = raw.search(/^#{1,6}[ \t]+(?:Open Issues(?:[ \t]*\/\s*Needs Decision)?|Needs Decision)[ \t]*\r?\n/m);
 	if (start === -1) return [];
-	const body = raw.slice(start).replace(/^##[^\n]*\n/, "");
+	const body = raw.slice(start).replace(/^#{1,6}[^\n]*\n/, "");
 	const nextHeading = body.search(/\n[ \t]*#{1,6}[ \t]/);
 	const section = (nextHeading === -1 ? body : body.slice(0, nextHeading)).trim();
 	return section

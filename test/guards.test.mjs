@@ -38,7 +38,7 @@ function findJiti() {
 
 const { createJiti } = await import(pathToFileSafe(findJiti()));
 const jiti = createJiti(import.meta.url);
-const { runWorker } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, capDiffstat } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 
 function pathToFileSafe(p) {
 	return new URL(`file://${p}`).href;
@@ -190,6 +190,59 @@ const check = (name, cond, extra = "") => {
 	setTimeout(() => t.finish(1), 5);
 	const r = await p;
 	check("process-error", r.failureReason === "error" && r.exitCode === 1, `reason=${r.failureReason}`);
+}
+
+// 8. no-usage turn counting: assistant message_end with text but NO provider
+// usage still counts as a turn (turns:1, usage undefined) and trips max_turns
+{
+	const parsed = parseMessageEnd({
+		type: "message_end",
+		message: { role: "assistant", content: [{ type: "text", text: "hello" }] },
+	});
+	check(
+		"parse-message-end-no-usage",
+		parsed?.type === "turn" && parsed.turns === 1 && parsed.finalText === "hello" && parsed.usage === undefined,
+		JSON.stringify(parsed),
+	);
+	const withUsage = parseMessageEnd({
+		type: "message_end",
+		message: { role: "assistant", content: [{ type: "text", text: "hi" }], usage: { totalTokens: 42 } },
+	});
+	check(
+		"parse-message-end-with-usage",
+		withUsage?.turns === 1 && withUsage.usage?.totalTokens === 42,
+		JSON.stringify(withUsage),
+	);
+	check(
+		"parse-message-end-non-assistant",
+		parseMessageEnd({ type: "message_end", message: { role: "user", content: [] } }) === null,
+	);
+	// run: turns with no usage still trip the max_turns guard
+	const evs = [];
+	for (let i = 0; i < 3; i++) evs.push({ type: "turn", turns: 1, finalText: `m${i}` }); // no usage
+	const t = new FakeTransport(evs);
+	const r = await runWorker({ ...base, config: { ...CFG, maxTurns: 2 }, transport: t });
+	check(
+		"turn-cap-no-usage",
+		r.failureReason === "max_turns" && r.turns === 3 && t.aborted,
+		`reason=${r.failureReason} turns=${r.turns}`,
+	);
+}
+
+// 9. capDiffstat: short text unchanged; long text capped (lines/bytes) with marker
+{
+	const short = "a.ts | 1 +\nb.ts | 2 -";
+	check("capdiffstat-short-unchanged", capDiffstat(short) === short, capDiffstat(short));
+	const long = Array.from({ length: 50 }, (_, i) => `file${i}.ts | ${i} +`).join("\n");
+	const capped = capDiffstat(long);
+	const cl = capped.split("\n");
+	check("capdiffstat-line-cap", cl.length === 31 && cl[0] === "file0.ts | 0 +", `${cl.length} lines, first=${cl[0]}`);
+	check("capdiffstat-line-marker", cl[30] === "  … 20 more line(s) omitted", cl[30]);
+	const wide = Array.from({ length: 5 }, () => "x".repeat(1200)).join("\n");
+	const cappedB = capDiffstat(wide);
+	const clb = cappedB.split("\n");
+	check("capdiffstat-byte-cap", clb.length >= 2 && Buffer.byteLength(clb.slice(0, -1).join("\n"), "utf8") <= 4096, `${clb.length} lines`);
+	check("capdiffstat-byte-marker", /^  … \d+ more line\(s\) omitted$/.test(clb.at(-1)), clb.at(-1));
 }
 
 console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);

@@ -190,7 +190,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 
 	const missionPrompt =
 		opts.missionPromptOverride ??
-		buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission });
+		buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission, reportCapBytes: cfg.reportCapBytes });
 
 	const result = await runWorker({
 		cwd: plan.repo,
@@ -210,10 +210,13 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 	const failed = result.failureReason !== null;
 	const status = !failed ? "done" : result.failureReason === "aborted" ? "cancelled" : "failed";
 
+	// one post-worker git snapshot, shared by the failure report and the task
+	// record so they always agree (DESIGN.md §5.2)
+	const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
+
 	let reportText = extracted.report;
 	if (failed) {
 		// partial report: last assistant text + git state (DESIGN.md §5.2)
-		const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
 		const extra: string[] = [`\n\n<!-- failure: ${result.failureReason} -->`];
 		if (postGit?.isGit) {
 			extra.push(
@@ -230,7 +233,6 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 	ensureTaskDir(plan.id, task.id);
 	fs.writeFileSync(task.reportPath!, reportText, { encoding: "utf8" });
 
-	const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
 	updateTask(plan, task.id, {
 		status,
 		failureReason: result.failureReason,
@@ -367,8 +369,9 @@ export default function (pi: ExtensionAPI) {
 			if (stale.length > 0) {
 				lines.push("", "Non-terminal plans on disk (recovery affordance):");
 				for (const p of stale) {
+					const age = formatDuration(Date.now() - new Date(p.updatedAt).getTime());
 					lines.push(
-						`  ${p.id} — ${p.goal} — repo ${p.repo} — ${p.tasks.length} task(s) — updated ${formatDuration(Date.now() - new Date(p.updatedAt).getTime())} ago`,
+						`  ${p.id} — ${p.goal} — repo ${p.repo} — ${p.tasks.length} task(s) — updated ${age === "unknown" ? "at unknown time" : `${age} ago`}`,
 					);
 				}
 			}
@@ -426,7 +429,13 @@ function registerTools(pi: ExtensionAPI): void {
 				);
 			}
 			const repo = params.repo ? path.resolve(ctx.cwd, params.repo) : ctx.cwd;
-			if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) {
+			let repoIsDir = false;
+			try {
+				repoIsDir = fs.statSync(repo).isDirectory();
+			} catch {
+				/* missing path or dangling symlink → not a directory */
+			}
+			if (!repoIsDir) {
 				throw new Error(`repo not found or not a directory: ${repo}`);
 			}
 			const plan = createPlan(params.goal, repo, params.outlook ?? [], undefined, sf ?? undefined);
@@ -506,6 +515,7 @@ function registerTools(pi: ExtensionAPI): void {
 			}
 
 			// resume preamble (DESIGN.md §5.3) + dirty-tree communication (§10)
+			let resumedTask: Task | undefined;
 			const workingState: WorkingState | undefined = (() => {
 				const gitState = cfg.gitRecord ? gitStatusBlock(plan.repo) : "";
 				if (params.resumeTaskId) {
@@ -516,10 +526,13 @@ function registerTools(pi: ExtensionAPI): void {
 							`resumeTaskId: task ${t.id} is "${t.status}" — only failed/interrupted/cancelled tasks can be resumed; dispatch a fresh task to re-run.`,
 						);
 					}
+					resumedTask = t;
 					return {
 						resumedTaskId: t.id,
 						resumedTaskStatus: t.status,
 						partialReport: t.sessionPath ? readLastAssistantText(t.sessionPath) : "",
+						// honest preamble: only claim restoration when the session file actually exists
+						sessionRestored: fs.existsSync(t.sessionPath ?? sessionPath(plan.id, t.id)),
 						gitState,
 					};
 				}
@@ -535,7 +548,12 @@ function registerTools(pi: ExtensionAPI): void {
 				status: "running",
 				failureReason: null,
 				reportPath: reportPath(plan.id, taskId),
-				sessionPath: sessionPath(plan.id, taskId),
+				// resume (DESIGN.md §5.3): reuse the resumed task's session file so the
+				// worker really continues its own session; the new task keeps its own
+				// report path + task dir. Non-resume: fresh session file.
+				sessionPath: resumedTask
+					? (resumedTask.sessionPath ?? sessionPath(plan.id, resumedTask.id))
+					: sessionPath(plan.id, taskId),
 			};
 			ensureTaskDir(plan.id, taskId);
 			addTask(plan, task);
@@ -546,6 +564,7 @@ function registerTools(pi: ExtensionAPI): void {
 				mission: params.mission,
 				attachedReports: attached.length > 0 ? attached : undefined,
 				workingState,
+				reportCapBytes: cfg.reportCapBytes,
 			});
 
 			const startedAtMs = Date.now();
@@ -766,7 +785,7 @@ function registerTools(pi: ExtensionAPI): void {
 						const age = formatDuration(Date.now() - new Date(p.updatedAt).getTime());
 						const interrupted = p.tasks.filter((t) => t.status === "interrupted").length;
 						lines.push(
-							`  ${p.id} — ${p.goal} — repo ${p.repo} — ${p.tasks.length} task(s), ${interrupted} interrupted — updated ${age} ago${p.ownerSession ? ` — owner session: ${p.ownerSession}` : ""}`,
+							`  ${p.id} — ${p.goal} — repo ${p.repo} — ${p.tasks.length} task(s), ${interrupted} interrupted — updated ${age === "unknown" ? "at unknown time" : `${age} ago`}${p.ownerSession ? ` — owner session: ${p.ownerSession}` : ""}`,
 						);
 					}
 					lines.push("A session that owns such a plan (matching owner session) can drive it again; otherwise start a fresh plan.");
@@ -810,14 +829,19 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 			return;
 		}
 		const partial = task.sessionPath ? readLastAssistantText(task.sessionPath) : "";
+		const cfg = loadConfig(plan.repo);
 		const prompt = buildMissionPrompt({
 			taskId: task.id,
 			title: task.title,
 			mission: task.mission,
+			reportCapBytes: cfg.reportCapBytes,
 			workingState: {
 				resumedTaskId: task.id,
 				resumedTaskStatus: task.status,
 				partialReport: partial,
+				// honest preamble: the in-place resume reuses task.sessionPath, so only
+				// claim restoration when that session file actually exists
+				sessionRestored: fs.existsSync(task.sessionPath ?? sessionPath(plan.id, task.id)),
 				gitState: gitStatusBlock(plan.repo),
 			},
 		});

@@ -43,6 +43,13 @@ export interface WorkingState {
 	resumedTaskId?: string;
 	resumedTaskStatus?: string;
 	partialReport?: string;
+	/**
+	 * True when the resumed task's worker session file exists (checked at resume
+	 * time) and the new worker reuses it, so its history is actually restored.
+	 * When false the worker gets a clean session and must treat the resume as a
+	 * fresh re-run (the partial report is its only memory).
+	 */
+	sessionRestored?: boolean;
 	/** git status --porcelain + short diffstat of uncommitted changes (may be ""). */
 	gitState?: string;
 }
@@ -54,6 +61,8 @@ export function buildMissionPrompt(opts: {
 	mission: string;
 	attachedReports?: AttachedReport[];
 	workingState?: WorkingState;
+	/** Report size cap in bytes rendered into the report-format instruction (default 8192). */
+	reportCapBytes?: number;
 }): string {
 	const parts: string[] = [];
 	parts.push(`Task ${opts.taskId}: ${opts.title}`);
@@ -74,7 +83,11 @@ export function buildMissionPrompt(opts: {
 			if (ws.partialReport?.trim()) {
 				lines.push(`- Its last output before stopping:\n${ws.partialReport.trim()}`);
 			}
-			lines.push("- Its session history is restored: do not repeat work it already did.");
+			if (ws.sessionRestored) {
+				lines.push("- Its session history is restored: do not repeat work it already did.");
+			} else {
+				lines.push("- No saved worker session was found — treat this as a fresh re-run; the partial output above is your only memory of prior work.");
+			}
 		}
 		if (ws.gitState?.trim()) {
 			lines.push("- The repo has uncommitted changes (possibly from that task):\n" + ws.gitState.trim());
@@ -86,7 +99,7 @@ export function buildMissionPrompt(opts: {
 - Work autonomously; stay within the mission's scope.
 - Do NOT commit to git. Do NOT create files outside the mission's scope (temp files: /tmp).
 - If the work is larger than you can finish well, stop cleanly and report exactly what remains.
-- End with your final report in EXACTLY this format (full report ≤ 8KB):
+- End with your final report in EXACTLY this format (full report ≤ ${Math.round((opts.reportCapBytes ?? 8192) / 1024)}KB):
 ${REPORT_FORMAT}`);
 
 	return parts.join("\n");

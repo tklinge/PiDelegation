@@ -437,6 +437,98 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	check("overlay-interval-runs", renders > 0, `${renders} re-render(s)`);
 }
 
+// ---------------------------------------------------------------- resumeTaskId session continuity (DESIGN.md §5.3)
+//
+// Fake transport: swap runWorker on the worker module for a capture-only stub
+// (same jiti instance → same module cache as index.ts), then drive dispatch_task
+// end-to-end with no LLM. Verifies (a) the resumed task's session file is reused
+// by the new task, and (b) the delivered mission prompt's restore-vs-rerun line
+// matches whether the session file exists.
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realRunWorker = workerMod.runWorker;
+	let captured = null;
+	workerMod.runWorker = async (opts) => {
+		captured = { sessionPath: opts.sessionPath, missionPrompt: opts.missionPrompt };
+		return {
+			exitCode: 0,
+			finalText: "### Digest\n- resumed ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+			turns: 1,
+			usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+			peakContextTokens: 1000,
+			failureReason: null,
+			stderrTail: "",
+		};
+	};
+
+	const pj = path.join(tmpHome, ".pi", "plans", secondPlanId, "plan.json");
+	// failed task t1 WITH a real session file on disk
+	const t1Dir = path.join(tmpHome, ".pi", "plans", secondPlanId, "tasks", "t1");
+	fs.mkdirSync(t1Dir, { recursive: true });
+	const t1Session = path.join(t1Dir, "session.jsonl");
+	fs.writeFileSync(t1Session, JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "I finished part one." }] } }) + "\n");
+	// interrupted task t2 whose session file is missing
+	const t2Dir = path.join(tmpHome, ".pi", "plans", secondPlanId, "tasks", "t2");
+	fs.mkdirSync(t2Dir, { recursive: true });
+	const t2Session = path.join(t2Dir, "session.jsonl"); // intentionally NOT written
+	const pj0 = JSON.parse(fs.readFileSync(pj, "utf8"));
+	pj0.tasks.push(
+		{ id: "t1", title: "resumable w/ session", mission: "m1", attachedReports: [], status: "failed", failureReason: "max_turns", reportPath: path.join(t1Dir, "report.md"), sessionPath: t1Session },
+		{ id: "t2", title: "resumable w/o session", mission: "m2", attachedReports: [], status: "interrupted", failureReason: null, reportPath: path.join(t2Dir, "report.md"), sessionPath: t2Session },
+	);
+	fs.writeFileSync(pj, JSON.stringify(pj0, null, 2) + "\n");
+
+	// (a) resume t1 (session exists): new task reuses t1's session file
+	await tools.dispatch_task.execute("tr1", { mission: "resume m1", title: "Resume t1", resumeTaskId: "t1" }, new AbortController().signal, () => {}, fakeCtx);
+	const planAfter1 = readPlan(secondPlanId);
+	const new1 = planAfter1.tasks.at(-1);
+	check(
+		"resume-session-path-reused",
+		new1.sessionPath === t1Session && new1.reportPath === path.join(tmpHome, ".pi", "plans", secondPlanId, "tasks", new1.id, "report.md"),
+		JSON.stringify({ id: new1.id, sessionPath: new1.sessionPath, expected: t1Session }),
+	);
+	check("resume-worker-got-t1-session", captured?.sessionPath === t1Session, captured?.sessionPath);
+	check(
+		"resume-prompt-restored-line",
+		(captured?.missionPrompt ?? "").includes("Its session history is restored: do not repeat work it already did.") &&
+			(captured?.missionPrompt ?? "").includes("I finished part one."),
+		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("restored")) ?? (captured?.missionPrompt ?? "").slice(0, 100),
+	);
+	check("resume-task-done", new1.status === "done", new1.status);
+
+	// (b) resume t2 (session file missing): fresh re-run line, no false restoration claim
+	await tools.dispatch_task.execute("tr2", { mission: "resume m2", title: "Resume t2", resumeTaskId: "t2" }, new AbortController().signal, () => {}, fakeCtx);
+	const planAfter2 = readPlan(secondPlanId);
+	const new2 = planAfter2.tasks.at(-1);
+	check(
+		"resume-missing-session-path",
+		new2.sessionPath === t2Session && new2.sessionPath !== new1.sessionPath,
+		JSON.stringify({ id: new2.id, sessionPath: new2.sessionPath, expected: t2Session }),
+	);
+	check(
+		"resume-prompt-fresh-rerun-line",
+		(captured?.missionPrompt ?? "").includes("No saved worker session was found — treat this as a fresh re-run") &&
+			!(captured?.missionPrompt ?? "").includes("Its session history is restored"),
+		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("fresh re-run")) ?? (captured?.missionPrompt ?? "").slice(0, 100),
+	);
+
+	// non-resume dispatch is unchanged: fresh session file for its own task id
+	await tools.dispatch_task.execute("tr3", { mission: "fresh m3", title: "Fresh t3" }, new AbortController().signal, () => {}, fakeCtx);
+	const new3 = readPlan(secondPlanId).tasks.at(-1);
+	check(
+		"fresh-dispatch-session-path",
+		new3.sessionPath === path.join(tmpHome, ".pi", "plans", secondPlanId, "tasks", new3.id, "session.jsonl"),
+		JSON.stringify({ id: new3.id, sessionPath: new3.sessionPath }),
+	);
+	check(
+		"fresh-dispatch-no-resume-line",
+		!(captured?.missionPrompt ?? "").includes("This continues") && !(captured?.missionPrompt ?? "").includes("WORKING STATE"),
+		(captured?.missionPrompt ?? "").slice(0, 80).replace(/\n/g, " "),
+	);
+
+	workerMod.runWorker = realRunWorker;
+}
+
 // stale plan visibility in plan_status (new session, other owner)
 {
 	const otherCtx = {
@@ -450,6 +542,27 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	const res = await tools.plan_status.execute("tc9", {}, new AbortController().signal, () => {}, otherCtx);
 	const text = res.content[0].text;
 	check("plan-status-stale-listing", text.includes("No active plan") && text.includes("Non-terminal plans on disk") && text.includes(secondPlanId), text.slice(0, 120).replace(/\n/g, " "));
+}
+
+// ---------------------------------------------------------------- open-issues heading robustness + mission-prompt report cap
+{
+	const { openIssuesInReport } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/plan-store.ts"));
+	const { buildMissionPrompt } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
+	const body = ["- decide X", "- fix Y"].join("\n");
+	// all three heading variants (incl. other levels) extract the same section body
+	for (const h of ["## Open Issues / Needs Decision", "## Open Issues", "## Needs Decision", "### Open Issues", "# Needs Decision"]) {
+		const rep = `### Digest\n- x\n## Summary\ns\n## Files Changed\nNone\n${h}\n${body}\n`;
+		const got = openIssuesInReport(rep);
+		check(`open-issues-heading:${h}`, JSON.stringify(got) === JSON.stringify(["- decide X", "- fix Y"]), JSON.stringify(got));
+	}
+	// a "None" answer (any variant) still yields []
+	check("open-issues-none-empty", openIssuesInReport("## Summary\ns\n## Open Issues / Needs Decision\nNone\n").length === 0);
+	check("open-issues-none-bullet", openIssuesInReport("## Needs Decision\n- None\n").length === 0);
+	// mission prompt renders the configured report cap (default 8KB, custom 16KB)
+	const defPrompt = buildMissionPrompt({ taskId: "t9", title: "T", mission: "m" });
+	check("mission-prompt-cap-default", defPrompt.includes("full report ≤ 8KB"), defPrompt.split("\n").find((l) => l.includes("full report")) ?? "");
+	const bigPrompt = buildMissionPrompt({ taskId: "t9", title: "T", mission: "m", reportCapBytes: 16384 });
+	check("mission-prompt-cap-custom", bigPrompt.includes("full report ≤ 16KB") && !bigPrompt.includes("≤ 8KB"), bigPrompt.split("\n").find((l) => l.includes("full report")) ?? "");
 }
 
 // ---------------------------------------------------------------- cleanup

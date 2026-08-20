@@ -38,6 +38,7 @@ export function planSlug(plan: Plan): string {
 }
 
 export function formatDuration(ms: number): string {
+	if (!Number.isFinite(ms)) return "unknown";
 	const s = Math.max(0, Math.round(ms / 1000));
 	if (s < 60) return `${s}s`;
 	const m = Math.floor(s / 60);
@@ -360,6 +361,10 @@ export class PlanOverlayComponent {
 	private timer: ReturnType<typeof setInterval> | null = null;
 
 	constructor(private opts: PlanOverlayOptions) {
+		// closing the overlay via done() must also stop the refresh timer
+		// (pi may not call dispose()); idempotent with dispose()
+		const done = opts.done;
+		this.opts = { ...opts, done: () => { this.dispose(); done(); } };
 		this.timer = setInterval(() => {
 			try {
 				this.opts.tui.requestRender();
