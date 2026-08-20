@@ -521,6 +521,8 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("restored")) ?? (captured?.missionPrompt ?? "").slice(0, 100),
 	);
 	check("resume-task-done", new1.status === "done", new1.status);
+	// M4 part 2: the executor stamped a liveness heartbeat while the task ran
+	check("resume-task-heartbeat", Number.isFinite(Date.parse(new1.heartbeatAt ?? "")), new1.heartbeatAt ?? "(none)");
 
 	// (b) resume t2 (session file missing): fresh re-run line, no false restoration claim
 	await tools.dispatch_task.execute("tr2", { mission: "resume m2", title: "Resume t2", resumeTaskId: "t2" }, new AbortController().signal, () => {}, fakeCtx);
@@ -591,6 +593,60 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	check("mission-prompt-cap-default", defPrompt.includes("full report ≤ 8KB"), defPrompt.split("\n").find((l) => l.includes("full report")) ?? "");
 	const bigPrompt = buildMissionPrompt({ taskId: "t9", title: "T", mission: "m", reportCapBytes: 16384 });
 	check("mission-prompt-cap-custom", bigPrompt.includes("full report ≤ 16KB") && !bigPrompt.includes("≤ 8KB"), bigPrompt.split("\n").find((l) => l.includes("full report")) ?? "");
+}
+
+// ---------------------------------------------------------------- M4 part 2: heartbeat liveness + recovery scan
+//
+// "running in plan.json ⟹ a live executor owns it" — proven by heartbeatAt.
+// Four fake plans written directly on disk; the startup scan must interrupt
+// only the missing/stale heartbeats and leave live executors + terminal tasks
+// (and their plans) untouched. Truth is verified by re-reading plan.json.
+{
+	const planStore = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const { recoverStalePlans, RECOVERY_GRACE_MS } = planStore;
+	check("recovery-grace-exported", RECOVERY_GRACE_MS === 30_000, String(RECOVERY_GRACE_MS));
+
+	const nowMs = Date.now();
+	const iso = (msAgo) => new Date(nowMs - msAgo * 1000).toISOString();
+	const mkTask = (extra = {}) => ({
+		id: "t1", title: "scan task", mission: "m", attachedReports: [],
+		status: "running", failureReason: null, ...extra,
+	});
+	const writeFakePlan = (id, goal, task) => {
+		const dir = path.join(tmpHome, ".pi", "plans", id);
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(
+			path.join(dir, "plan.json"),
+			JSON.stringify({ id, version: 1, goal, repo: scratchRepo, createdAt: iso(7200), updatedAt: iso(60), status: "active", outlook: [], tasks: [task] }, null, 2) + "\n",
+		);
+	};
+
+	writeFakePlan("scan-a-no-hb", "scan test a", mkTask());                                  // (a) running, NO heartbeat
+	writeFakePlan("scan-b-stale-hb", "scan test b", mkTask({ heartbeatAt: iso(60) }));        // (b) running, heartbeat 60s old
+	writeFakePlan("scan-c-live-hb", "scan test c", mkTask({ heartbeatAt: iso(5) }));          // (c) running, heartbeat 5s old (live)
+	writeFakePlan("scan-d-done", "scan test d", mkTask({ status: "done", heartbeatAt: iso(600), endedAt: iso(500) })); // (d) done
+
+	const changed = recoverStalePlans(nowMs);
+	const changedIds = changed.map((p) => p.id).sort();
+
+	const a = readPlan("scan-a-no-hb");
+	const b = readPlan("scan-b-stale-hb");
+	const c = readPlan("scan-c-live-hb");
+	const d = readPlan("scan-d-done");
+	check("scan-no-heartbeat-interrupted", a.tasks[0].status === "interrupted" && !!a.tasks[0].endedAt, a.tasks[0].status);
+	check("scan-stale-heartbeat-interrupted", b.tasks[0].status === "interrupted" && !!b.tasks[0].endedAt, b.tasks[0].status);
+	check("scan-live-heartbeat-stays-running", c.tasks[0].status === "running", c.tasks[0].status);
+	check("scan-done-task-untouched", d.tasks[0].status === "done", d.tasks[0].status);
+	check(
+		"scan-changed-list-exact",
+		JSON.stringify(changedIds) === JSON.stringify(["scan-a-no-hb", "scan-b-stale-hb"]),
+		changedIds.join(",") || "(none)",
+	);
+
+	// clean up the four fake plans so they don't leak into other assertions
+	for (const id of ["scan-a-no-hb", "scan-b-stale-hb", "scan-c-live-hb", "scan-d-done"]) {
+		fs.rmSync(path.join(tmpHome, ".pi", "plans", id), { recursive: true, force: true });
+	}
 }
 
 // ---------------------------------------------------------------- cleanup

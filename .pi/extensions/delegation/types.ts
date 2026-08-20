@@ -51,6 +51,8 @@ export interface Task {
 	usage?: Usage;
 	startedAt?: string;
 	endedAt?: string;
+	/** Executor liveness stamp (ISO); set while the worker runs so the startup recovery scan can distinguish live from crashed executors. */
+	heartbeatAt?: string;
 }
 
 export interface Plan {

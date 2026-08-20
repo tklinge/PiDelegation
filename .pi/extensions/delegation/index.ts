@@ -186,84 +186,98 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		failureReason: null,
 		startedAt: task.startedAt ?? now(),
 		preSha: preGit?.preSha,
+		// executor liveness stamp: refreshed every 10s while the worker runs so
+		// the startup recovery scan can tell a live executor from a crashed one
+		heartbeatAt: now(),
 	});
 
-	const missionPrompt =
-		opts.missionPromptOverride ??
-		buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission, reportCapBytes: cfg.reportCapBytes });
+	// Liveness heartbeat (M4 part 2): cleared in the finally below so it stops
+	// on ALL paths (success, failure, abort) once the worker finishes.
+	const heartbeatTimer = setInterval(
+		() => updateTask(plan, task.id, { heartbeatAt: new Date().toISOString() }),
+		10_000,
+	);
 
-	const result = await runWorker({
-		cwd: plan.repo,
-		sessionPath: task.sessionPath!,
-		name: `task ${task.id}: ${task.title}`,
-		missionPrompt,
-		systemAppend: workerProtocol(cfg),
-		config: cfg,
-		model: opts.model,
-		thinking: opts.thinking,
-		signal: opts.signal,
-		onUpdate: opts.onLine,
-		onStats: opts.onStats,
-	});
+	try {
+		const missionPrompt =
+			opts.missionPromptOverride ??
+			buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission, reportCapBytes: cfg.reportCapBytes });
 
-	const extracted = extractReport(result.finalText, cfg);
-	const failed = result.failureReason !== null;
-	const status = !failed ? "done" : result.failureReason === "aborted" ? "cancelled" : "failed";
+		const result = await runWorker({
+			cwd: plan.repo,
+			sessionPath: task.sessionPath!,
+			name: `task ${task.id}: ${task.title}`,
+			missionPrompt,
+			systemAppend: workerProtocol(cfg),
+			config: cfg,
+			model: opts.model,
+			thinking: opts.thinking,
+			signal: opts.signal,
+			onUpdate: opts.onLine,
+			onStats: opts.onStats,
+		});
 
-	// one post-worker git snapshot, shared by the failure report and the task
-	// record so they always agree (DESIGN.md §5.2)
-	const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
+		const extracted = extractReport(result.finalText, cfg);
+		const failed = result.failureReason !== null;
+		const status = !failed ? "done" : result.failureReason === "aborted" ? "cancelled" : "failed";
 
-	let reportText = extracted.report;
-	if (failed) {
-		// partial report: last assistant text + git state (DESIGN.md §5.2)
-		const extra: string[] = [`\n\n<!-- failure: ${result.failureReason} -->`];
-		if (postGit?.isGit) {
-			extra.push(
-				`\n## Git State At Stop\n- HEAD: ${postGit.preSha ?? "?"}\n- dirty: ${postGit.dirty ? "yes" : "no"}`,
-			);
-			if (postGit.dirty) {
-				extra.push(postGit.statusLines.map((l) => `  ${l}`).join("\n"));
-				// size of the delta, not just porcelain lines: capped diffstat, indented like gitStatusBlock
-				const diffstat = runGit(plan.repo, ["diff", "--stat", "HEAD"]);
-				if (diffstat?.trim()) {
-					const capped = capDiffstat(diffstat.trim());
-					const indented = capped.split("\n").map((l) => (l.startsWith("  …") ? l : `  ${l}`));
-					extra.push(`git diff --stat:\n${indented.join("\n")}`);
+		// one post-worker git snapshot, shared by the failure report and the task
+		// record so they always agree (DESIGN.md §5.2)
+		const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
+
+		let reportText = extracted.report;
+		if (failed) {
+			// partial report: last assistant text + git state (DESIGN.md §5.2)
+			const extra: string[] = [`\n\n<!-- failure: ${result.failureReason} -->`];
+			if (postGit?.isGit) {
+				extra.push(
+					`\n## Git State At Stop\n- HEAD: ${postGit.preSha ?? "?"}\n- dirty: ${postGit.dirty ? "yes" : "no"}`,
+				);
+				if (postGit.dirty) {
+					extra.push(postGit.statusLines.map((l) => `  ${l}`).join("\n"));
+					// size of the delta, not just porcelain lines: capped diffstat, indented like gitStatusBlock
+					const diffstat = runGit(plan.repo, ["diff", "--stat", "HEAD"]);
+					if (diffstat?.trim()) {
+						const capped = capDiffstat(diffstat.trim());
+						const indented = capped.split("\n").map((l) => (l.startsWith("  …") ? l : `  ${l}`));
+						extra.push(`git diff --stat:\n${indented.join("\n")}`);
+					}
 				}
 			}
+			if (result.stderrTail.trim()) {
+				extra.push(`\n## Worker stderr\n\`\`\`\n${result.stderrTail.trim()}\n\`\`\``);
+			}
+			reportText += extra.join("\n");
 		}
-		if (result.stderrTail.trim()) {
-			extra.push(`\n## Worker stderr\n\`\`\`\n${result.stderrTail.trim()}\n\`\`\``);
-		}
-		reportText += extra.join("\n");
+
+		ensureTaskDir(plan.id, task.id);
+		fs.writeFileSync(task.reportPath!, reportText, { encoding: "utf8" });
+
+		updateTask(plan, task.id, {
+			status,
+			failureReason: result.failureReason,
+			digest: extracted.digest,
+			digestDerived: extracted.digestDerived || undefined,
+			reportPath: task.reportPath,
+			sessionPath: task.sessionPath,
+			dirtyAfter: postGit?.dirty,
+			// changedFiles = what THIS task did (per-task delta: post minus pre, DESIGN.md
+			// §10); dirtyAfter/postSha stay whole-tree state. Falls back to the whole
+			// dirty tree when there is no usable pre snapshot.
+			changedFiles:
+				preGit?.isGit && postGit?.isGit ? taskGitDelta(preGit, postGit) : postGit?.changedFiles,
+			postSha: postGit?.preSha,
+			peakContextTokens: result.peakContextTokens,
+			turns: result.turns,
+			usage: result.usage,
+			endedAt: now(),
+		});
+
+		const doneTask = plan.tasks.find((t) => t.id === task.id)!;
+		return { task: doneTask, exitCode: result.exitCode };
+	} finally {
+		clearInterval(heartbeatTimer);
 	}
-
-	ensureTaskDir(plan.id, task.id);
-	fs.writeFileSync(task.reportPath!, reportText, { encoding: "utf8" });
-
-	updateTask(plan, task.id, {
-		status,
-		failureReason: result.failureReason,
-		digest: extracted.digest,
-		digestDerived: extracted.digestDerived || undefined,
-		reportPath: task.reportPath,
-		sessionPath: task.sessionPath,
-		dirtyAfter: postGit?.dirty,
-		// changedFiles = what THIS task did (per-task delta: post minus pre, DESIGN.md
-		// §10); dirtyAfter/postSha stay whole-tree state. Falls back to the whole
-		// dirty tree when there is no usable pre snapshot.
-		changedFiles:
-			preGit?.isGit && postGit?.isGit ? taskGitDelta(preGit, postGit) : postGit?.changedFiles,
-		postSha: postGit?.preSha,
-		peakContextTokens: result.peakContextTokens,
-		turns: result.turns,
-		usage: result.usage,
-		endedAt: now(),
-	});
-
-	const doneTask = plan.tasks.find((t) => t.id === task.id)!;
-	return { task: doneTask, exitCode: result.exitCode };
 }
 
 // ---------------------------------------------------------------- conductor result text

@@ -190,20 +190,36 @@ export function updateTask(plan: Plan, taskId: string, patch: Partial<Task>): Pl
 }
 
 /**
- * Startup recovery scan (DESIGN.md §5.4 step 1): find every non-terminal plan
- * with tasks still marked "running" (crash / kill / power loss) and mark them
- * "interrupted". Returns the plans that were modified.
+ * Liveness window for the startup recovery scan: a live executor refreshes
+ * task.heartbeatAt every ~10s, so a heartbeat fresher than this counts as live.
  */
-export function recoverStalePlans(): Plan[] {
+export const RECOVERY_GRACE_MS = 30_000;
+
+/**
+ * Startup recovery scan (DESIGN.md §5.4 step 1): "running in plan.json ⟹ a
+ * live executor owns it", proven by heartbeatAt. A running task is marked
+ * "interrupted" ONLY when its heartbeat is stale or missing — no heartbeat,
+ * unparseable (Date.parse → NaN), or older than graceMs before nowMs. Plans
+ * still owned by a live executor are left untouched. Known cosmetic window: a
+ * scan within graceMs of a real crash sees a fresh heartbeat and changes
+ * nothing; the next session start picks the task up. Returns the plans that
+ * were modified.
+ */
+export function recoverStalePlans(nowMs = Date.now(), graceMs = RECOVERY_GRACE_MS): Plan[] {
 	const changed: Plan[] = [];
 	for (const plan of listRecoverablePlans()) {
 		let dirty = false;
 		for (const task of plan.tasks) {
-			if (task.status === "running") {
-				task.status = "interrupted";
-				if (!task.endedAt) task.endedAt = new Date().toISOString();
-				dirty = true;
+			if (task.status !== "running") continue;
+			let stale = !task.heartbeatAt;
+			if (!stale) {
+				const age = nowMs - Date.parse(task.heartbeatAt);
+				stale = !Number.isFinite(age) || age > graceMs;
 			}
+			if (!stale) continue;
+			task.status = "interrupted";
+			if (!task.endedAt) task.endedAt = new Date().toISOString();
+			dirty = true;
 		}
 		if (dirty) {
 			savePlan(plan);
