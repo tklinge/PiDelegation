@@ -581,6 +581,19 @@ export function recordGitState(repo: string, maxLines = 50): GitState {
 }
 
 /**
+ * Per-task delta (DESIGN.md §10): porcelain paths dirty in `post` but not
+ * already dirty in `pre` — i.e. what THIS task did, not the whole dirty tree.
+ * Rename lines ("R  old -> new") compare by destination path. Returns [] when
+ * either snapshot is not from a git repo.
+ */
+export function taskGitDelta(pre: GitState, post: GitState): string[] {
+	if (!pre.isGit || !post.isGit) return [];
+	const dest = (p: string) => (p.includes(" -> ") ? p.slice(p.lastIndexOf(" -> ") + 4) : p);
+	const prePaths = new Set(pre.changedFiles.map(dest));
+	return post.changedFiles.map(dest).filter((p) => !prePaths.has(p));
+}
+
+/**
  * Cap a git diffstat at `maxLines` lines and `maxBytes` bytes (whichever hits
  * first), appending a "… N more line(s) omitted" marker line when truncated.
  */

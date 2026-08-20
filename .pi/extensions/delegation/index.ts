@@ -36,7 +36,7 @@ import {
 } from "./plan-store.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
-import { extractReport, gitStatusBlock, recordGitState, runWorker } from "./worker.ts";
+import { capDiffstat, extractReport, gitStatusBlock, recordGitState, runGit, taskGitDelta, runWorker } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
 import {
 	clearPlanWidget,
@@ -222,7 +222,16 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			extra.push(
 				`\n## Git State At Stop\n- HEAD: ${postGit.preSha ?? "?"}\n- dirty: ${postGit.dirty ? "yes" : "no"}`,
 			);
-			if (postGit.dirty) extra.push(postGit.statusLines.map((l) => `  ${l}`).join("\n"));
+			if (postGit.dirty) {
+				extra.push(postGit.statusLines.map((l) => `  ${l}`).join("\n"));
+				// size of the delta, not just porcelain lines: capped diffstat, indented like gitStatusBlock
+				const diffstat = runGit(plan.repo, ["diff", "--stat", "HEAD"]);
+				if (diffstat?.trim()) {
+					const capped = capDiffstat(diffstat.trim());
+					const indented = capped.split("\n").map((l) => (l.startsWith("  …") ? l : `  ${l}`));
+					extra.push(`git diff --stat:\n${indented.join("\n")}`);
+				}
+			}
 		}
 		if (result.stderrTail.trim()) {
 			extra.push(`\n## Worker stderr\n\`\`\`\n${result.stderrTail.trim()}\n\`\`\``);
@@ -241,7 +250,11 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		reportPath: task.reportPath,
 		sessionPath: task.sessionPath,
 		dirtyAfter: postGit?.dirty,
-		changedFiles: postGit?.changedFiles,
+		// changedFiles = what THIS task did (per-task delta: post minus pre, DESIGN.md
+		// §10); dirtyAfter/postSha stay whole-tree state. Falls back to the whole
+		// dirty tree when there is no usable pre snapshot.
+		changedFiles:
+			preGit?.isGit && postGit?.isGit ? taskGitDelta(preGit, postGit) : postGit?.changedFiles,
 		postSha: postGit?.preSha,
 		peakContextTokens: result.peakContextTokens,
 		turns: result.turns,

@@ -38,7 +38,7 @@ function findJiti() {
 
 const { createJiti } = await import(pathToFileSafe(findJiti()));
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, capDiffstat } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 
 function pathToFileSafe(p) {
 	return new URL(`file://${p}`).href;
@@ -243,6 +243,82 @@ const check = (name, cond, extra = "") => {
 	const clb = cappedB.split("\n");
 	check("capdiffstat-byte-cap", clb.length >= 2 && Buffer.byteLength(clb.slice(0, -1).join("\n"), "utf8") <= 4096, `${clb.length} lines`);
 	check("capdiffstat-byte-marker", /^  … \d+ more line\(s\) omitted$/.test(clb.at(-1)), clb.at(-1));
+}
+
+// 10. git-state recording (DESIGN.md §10): real git repos in /tmp, no LLM
+{
+	const makeRepo = (withCommit = true) => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-git-"));
+		const git = (args) =>
+			execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+				cwd: dir,
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+		git(["init", "-b", "main"]);
+		git(["config", "user.email", "test@example.com"]);
+		git(["config", "user.name", "Test"]);
+		if (withCommit) {
+			fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
+			git(["add", "a.txt"]);
+			git(["commit", "-m", "init"]);
+		}
+		return { dir, git };
+	};
+	const repos = [];
+
+	// (a) clean repo: isGit, not dirty, no changedFiles; preamble block empty
+	const r1 = makeRepo();
+	repos.push(r1.dir);
+	const clean = recordGitState(r1.dir);
+	check(
+		"gitstate-clean",
+		clean.isGit === true && clean.dirty === false && clean.changedFiles.length === 0 && clean.preSha !== undefined,
+		JSON.stringify(clean),
+	);
+	check("gitstatusblock-clean-empty", gitStatusBlock(r1.dir) === "", JSON.stringify(gitStatusBlock(r1.dir)));
+
+	// (b) dirty one tracked file + one untracked: both listed in changedFiles
+	fs.writeFileSync(path.join(r1.dir, "a.txt"), "a modified\n");
+	fs.writeFileSync(path.join(r1.dir, "untracked.txt"), "new\n");
+	const dirty = recordGitState(r1.dir);
+	check(
+		"gitstate-dirty",
+		dirty.dirty === true && dirty.changedFiles.includes("a.txt") && dirty.changedFiles.includes("untracked.txt"),
+		JSON.stringify(dirty.changedFiles),
+	);
+
+	// (c) per-task delta: snapshot pre, touch ONE more file, snapshot post
+	const pre = recordGitState(r1.dir);
+	fs.writeFileSync(path.join(r1.dir, "b.txt"), "b\n");
+	const post = recordGitState(r1.dir);
+	check(
+		"gitdelta-only-new-file",
+		JSON.stringify(taskGitDelta(pre, post)) === JSON.stringify(["b.txt"]),
+		JSON.stringify(taskGitDelta(pre, post)),
+	);
+	check(
+		"gitdelta-empty-when-nothing-new",
+		taskGitDelta(post, post).length === 0,
+		JSON.stringify(taskGitDelta(post, post)),
+	);
+
+	// (d) non-git pre snapshot → []
+	const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-nogit-"));
+	repos.push(nonGitDir);
+	const nonGit = recordGitState(nonGitDir);
+	check("gitstate-nongit", nonGit.isGit === false && nonGit.changedFiles.length === 0);
+	check("gitdelta-nongit-empty", taskGitDelta(nonGit, post).length === 0 && taskGitDelta(pre, nonGit).length === 0);
+
+	// (e) dirty preamble block: porcelain + short diffstat labels
+	const block = gitStatusBlock(r1.dir);
+	check(
+		"gitstatusblock-dirty",
+		block.includes("git status --porcelain:") && block.includes("git diff --stat:") && block.includes("a.txt"),
+		block.replace(/\n/g, " | ").slice(0, 120),
+	);
+
+	for (const dir of repos) fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);

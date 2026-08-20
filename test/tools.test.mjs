@@ -78,6 +78,17 @@ const { default: registerExtension } = await jiti.import(path.join(repoRoot, ".p
 
 const scratchRepo = path.join(tmpHome, "scratch-repo");
 fs.mkdirSync(scratchRepo, { recursive: true });
+// scratch repo is a REAL (initially clean) git repo so the gitRecord paths and
+// the dispatch WORKING STATE preamble (DESIGN.md §10) are exercised for real
+{
+	const git = (args) => execSync(`git ${args}`, { cwd: scratchRepo, stdio: ["ignore", "pipe", "ignore"] });
+	git("init -b main");
+	git("config user.email test@example.com");
+	git("config user.name Test");
+	fs.writeFileSync(path.join(scratchRepo, "seed.txt"), "seed\n");
+	git("add seed.txt");
+	git("commit -m init");
+}
 
 const fakeSessionFile = path.join(tmpHome, "sessions", "fake-session.jsonl");
 
@@ -462,6 +473,9 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	};
 
 	const pj = path.join(tmpHome, ".pi", "plans", secondPlanId, "plan.json");
+	// dirty the repo so the next dispatch's WORKING STATE preamble carries the
+	// git status block (DESIGN.md §10); restored to clean before the fresh dispatch
+	fs.writeFileSync(path.join(scratchRepo, "seed.txt"), "seed\nwip\n");
 	// failed task t1 WITH a real session file on disk
 	const t1Dir = path.join(tmpHome, ".pi", "plans", secondPlanId, "tasks", "t1");
 	fs.mkdirSync(t1Dir, { recursive: true });
@@ -488,6 +502,18 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		JSON.stringify({ id: new1.id, sessionPath: new1.sessionPath, expected: t1Session }),
 	);
 	check("resume-worker-got-t1-session", captured?.sessionPath === t1Session, captured?.sessionPath);
+	// dirty tree → WORKING STATE preamble includes the git status block
+	{
+		const mp = captured?.missionPrompt ?? "";
+		check(
+			"preamble-git-state-dirty",
+			mp.includes("WORKING STATE") &&
+				mp.includes("git status --porcelain:") &&
+				mp.includes("git diff --stat:") &&
+				mp.includes(" M seed.txt"),
+			mp.split("\n").filter((l) => l.includes("seed.txt") || l.includes("WORKING")).join(" | ").slice(0, 160),
+		);
+	}
 	check(
 		"resume-prompt-restored-line",
 		(captured?.missionPrompt ?? "").includes("Its session history is restored: do not repeat work it already did.") &&
@@ -513,6 +539,8 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	);
 
 	// non-resume dispatch is unchanged: fresh session file for its own task id
+	// (repo restored to clean so the preamble carries no git block)
+	execSync(`git checkout -- seed.txt`, { cwd: scratchRepo, stdio: ["ignore", "pipe", "ignore"] });
 	await tools.dispatch_task.execute("tr3", { mission: "fresh m3", title: "Fresh t3" }, new AbortController().signal, () => {}, fakeCtx);
 	const new3 = readPlan(secondPlanId).tasks.at(-1);
 	check(
