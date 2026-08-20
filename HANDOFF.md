@@ -592,3 +592,72 @@ Spec:
 > extension edits only apply to FRESH pi processes; crash kills must take the
 > whole process group (setsid + kill -9 -- -PGID); the local model is fast
 > (15–30s per trivial task) — make drill missions multi-step.
+
+## M5 kickoff notes (M4 signed off 2026-08-20)
+
+M5 = DESIGN.md §12/§15: the **ThinkPython pilot** (repo
+`/home/titus/Documents/Projects/ThinkPython` — clean tree, AGENTS.md present,
+no `.pi/delegation.json` yet). Scope per §12: conventions task + 4 chapter
+tasks (incl. ch19, the largest reading) + final consistency pass ≈ 6 tasks;
+arm 2 (delegation) first, then arm 1 (baseline: one plain pi session, same
+scope), [+ optional arm 3 pi-conductor]. Success bar: peak contexts < 96k on
+≥80% of tasks, quality ≥ baseline on human review, recovery drill works.
+
+**Decisions (with the user, 2026-08-20, before kickoff):**
+
+1. **Context watchdog: DEFERRED for the pilot.** Operational note 15 stands:
+   the unsloth server underreports `usage.totalTokens` (~1/5 of reality), so
+   the 96k `contextBudgetTokens` abort threshold effectively never fires
+   within the 262k window. For M5, treat `maxTurns` + loop detection as the
+   operative guards; judge the §12 success bar on observable quantities
+   (turns, wall time, quality) with server-reported `peakContextTokens` as a
+   TREND indicator only. Revisit a char-based local context estimate only if
+   the pilot actually hits context-limit errors.
+2. **Arm isolation + order:** run arm 2 (delegation) and arm 1 (baseline) on
+   **separate branches from the same base SHA** (e.g. `m5/m2-delegation`,
+   `m5/m1-baseline`); record the base SHA in the plan goal or first task
+   report so diffs stay comparable. **Delegation arm first** (machinery is
+   fresh, failures cheap to debug), baseline second.
+3. **First M5 task = repo config:** create
+   `/home/titus/Documents/Projects/ThinkPython/.pi/delegation.json` with pilot
+   knobs — in particular `maxTurns: 120` (60 looks tight for chapter-scale
+   missions with many read/edit/verify cycles); keep other defaults and note
+   the watchdog caveat in a comment-less JSON sibling note in the plan.
+4. **The pilot will span multiple conductor sessions** (chapter tasks run
+   10–30+ min). On a dead/restarted session: re-attach the SAME session file
+   (`pi --session <file>` or resume in TUI) → `plan_status` re-brief →
+   `dispatch_task(resumeTaskId=…)` for the interrupted task (M4 recovery
+   handles it). **Never start a second plan for the same goal.**
+
+**Outlook for the kickoff plan** (~9 tasks, advisory):
+(t1) ThinkPython repo config (`.pi/delegation.json`) + pilot scope check
+(which 4 chapters; confirm ch19 included) + create branch `m5/m2-delegation`
+from a recorded base SHA; (t2) conventions task; (t3–t6) the 4 chapter
+tasks (incl. ch19); (t7) final consistency pass over the 4; (t8) baseline arm
+1 on branch `m5/m1-baseline` (one plain pi session, same scope); (t9) metrics
+table vs the §12 success bar + HANDOFF update + sign-off commit.
+
+Pre-flight (all green before changing anything): `node test/guards.test.mjs`,
+`node test/tools.test.mjs`, and the load check `pi -p --no-extensions -e
+.pi/extensions/delegation --thinking off "/delegation-test"` (prints usage).
+
+**M5 kickoff prompt** (paste as first message in a fresh pi session):
+
+> Start PiDelegation M5 (ThinkPython pilot, arm 2 first). Read DESIGN.md
+> (§11–§15 + report format §6.2) → HANDOFF.md (State, M5 kickoff notes +
+> decisions, operational notes — esp. 12, 14, 15, 16) → the code in
+> .pi/extensions/delegation/ if a task touches it. Pre-flight: run
+> node test/guards.test.mjs, node test/tools.test.mjs and the
+> /delegation-test load check — all must be green. Then start a plan in repo
+> /home/titus/Documents/Projects/ThinkPython with the outlook from the M5
+> kickoff notes. Honor the four pre-kickoff decisions: watchdog deferred
+> (maxTurns/loop detection are the operative guards; judge success on turns/
+> wall-time/quality), separate branches m5/m2-delegation and m5/m1-baseline
+> from one recorded base SHA with delegation first, first task writes
+> .pi/delegation.json (maxTurns 120), and the pilot may span sessions —
+> re-attach the same session file and resume, never a second plan for the
+> same goal. Reminders: workers never commit (conductor commits as "plan
+> <id> t<n>: <title>"); extension edits only apply to FRESH pi processes;
+> crash kills take the whole process group (setsid + kill -9 -- -PGID); the
+> local model is fast — chapter missions are the exception (10–30+ min),
+> trivial missions still need multi-step shaping for drills.
