@@ -85,12 +85,15 @@
     live partial AND final result, report pager open+scroll, Esc-cancel →
     `↷ t2 … [cancelled: aborted]` + warning, `Plan … completed — <final-report>`
     notification, widget cleared after complete, conductor auto-advance at
-    task boundaries. **Caveat:** no *single* all-green pty run (the scripted
-    pass kept racing the very fast local model — t1-class tasks finish in
-    ~15–30s; script-side marker races, not product bugs). One manual pass
-    remains (instructions below) — steering at a boundary under the M3 UI is
-    the only item never seen end-to-end in one transcript (steering itself
-    is M2-verified).
+    task boundaries. Caveat on pty scripting: no *single* all-green pty run
+    (the scripted pass kept racing the very fast local model — t1-class tasks
+    finish in ~15–30s; script-side marker races, not product bugs).
+    **Superseded:** the manual `/plan` pass was completed on 2026-08-20 in
+    one transcript (plan `20260820-091320-manual-m3-check`, since deleted):
+    overlay main view, live tail, **steering at a task boundary under the M3
+    UI**, report pager, Esc-cancel (t2 recorded `cancelled: aborted`,
+    confirmed in final-report.md), `complete_plan` + notification, widget
+    cleared — all green. M3 is now fully verified.
   - No-LLM tests extended: `test/tools.test.mjs` now covers
     `staleOutlookMarkers`, `planSummaryText`, `dispatchRenderResult` live +
     final (collapsed/expanded) and a headless full `PlanOverlayComponent`
@@ -282,11 +285,12 @@ the rest of §9:
 
 Commit as `plan m3: /plan overlay + tool-row rendering + notifications pass`.
 
-## Manual `/plan` test (remaining M3 verification — ~5 min, one terminal)
+## Manual `/plan` test (COMPLETED 2026-08-20 — procedure kept for re-verification)
 
-Every overlay feature has been seen rendering in pty runs (State, above); this
-manual pass is the clean single-transcript check, and specifically covers
-**steering at a task boundary under the M3 UI**. Steps:
+Performed 2026-08-20; all steps green in a single transcript, including the
+boundary-steer check. Scratch plans were inspected and deleted afterwards
+(`~/.pi/plans/` holds only the two reference plans again). Steps (rerun for
+regression):
 
 ```bash
 rm -rf /tmp/m3-hand && mkdir -p /tmp/m3-hand && cd /tmp/m3-hand
@@ -332,7 +336,7 @@ Pty-script alternative (automates 1,2,4–6; known to race the fast model —
 see notes 12–13): `python3 -u /tmp/m3-verify/m3_tui_test.py` (recreates
 `/tmp/m3-verify/repo`; needs the scratch plans in `~/.pi/plans` cleaned first).
 
-## M4 kickoff notes (write the full kickoff prompt after M3 sign-off)
+## M4 kickoff notes (M3 signed off 2026-08-20 — full kickoff prompt can be written now)
 
 M4 = DESIGN.md §15 M4 row "handoffs & review": git-state recording (surface a
 task's uncommitted repo delta in its record + the next mission preamble,
