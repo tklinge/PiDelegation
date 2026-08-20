@@ -10,10 +10,13 @@ inputs, and a structured report. All plan state lives on disk
   format, worker runner, conductor protocol, UI, git policy, experiment plan,
   milestones). Read this first.
 - **Status:** M0 (scaffold + plan store + recovery scan), M1 (worker runner:
-  spawn, stream parse, guards, report extract, resume) and M2 (conductor tools
+  spawn, stream parse, guards, report extract, resume), M2 (conductor tools
   start_plan / dispatch_task / set_outlook / complete_plan / plan_status, protocol
-  injection, widget) implemented and verified; milestones M3+ remain
-  (see `DESIGN.md` §15).
+  injection, widget) and M3 (`/plan` overlay, rich `dispatch_task` tool-row
+  rendering, notifications) implemented and verified; 2026-08-20 polish pass
+  done (resume session continuity fix, usage-independent turn counting,
+  consistency/hardening). Milestones M4 (handoffs & review) and M5 (pilot)
+  remain (see `DESIGN.md` §15).
 - **Handoff:** [`HANDOFF.md`](./HANDOFF.md) — current state, verified environment
   facts, operational gotchas, and the M2 scope/checklist. Read this before
   continuing work.

@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of the `plan m3: /plan overlay + tool-row rendering + notifications pass` commit — M0–M3 done)
+## State (as of the `plan 20260820-100357-polish-pass-before` commit (2df1ffd) — M0–M3 done + polish pass)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -98,6 +98,53 @@
     `staleOutlookMarkers`, `planSummaryText`, `dispatchRenderResult` live +
     final (collapsed/expanded) and a headless full `PlanOverlayComponent`
     pass (main/report pager/live views, key handling, interval, close).
+- **Polish pass done & verified (2026-08-20, commit `2df1ffd`)** — plan
+  `20260820-100357-polish-pass-before` (t1–t5), per DESIGN.md §5.3/§15:
+  - **Resume session continuity fixed (was a bug):** `dispatch_task
+    (resumeTaskId=…)` now points the new task's `sessionPath` at the resumed
+    task's session file (DESIGN.md §5.3), so the worker really continues its
+    own session (previously the new task always got a fresh session file and
+    the "continue where you left off" preamble was a lie). The preamble is now
+    honest via `WorkingState.sessionRestored`: it only claims "session history
+    is restored" when the session file exists; otherwise it says the resume is
+    a fresh re-run and the partial report is the only memory. Verified live in
+    scratch plan `20260820-111108-polish-resume-verify`: t1 failed `max_turns`
+    mid-drill, t2 resumed via `resumeTaskId` → same session file (23 entries,
+    both runs), and the resumed worker did NOT redo work (drill.txt = exactly
+    seq 1..100, diff-verified). Kept as a **third terminal reference plan**
+    alongside the two M2/M3 references (see note 9).
+  - **`max_turns` no longer depends on provider usage:** `message_end` counts
+    every assistant message as one turn (`parseMessageEnd` in worker.ts;
+    `usage` attached only when a numeric `totalTokens` is present); previously
+    a provider without usage → turns stayed 0 → the guard was dead.
+  - **Consistency trio:** the mission prompt's report cap now uses
+    `cfg.reportCapBytes` (was hardcoded 8KB); `openIssuesInReport` matches
+    "Open Issues", "Needs Decision" and "Open Issues / Needs Decision" headings
+    (any heading level 1–6); `gitStatusBlock` diffstat is capped (30 lines /
+    4096 bytes via the `capDiffstat` helper, "… N more line(s) omitted" marker)
+    so a dirty tree can't bloat every mission.
+  - **Hardening sweep:** `start_plan` clean error on a missing repo or dangling
+    symlink (`statSync` try/catch); `formatDuration` returns "unknown" for
+    non-finite input (rendered as "updated at unknown time" in
+    `plan_status`/stale listings); `executeTask` uses ONE post-worker git
+    snapshot for both the partial report and the task record (§5.2); the
+    `/plan` overlay's refresh timer is also cleared when the overlay is closed
+    via `done()` (pi may not call `dispose()`).
+  - **Tests:** `node test/guards.test.mjs` and `node test/tools.test.mjs`
+    extended (resume sessionPath + honest-preamble checks, `parseMessageEnd`
+    + no-usage turn-cap checks, open-issues heading variants, `capDiffstat`,
+    mission-prompt cap) — all pass.
+  - **Operational gotcha (new):** editing the extension only takes effect in
+    **fresh pi processes** — a conductor session that loaded the code earlier
+    keeps the old in-memory copy (observed: a dispatch from the pre-fix
+    conductor process used the old resume path even after the fix was
+    committed). Restart/re-launch pi to pick up extension changes.
+  - **Known footguns intentionally deferred** (M4+ candidates): cross-session
+    recovery-scan semantics (opening a second live pi window marks another
+    live session's running task `interrupted` on disk; self-heals but needs a
+    design decision — folded into M4's recovery drill); mission+reports passed
+    via argv (visible in `ps`, ARG_MAX-bounded); `createPlan` TOCTOU;
+    plan-store→worker import layering; notify console-log fallback in TUI.
 - **M4 is next** (handoffs & review per DESIGN.md §15: git-state recording
   into task records + mission preambles (§5.4.4), the crash-recovery drill —
   `kill -9` mid-task → new session → `plan_status` → resume → complete — and
@@ -172,10 +219,13 @@
    `CONFIG_DIR_NAME` + `getAgentDir` (avoids loading all of pi). Set a fake
    `process.env.HOME` *before* importing the extension to isolate `~/.pi/plans`
 9. **Demo artifacts** in `~/.pi/plans/` (M1 scratch plans were deleted on
-   2026-08-19; keep these two terminal references): `20260819-160215-m2-verification-three`
-   (complete 3-task plan, forced `max_turns` failure + retry, final-report.md)
-   and `20260819-180614-m3-pre-check` (complete plan whose single task was
-   Esc-cancelled mid-run — reference for cancelled/partial-report shape).
+   2026-08-19; keep these three terminal references): `20260819-160215-m2-verification-three`
+   (complete 3-task plan, forced `max_turns` failure + retry, final-report.md),
+   `20260819-180614-m3-pre-check` (complete plan whose single task was
+   Esc-cancelled mid-run — reference for cancelled/partial-report shape), and
+   `20260820-111108-polish-resume-verify` (t1 failed `max_turns` mid-drill,
+   t2 resumed via `resumeTaskId` on the SAME session file without redoing work
+   — reference for session-resume shape, see the 2026-08-20 polish entry).
 10. **Workers run with `--no-extensions`** (deliberate, in `JsonTransport`): no
     recursion into the delegation extension, no project-trust prompt hangs.
 11. **M3/`ctx.ui.custom` facts** (verified against dist, 0.84.2): the factory
@@ -337,6 +387,12 @@ see notes 12–13): `python3 -u /tmp/m3-verify/m3_tui_test.py` (recreates
 `/tmp/m3-verify/repo`; needs the scratch plans in `~/.pi/plans` cleaned first).
 
 ## M4 kickoff notes (M3 signed off 2026-08-20 — full kickoff prompt can be written now)
+
+**Resume (DESIGN.md §5.3) is now fixed and live-verified** (see the
+2026-08-20 polish entry in State), so M4's crash-recovery drill can rely on it;
+M4 still needs git-state recording (§5.4.4), the recovery drill (incl. the
+cross-session recovery-scan decision noted in the polish entry), and the
+review-gate protocol (§8.3) exercised for real.
 
 M4 = DESIGN.md §15 M4 row "handoffs & review": git-state recording (surface a
 task's uncommitted repo delta in its record + the next mission preamble,
