@@ -207,6 +207,37 @@ let planId;
 		threw = e.message;
 	}
 	check("dispatch-resume-unknown", /unknown task "t9"/.test(threw ?? ""), threw ?? "no throw");
+
+	// attachReports byte-overflow rejection (§7.3): craft a task with a report
+	// larger than maxAttachedReportBytes (32KB default) on disk
+	{
+		const taskDir = path.join(tmpHome, ".pi", "plans", planId, "tasks", "t1");
+		fs.mkdirSync(taskDir, { recursive: true });
+		fs.writeFileSync(path.join(taskDir, "report.md"), "x".repeat(40_000));
+		const pj = path.join(tmpHome, ".pi", "plans", planId, "plan.json");
+		const planJson = JSON.parse(fs.readFileSync(pj, "utf8"));
+		planJson.tasks.push({
+			id: "t1",
+			title: "big",
+			mission: "m",
+			attachedReports: [],
+			status: "done",
+			failureReason: null,
+			reportPath: path.join(taskDir, "report.md"),
+			sessionPath: path.join(taskDir, "session.jsonl"),
+		});
+		fs.writeFileSync(pj, JSON.stringify(planJson, null, 2) + "\n");
+
+		threw = null;
+		try {
+			await tools.dispatch_task.execute("tc6b", { mission: "m", attachReports: ["t1"] }, new AbortController().signal, () => {}, fakeCtx);
+		} catch (e) {
+			threw = e.message;
+		}
+		check("dispatch-attach-overflow", /exceeding maxAttachedReportBytes 32768/.test(threw ?? ""), threw ?? "no throw");
+		// no task may have been created for the rejected dispatch
+		check("dispatch-attach-overflow-no-task", JSON.parse(fs.readFileSync(pj, "utf8")).tasks.length === 1);
+	}
 }
 
 // protocol (re)injection via before_agent_start
