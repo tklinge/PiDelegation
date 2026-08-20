@@ -405,3 +405,29 @@ pre-flight checks: DESIGN.md → HANDOFF.md → code, then run
 (all must be green before changing anything).
 Verification shape per §15: scripted multi-task plan in a scratch repo with at
 least one budget-overflow re-dispatch, plus no-LLM guard tests.
+
+**M4 kickoff prompt** (paste as first message in a fresh session):
+
+> Start M4 ("handoffs & review") of PiDelegation. Read DESIGN.md → HANDOFF.md
+> (State + M4 kickoff notes + operational notes) → the code in
+> .pi/extensions/delegation/ top to bottom. Pre-flight: run
+> `node test/guards.test.mjs`, `node test/tools.test.mjs` and the
+> `/delegation-test` load check — all must be green. Then start a plan with
+> outlook covering: (1) git-state recording per §5.4.4 — surface each task's
+> uncommitted repo delta in its task record AND the next mission's preamble
+> (gitStatusBlock + capDiffstat already exist in worker.ts; note the preSha/
+> postSha/dirtyAfter/changedFiles fields are already on Task — close the gaps);
+> (2) the cross-session recovery-scan design decision (see the 2026-08-20
+> polish entry — decide with me, don't guess);
+> (3) the crash-recovery drill: `kill -9` mid-task → NEW session →
+> `plan_status` re-brief → resume (session continuity is fixed + verified,
+> see `20260820-111108-polish-resume-verify`) → complete;
+> (4) review-gate protocol (§8.3) exercised for real at `complete_plan`
+> (conductor must independently verify the cumulative diff + repo checks and
+> resolve/defer every "Needs Decision" item — see how the polish plan did it);
+> (5) verification: scripted multi-task plan in a scratch repo incl. one
+> budget-overflow re-dispatch, plus no-LLM tests; (6) update HANDOFF +
+> sign-off commit. Reminders: workers never commit (conductor commits as
+> "plan <id> t<n>: <title>"); extension edits only apply to FRESH pi
+> processes; the local model is fast (15–30s per trivial task) — make drill
+> missions multi-step.
