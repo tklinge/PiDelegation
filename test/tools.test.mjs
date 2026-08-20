@@ -1,5 +1,5 @@
 /**
- * PiDelegation — conductor tools unit tests (M2; no LLM, no network).
+ * PiDelegation — conductor tools unit tests (M2+M3; no LLM, no network).
  *
  * Run from anywhere:  node test/tools.test.mjs
  *
@@ -7,9 +7,12 @@
  * fake ExtensionAPI + fake HOME, and drives the plan lifecycle tools:
  * start_plan → plan_status → set_outlook → dispatch_task validation →
  * complete_plan → ownership release, plus protocol injection.
+ * M3 adds: /plan command registration + non-TUI text summary, outlook
+ * staleness heuristic, plan summary text, dispatch_task tool-row renderers
+ * (live partial + expanded result), and a headless /plan overlay pass.
  *
  * NOTE: dispatch_task is NOT run end-to-end here (it spawns a real worker);
- * its live behavior is covered by the M2 verification plan + guards.test.mjs.
+ * its live behavior is covered by the M2/M3 verification plans + guards.test.mjs.
  */
 import { createRequire } from "node:module";
 import { execSync } from "node:child_process";
@@ -79,6 +82,7 @@ fs.mkdirSync(scratchRepo, { recursive: true });
 const fakeSessionFile = path.join(tmpHome, "sessions", "fake-session.jsonl");
 
 const tools = {};
+const commands = {};
 const eventHandlers = {};
 const sentMessages = [];
 // pi makes freshly registered tools active by default; session_start's
@@ -94,7 +98,9 @@ const fakePi = {
 	registerTool: (def) => {
 		tools[def.name] = def;
 	},
-	registerCommand: () => {},
+	registerCommand: (name, def) => {
+		commands[name] = def;
+	},
 	getActiveTools: () => [...activeTools],
 	setActiveTools: (names) => {
 		activeTools = [...names];
@@ -281,6 +287,154 @@ let planId;
 	const res2 = await tools.start_plan.execute("tc8", { goal: "After completion" }, new AbortController().signal, () => {}, fakeCtx);
 	check("ownership-released", res2.details.planId !== planId && readPlan(res2.details.planId).status === "active", res2.details.planId);
 	secondPlanId = res2.details.planId;
+}
+
+// ---------------------------------------------------------------- M3 checks
+
+// ui module (same jiti instance → same module cache as index.ts)
+const ui = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "ui.ts"));
+const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
+
+// outlook staleness heuristic (§9.2)
+{
+	const fakePlan = {
+		id: "20260819-000000-overlay-test",
+		goal: "Overlay unit test",
+		repo: scratchRepo,
+		status: "active",
+		outlook: ["Polish chapter03", "Fix typos", "Keep me", "ab"],
+		tasks: [
+			{ id: "t1", title: "Polish chapter03", status: "done" },
+			{ id: "t2", title: "Fix typos in ch05", status: "failed" },
+			{ id: "t3", title: "Keep me running", status: "running" },
+		],
+	};
+	const m = ui.staleOutlookMarkers(fakePlan);
+	check(
+		"stale-outlook-markers",
+		m.get(0) === "t1" && m.get(1) === "t2" && !m.has(2) && !m.has(3),
+		JSON.stringify([...m.entries()]),
+	);
+}
+
+// plan text summary (non-TUI /plan)
+{
+	const plan = readPlan(secondPlanId);
+	const text = ui.planSummaryText(plan);
+	check(
+		"plan-summary-text",
+		text.includes(`Plan ${plan.id} — ${plan.status}`) && text.includes(`goal: ${plan.goal}`) && text.includes("outlook"),
+		text.slice(0, 80).replace(/\n/g, " "),
+	);
+}
+
+// dispatch_task tool-row renderers (§9.3)
+{
+	const live = ui.dispatchRenderResult(
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", toolLine: "→ bash wc -l f.md", tail: "working on it", peakContextTokens: 41234, budgetTokens: 96000, turns: 3 } } },
+		{ expanded: false, isPartial: true },
+		fakeTheme,
+	);
+	const ptext = live.render(160).join("\n");
+	check(
+		"render-row-live",
+		ptext.includes("⏳ t4 Polish chapter04") && ptext.includes("→ bash wc -l f.md") && ptext.includes("ctx 41k/96k") && ptext.includes("turn 3"),
+		ptext.replace(/\n/g, " | ").slice(0, 120),
+	);
+	const details = {
+		status: "done", taskId: "t1", title: "Scan", digest: "### Digest\n- a\n- b\n- c\n- d",
+		changedFiles: ["x.md", "y.md"], turns: 2, peakContextTokens: 41234,
+		usage: { input: 1000, output: 200, cacheRead: 3000, cacheWrite: 0 },
+		reportPath: "/tmp/r.md", durationMs: 123456, openIssues: ["decide X"],
+	};
+	const expanded = ui.dispatchRenderResult({ content: [], details }, { expanded: true, isPartial: false }, fakeTheme);
+	const etext = expanded.render(160).join("\n");
+	check(
+		"render-row-result-expanded",
+		etext.includes("✓ t1 Scan") && etext.includes("- d") && etext.includes("2m3s") && etext.includes("2 file(s)") && etext.includes("decide X") && etext.includes("/tmp/r.md"),
+		etext.replace(/\n/g, " | ").replace(/ {2,}/g, " ").slice(0, 120),
+	);
+	const collapsed = ui.dispatchRenderResult({ content: [], details }, { expanded: false, isPartial: false }, fakeTheme);
+	const ctext = collapsed.render(160).join("\n");
+	check("render-row-result-collapsed", !ctext.includes("- d") && !ctext.includes("decide X") && ctext.includes("- b"));
+}
+
+// /plan command: registered + non-TUI text summary branch
+{
+	check("plan-command-registered", typeof commands.plan?.handler === "function", Object.keys(commands).join(","));
+	await commands.plan.handler("", fakeCtx); // fakeCtx has no mode → text branch
+	const text = notifications.at(-1)?.[0] ?? "";
+	check("plan-text-summary", text.includes(`Plan ${secondPlanId} — active`) && text.includes(`goal: After completion`), text.slice(0, 100).replace(/\n/g, " "));
+}
+
+// /plan overlay headless pass (§9.2): main view, report pager, live tail, esc
+{
+	const overlayReport = path.join(tmpHome, "overlay-report.md");
+	fs.writeFileSync(overlayReport, Array.from({ length: 200 }, (_, i) => `line ${i + 1}: some report content`).join("\n"));
+	const fakePlan = {
+		id: "20260819-000000-overlay-test",
+		goal: "Overlay unit test",
+		repo: scratchRepo,
+		status: "active",
+		outlook: ["Polish chapter03", "Fix typos", "Keep me"],
+		tasks: [
+			{ id: "t1", title: "Polish chapter03", status: "done", reportPath: overlayReport, peakContextTokens: 41234, turns: 3, startedAt: new Date(Date.now() - 120000).toISOString(), endedAt: new Date(Date.now() - 60000).toISOString() },
+			{ id: "t2", title: "Fix typos in ch05", status: "failed", failureReason: "max_turns", turns: 60 },
+		],
+	};
+	let closed = false;
+	let renders = 0;
+	const tui = { requestRender: () => renders++, terminal: { columns: 160, rows: 40 } };
+	const comp = new ui.PlanOverlayComponent({
+		tui,
+		theme: fakeTheme,
+		done: () => {
+			closed = true;
+		},
+		getSnapshot: () => ({ plan: fakePlan, recoverable: [], running: null, liveLines: ["→ bash ls", "… thinking", "hello world"] }),
+	});
+	const out = comp.render(160).join("\n");
+	check(
+		"overlay-main-view",
+		out.includes("PLAN 20260819-000000-overlay-test — active") && out.includes("goal: Overlay unit test") &&
+		out.includes("TASKS") && out.includes("OUTLOOK (3)") && out.includes("‹ran as t1›") &&
+		out.includes("✓ t1") && out.includes("✗ t2") && out.includes("max_turns") && out.includes("r:report") && out.includes("esc close"),
+		out.split("\n").slice(0, 6).join(" ").slice(0, 140),
+	);
+	// selection move + open report pager
+	comp.handleInput("j");
+	comp.handleInput("k"); // back to t1
+	comp.handleInput("r");
+	const rep = comp.render(160).join("\n");
+	check("overlay-report-pager", rep.startsWith("REPORT —") && rep.includes("lines 1–32 of 200") && rep.includes("line 5: some report content"), rep.split("\n").pop()?.slice(0, 100));
+	comp.handleInput("j"); // down one line
+	check("overlay-report-scroll", comp.render(160).join("\n").includes("lines 2–"));
+	comp.handleInput("\x1b"); // esc → back to main
+	check("overlay-report-back", comp.render(160).join("\n").includes("OUTLOOK (3)"));
+	// live tail view: no running task → flash message, stays on main
+	comp.handleInput("l");
+	const noLive = comp.render(160).join("\n");
+	check("overlay-live-none", noLive.includes("no task running") && noLive.includes("OUTLOOK (3)"), noLive.split("\n").filter((l) => l.includes("⚠"))[0] ?? "no flash");
+	comp.dispose();
+
+	// live view with a running task
+	let closed2 = false;
+	const comp2 = new ui.PlanOverlayComponent({
+		tui,
+		theme: fakeTheme,
+		done: () => {
+			closed2 = true;
+		},
+		getSnapshot: () => ({ plan: fakePlan, recoverable: [], running: { taskId: "t3", startedAt: new Date(Date.now() - 12000).toISOString(), peakContextTokens: 5000, turns: 2 }, liveLines: ["→ bash ls", "… thinking", "hello world"] }),
+	});
+	comp2.handleInput("l");
+	const liv = comp2.render(160).join("\n");
+	check("overlay-live-tail", liv.includes("LIVE TAIL — t3 running") && liv.includes("→ bash ls") && liv.includes("hello world") && liv.includes("3 line(s) buffered"), liv.split("\n").slice(0, 4).join(" ").slice(0, 120));
+	comp2.handleInput("\x1b");
+	comp2.handleInput("q");
+	check("overlay-close", closed2 === true);
+	comp2.dispose();
+	check("overlay-interval-runs", renders > 0, `${renders} re-render(s)`);
 }
 
 // stale plan visibility in plan_status (new session, other owner)

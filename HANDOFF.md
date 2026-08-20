@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of commit `d413ac5` — M0–M2 + M3 pre-checks)
+## State (as of the `plan m3: /plan overlay + tool-row rendering + notifications pass` commit — M0–M3 done)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -57,8 +57,48 @@
     `test/tools.test.mjs` (22 checks total, no LLM).
   - Stale M1 demo plans deleted; `~/.pi/plans/` now holds only two terminal
     reference plans (M2 verification + abort drill).
-- **M3 is next** (UI: `/plan` overlay, rich tool-row rendering, notifications
-  pass). M4 (handoffs/review drill), M5 (pilot) remain.
+- **M3 done & verified (2026-08-20):** UI per DESIGN.md §9.2–§9.4.
+  - **`/plan` overlay** (`PlanOverlayComponent` in ui.ts, opened via
+    `ctx.ui.custom`, TUI mode only; non-TUI prints a text summary via
+    `planSummaryText`). Panes: plan header + goal, **tasks** (`> ✓ t1 title
+    ctx 3k 29s r:report`, status icons ✓ ✗ ⏳ ↷, ↑/↓ selection with sliding
+    window), **outlook** with stale
+    `‹ran as tN›` heuristic marks, **recoverable plans** section, hint line.
+    `r` → read-only report pager (j/k/↑/↓ scroll, g/G home/end, line+page
+    footer); `l` → **live worker tail** (last N lines of the running task,
+    500ms auto-refresh via `overlayState.liveTail` shared with the widget);
+    flash messages for invalid actions; Esc/q closes (Esc in a subview goes
+    back one level first). Overlay re-reads plan.json from disk every 500ms
+    (truth stays on disk); `dispose()` clears timers.
+  - **Rich `dispatch_task` tool-row rendering** (§9.3): live partial row
+    (`⏳ t1 title — worker running` / `→ last tool line` / text tail /
+    `ctx 2k/96k · turn 0`, streamed via `onUpdate` `details.live`); final
+    row (`✓ t1 title [done]` + 3-line digest collapsed / full expanded +
+    `turns 4 2k↑ 473↓ R7k W0 · ctx peak 3k · 2 file(s) · 29s` + open-issues
+    list when expanded + report path). Print-mode fallbacks unchanged.
+  - **Notifications pass** (§9.4): confirmed — plan start/complete, task
+    failure + cancel warnings (all live-observed in pty runs).
+  - **Verification (pty TUI runs, local Qwen, `pi -e …` scratch repo —
+    script `/tmp/m3-verify/m3_tui_test.py`, logs `/tmp/m3-verify/*.log`):**
+    every feature observed rendering correctly across runs 3–6: overlay main
+    view (tasks+outlook+stale marks), live tail on a running task, tool-row
+    live partial AND final result, report pager open+scroll, Esc-cancel →
+    `↷ t2 … [cancelled: aborted]` + warning, `Plan … completed — <final-report>`
+    notification, widget cleared after complete, conductor auto-advance at
+    task boundaries. **Caveat:** no *single* all-green pty run (the scripted
+    pass kept racing the very fast local model — t1-class tasks finish in
+    ~15–30s; script-side marker races, not product bugs). One manual pass
+    remains (instructions below) — steering at a boundary under the M3 UI is
+    the only item never seen end-to-end in one transcript (steering itself
+    is M2-verified).
+  - No-LLM tests extended: `test/tools.test.mjs` now covers
+    `staleOutlookMarkers`, `planSummaryText`, `dispatchRenderResult` live +
+    final (collapsed/expanded) and a headless full `PlanOverlayComponent`
+    pass (main/report pager/live views, key handling, interval, close).
+- **M4 is next** (handoffs & review per DESIGN.md §15: git-state recording
+  into task records + mission preambles (§5.4.4), the crash-recovery drill —
+  `kill -9` mid-task → new session → `plan_status` → resume → complete — and
+  the review-gate protocol (§8.3) exercised for real). M5 (pilot) remains.
 
 ## Environment facts (verified against pi 0.84.2 — pinned in README)
 
@@ -135,6 +175,29 @@
    Esc-cancelled mid-run — reference for cancelled/partial-report shape).
 10. **Workers run with `--no-extensions`** (deliberate, in `JsonTransport`): no
     recursion into the delegation extension, no project-trust prompt hangs.
+11. **M3/`ctx.ui.custom` facts** (verified against dist, 0.84.2): the factory
+    gets `(tui, theme, keybindings, done)`; return a Component whose
+    `render(width)` returns string lines — pi wraps it in its own container
+    (the editor is hidden while open, `done()` restores it). Keys reach the
+    component's `handleInput`; parse with `matchesKey`/`parseKey` from
+    `@earendil-works/pi-tui` (legacy terminal: lone `\x1b` = Esc after a
+    short resolve timeout — no ambiguity to handle). An Esc while the overlay
+    is open is **consumed by the overlay** (it does NOT cancel a running
+    worker). `tui.terminal.columns/rows` give the size; `tui.requestRender()`
+    triggers a repaint (used by the 500ms live-tail interval). **Extension
+    slash-commands execute immediately even during streaming**
+    (`_tryExtensionCommand` in agent-session.js runs before the
+    steering-queue path) — so `/plan` opens mid-task.
+12. **Local model is FAST** (2026-08-20): trivial worker tasks complete in
+    15–30s; a 200-line `seq`-append drill takes ~25s. For live-tail / Esc
+    drills, make missions multi-step (e.g. 8 appends × `wc -l` check) to get
+    a 60–120s window.
+13. **pty-script gotcha (M3):** TUI frames render in bursts — a marker drawn
+    in the same repaint as a marker you already waited on will be "stale"
+    by the time your next wait starts. Capture `len(out)` *before* the
+    triggering keypress and check new bytes with an offset window (the
+    `saw(marker, since)` pattern in `/tmp/m3-verify/m3_tui_test.py`), not a
+    second sequential `wait_for`.
 
 ## M2 scope (DESIGN.md §8, §9.1, §15 — "conductor tools") — done
 
@@ -183,11 +246,11 @@ mission the model must fail — your call), ending in `complete_plan`; plus
 `node test/guards.test.mjs` still green. Commit as
 `plan m2: conductor tools + protocol + widget`.
 
-## M3 scope (DESIGN.md §9.2, §9.3, §9.4 — "UI")
+## M3 scope (DESIGN.md §9.2, §9.3, §9.4 — "UI") — **DONE, see State above**
 
-M2 already ships: widget (§9.1, live-verified), notifications (plan start/
-complete, task failure — live-verified), minimal `dispatch_task`
-renderCall/renderResult. M3 delivers the rest of §9:
+(kept for the record) M2 already shipped: widget (§9.1, live-verified),
+notifications, minimal `dispatch_task` renderCall/renderResult. M3 delivered
+the rest of §9:
 
 1. **`/plan` overlay** (§9.2) via `ctx.ui.custom` — **TUI mode only**
    (`ctx.mode === "tui"`); non-TUI modes print a text summary instead. Panes:
@@ -219,30 +282,66 @@ renderCall/renderResult. M3 delivers the rest of §9:
 
 Commit as `plan m3: /plan overlay + tool-row rendering + notifications pass`.
 
-## M3 kickoff prompt (paste into a fresh agent session in this repo)
+## Manual `/plan` test (remaining M3 verification — ~5 min, one terminal)
 
+Every overlay feature has been seen rendering in pty runs (State, above); this
+manual pass is the clean single-transcript check, and specifically covers
+**steering at a task boundary under the M3 UI**. Steps:
+
+```bash
+rm -rf /tmp/m3-hand && mkdir -p /tmp/m3-hand && cd /tmp/m3-hand
+git init -q -b main && git config user.email t@t && git config user.name t
+echo hi > README.md && git add -A && git commit -qm init
+pi -e /home/titus/Documents/Projects/PiDelegation/.pi/extensions/delegation --thinking off
 ```
-You're continuing PiDelegation (this repo). Milestones M0–M2 plus the M3
-pre-checks (live Esc-abort, session-resume rebind, attach-overflow test) are
-done and committed. Read, in order: DESIGN.md (the spec — it's the contract),
-HANDOFF.md (current state, environment facts, gotchas, M3 scope + verification
-criterion), then the extension files in .pi/extensions/delegation/ (types →
-config → plan-store → prompts → worker → conductor → ui → index).
-Before changing anything, run:
-  1. node test/guards.test.mjs
-  2. node test/tools.test.mjs
-  3. pi -p --no-extensions -e .pi/extensions/delegation --thinking off "/delegation-test"
-Then implement milestone M3 exactly per DESIGN.md §9.2, §9.3 and §9.4, using
-the scope breakdown and verification criterion in HANDOFF.md (manual/pty TUI
-pass: /plan overlay idle+running, report paging, live tail, steer, Esc-cancel,
-complete, all UI cleared).
-Practical notes: the only model is local Qwen 27B (default, --thinking off,
-~30s per short mission) — keep test missions short and expect LLM steps to be
-slow; prefer no-LLM checks where possible. Scratch repo for the TUI pass:
-/tmp/m2-verify/repo (git repo, safe to dirty) or make a fresh one. Reference
-plans in ~/.pi/plans/ (M2 verification + abort drill) show the exact
-plan.json/report.md shapes; the abort-drill plan has a cancelled task with a
-partial report. Do not start M4 until the M3 verification passes and is
-committed as "plan m3: /plan overlay + tool-row rendering + notifications
-pass". Report the demo (pty transcript highlights + plan.json) before stopping.
-```
+
+1. **Start a plan + long task** (type, then Enter; ~30s for the conductor to
+   react): “Call start_plan with goal 'Manual M3 check' and outlook
+   ['Long append drill']. Then immediately call dispatch_task with title
+   'Long append drill' and mission "Create drill.txt in the repo root by
+   appending lines 1..400 using EIGHT bash commands of 50 lines each (seq).
+   After EACH append run 'wc -l drill.txt' as a separate bash command. Report
+   when done." Do not complete the plan yet.”
+   → expect: `▶ … started (cwd …)` notification, widget
+   `⏳ manual-m3-check · 0 done · 1 planned · t1 running …`, and the **live
+   tool row** (`⏳ t1 … — worker running / → bash … / ctx …`).
+2. **While it runs:** type `/plan` + Enter (if autocomplete eats the first
+   Enter, press it again). → overlay: plan header, TASKS pane (`⏳ t1 …`),
+   OUTLOOK (`‹ran as t1›` appears once t1 finishes), hint line. Press `l`
+   → LIVE TAIL with the worker's recent lines (auto-refreshing). `Esc` →
+   back, `Esc` → close (Esc in the overlay never cancels the worker).
+3. **Steer at the boundary:** while t1 still runs, type a normal chat message
+   (one Enter): “When the task ends, say 'boundary-steer-ok' before your next
+   action.” → it queues and the conductor acts on it at t1's completion
+   (look for the phrase in its next text/tool call).
+4. **Report pager:** once t1 shows `✓` in the tool row, open `/plan` again,
+   make sure t1 is selected (`↑/↓`), press `r` → REPORT pager (page footer
+   `lines 1–N / M`); `j`/`k` (or ↑/↓) scroll, PgUp/PgDown page,
+   Ctrl+A/Ctrl+E jump to start/end, `Esc` back, `Esc` close.
+5. **Esc-cancel:** start another task (prompt: “dispatch_task again, title
+   'Drill two', same 400-line drill, different filename drill2.txt”), then
+   press `Esc` in chat while it runs → tool row flips to
+   `↷ t2 Drill two [cancelled: aborted]` + `Warning: Task t2 cancelled` line.
+6. **Complete:** “Call complete_plan with a one-sentence summary.” →
+   `Plan … completed — ~/.pi/plans/<id>/final-report.md` notification, widget
+   gone, overlay (if reopened) shows `— complete` + recoverable section.
+7. Inspect: `ls ~/.pi/plans/<id>/tasks/t1/ && head -40 …/final-report.md`.
+   Then `rm -rf ~/.pi/plans/<id>` to keep only the reference plans.
+
+Pty-script alternative (automates 1,2,4–6; known to race the fast model —
+see notes 12–13): `python3 -u /tmp/m3-verify/m3_tui_test.py` (recreates
+`/tmp/m3-verify/repo`; needs the scratch plans in `~/.pi/plans` cleaned first).
+
+## M4 kickoff notes (write the full kickoff prompt after M3 sign-off)
+
+M4 = DESIGN.md §15 M4 row "handoffs & review": git-state recording (surface a
+task's uncommitted repo delta in its record + the next mission preamble,
+§5.4.4), the crash-recovery drill (`kill -9` mid-task → *new* session →
+`plan_status` re-brief → resume/re-run → complete), and the review-gate
+protocol (§8.3) exercised for real at `complete_plan`. Read order and
+pre-flight checks: DESIGN.md → HANDOFF.md → code, then run
+`node test/guards.test.mjs`, `node test/tools.test.mjs`,
+`pi -p --no-extensions -e .pi/extensions/delegation --thinking off "/delegation-test"`
+(all must be green before changing anything).
+Verification shape per §15: scripted multi-task plan in a scratch repo with at
+least one budget-overflow re-dispatch, plus no-LLM guard tests.

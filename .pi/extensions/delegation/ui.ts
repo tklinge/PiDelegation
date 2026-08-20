@@ -1,16 +1,17 @@
 /**
  * PiDelegation — UI (DESIGN.md §9).
  *
- * M2: persistent widget (§9.1), notifications (§9.4), minimal tool-row
- * renderers for dispatch_task (§9.3). The /plan overlay and the rich live
- * renderer arrive in M3.
+ * M2: persistent widget (§9.1), notifications (§9.4), tool-row renderers (§9.3).
+ * M3: /plan overlay (§9.2 — tasks pane, outlook pane, report pager, live tail),
+ *     rich dispatch_task live/result rendering (§9.3), notifications pass (§9.4).
  *
  * All functions are safe no-ops outside TUI/RPC (guarded on `ctx.hasUI`),
  * so print/json modes only pay for console fallbacks.
  */
 
-import { Text } from "@earendil-works/pi-tui";
-import type { Plan, Usage } from "./types.ts";
+import * as fs from "node:fs";
+import { Text, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import type { Plan, Task, Usage } from "./types.ts";
 
 // Minimal structural ctx type: satisfied by both event ctx and tool ctx.
 export interface DelegationUi {
@@ -26,6 +27,7 @@ export interface RunningInfo {
 	taskId: string;
 	startedAt: string; // ISO
 	peakContextTokens: number;
+	turns?: number;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -51,6 +53,32 @@ export function formatTokensK(n: number): string {
 export function usageString(u?: Usage): string {
 	if (!u) return "tokens -";
 	return `tokens ${formatTokensK(u.input)}↑ ${formatTokensK(u.output)}↓ R${formatTokensK(u.cacheRead)} W${formatTokensK(u.cacheWrite)}`;
+}
+
+/** Status icon per DESIGN.md §9.2. */
+export function taskStatusIcon(status: Task["status"]): string {
+	switch (status) {
+		case "done":
+			return "✓";
+		case "failed":
+			return "✗";
+		case "running":
+			return "⏳";
+		case "cancelled":
+			return "↷";
+		case "interrupted":
+			return "⌀";
+	}
+}
+
+/** Elapsed duration for a task (running tasks count up to now). */
+export function taskDurationLabel(t: Task, now = Date.now()): string | null {
+	if (!t.startedAt) return null;
+	const end = t.endedAt ? new Date(t.endedAt).getTime() : t.status === "running" ? now : NaN;
+	if (!Number.isFinite(end)) return null;
+	const ms = end - new Date(t.startedAt).getTime();
+	if (!Number.isFinite(ms) || ms < 0) return null;
+	return formatDuration(ms);
 }
 
 // ---------------------------------------------------------------- widget (§9.1)
@@ -103,7 +131,65 @@ export function notifyUser(ctx: UiCtx, text: string, level: "info" | "warning" |
 	}
 }
 
-// ---------------------------------------------------------------- tool rows (§9.3, M2 minimal)
+// ---------------------------------------------------------------- outlook staleness (§9.2)
+
+const normalizeTitle = (s: string): string => s.toLowerCase().replace(/\s+/g, " ").trim();
+
+/**
+ * Advisory-outlook staleness heuristic (DESIGN.md §9.2, "keep it simple"):
+ * for each outlook title, find the first already-run task (any terminal
+ * status) whose title is equal or a substring match in either direction.
+ * Returns a map from outlook index → task id (stale-marked).
+ */
+export function staleOutlookMarkers(plan: Plan): Map<number, string> {
+	const markers = new Map<number, string>();
+	const ran = plan.tasks.filter((t) => t.status !== "running");
+	for (let i = 0; i < plan.outlook.length; i++) {
+		const o = normalizeTitle(plan.outlook[i]);
+		if (o.length < 4) continue; // too short to match reliably
+		for (const t of ran) {
+			const tt = normalizeTitle(t.title);
+			if (tt.length < 4) continue;
+			if (o === tt || tt.includes(o) || o.includes(tt)) {
+				markers.set(i, t.id);
+				break;
+			}
+		}
+	}
+	return markers;
+}
+
+// ---------------------------------------------------------------- plan text summary (non-TUI /plan)
+
+/** Plain-text plan summary (non-TUI `/plan` output, DESIGN.md §9.2). */
+export function planSummaryText(plan: Plan): string {
+	const done = plan.tasks.filter((t) => t.status === "done").length;
+	const notDone = plan.tasks.filter((t) => t.status !== "done" && t.status !== "running").length;
+	const running = plan.tasks.filter((t) => t.status === "running");
+	const lines: string[] = [];
+	lines.push(`Plan ${plan.id} — ${plan.status}`);
+	lines.push(`goal: ${plan.goal}`);
+	lines.push(`repo: ${plan.repo}`);
+	const run = running[0];
+	const runDesc = run
+		? `${run.id} running${run.peakContextTokens ? ` · ctx ${formatTokensK(run.peakContextTokens)}` : ""}`
+		: "idle";
+	lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done) · ${runDesc}`);
+	for (const t of plan.tasks) {
+		const extra = [
+			t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null,
+			taskDurationLabel(t),
+			t.reportPath ? `report: ${t.reportPath}` : null,
+		]
+			.filter(Boolean)
+			.join(" · ");
+		lines.push(`  ${taskStatusIcon(t.status)} ${t.id} [${t.status}${t.failureReason ? `: ${t.failureReason}` : ""}] ${t.title}${extra ? `  (${extra})` : ""}`);
+	}
+	lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.join(" · ") || "none"}`);
+	return lines.join("\n");
+}
+
+// ---------------------------------------------------------------- tool rows (§9.3)
 
 type Theme = { fg?: (color: string, text: string) => string; bold?: (t: string) => string };
 const paint = (theme: Theme, color: string, text: string): string => (theme.fg ? theme.fg(color, text) : text);
@@ -116,11 +202,26 @@ export function dispatchRenderCall(args: unknown, theme: Theme) {
 	if (mission) {
 		text += "\n" + paint(theme, "dim", `  ${mission.slice(0, 80)}${mission.length > 80 ? "…" : ""}`);
 	}
+	const extras: string[] = [];
 	if (Array.isArray(a.attachReports) && a.attachReports.length > 0) {
-		text += ` ${paint(theme, "warning", `attach [${(a.attachReports as string[]).join(", ")}]`)}`;
+		extras.push(paint(theme, "warning", `attach [${(a.attachReports as string[]).join(", ")}]`));
 	}
-	if (typeof a.resumeTaskId === "string") text += ` ${paint(theme, "warning", `(resume ${a.resumeTaskId})`)}`;
+	if (typeof a.resumeTaskId === "string") extras.push(paint(theme, "warning", `(resume ${a.resumeTaskId})`));
+	if (extras.length > 0) text += " " + extras.join(" ");
 	return new Text(text, 0, 0);
+}
+
+/** Live telemetry embedded in the streaming (isPartial) tool result. */
+export interface DispatchLiveDetails {
+	taskId?: string;
+	title?: string;
+	/** Last tool-activity line (→ …). */
+	toolLine?: string;
+	/** Last text/thinking tail or guard line. */
+	tail?: string;
+	peakContextTokens?: number;
+	budgetTokens?: number;
+	turns?: number;
 }
 
 export interface DispatchResultDetails {
@@ -136,10 +237,31 @@ export interface DispatchResultDetails {
 	usage?: Usage;
 	reportPath?: string;
 	durationMs?: number;
+	/** "Open Issues / Needs Decision" lines from the task report. */
+	openIssues?: string[];
 }
 
 export function dispatchRenderResult(result: unknown, options: { expanded?: boolean; isPartial?: boolean }, theme: Theme) {
 	if (options.isPartial) {
+		// §9.3 live row: last tool line + text/thinking tail + ctx NNk/budget · turn n
+		const live = (result as { details?: { live?: DispatchLiveDetails } })?.details?.live;
+		if (live && (live.taskId || live.toolLine || live.tail)) {
+			const lines: string[] = [];
+			if (live.taskId) {
+				lines.push(paint(theme, "warning", `⏳ ${live.taskId} ${live.title ?? ""} — worker running`));
+			}
+			if (live.toolLine) lines.push(paint(theme, "muted", `  ${live.toolLine}`));
+			if (live.tail) lines.push(paint(theme, "dim", `  ${live.tail.slice(-140)}`));
+			lines.push(
+				paint(
+					theme,
+					"dim",
+					`  ctx ${formatTokensK(live.peakContextTokens ?? 0)}/${formatTokensK(live.budgetTokens ?? 0)} · turn ${live.turns ?? 0}`,
+				),
+			);
+			return new Text(lines.join("\n"), 0, 0);
+		}
+		// fallback (M2): plain tail from the content text
 		const r = (result ?? {}) as { content?: { type?: string; text?: string }[] };
 		const tail = Array.isArray(r.content)
 			? (r.content.find((c) => c?.type === "text")?.text ?? "").trim()
@@ -152,17 +274,354 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 			.find((c) => c?.type === "text")?.text ?? "";
 		return new Text(text.slice(0, 2000), 0, 0);
 	}
+	// §9.3 result row: status icon, digest, changed-file count,
+	// turns ↑ ↓ R W · ctx peak · duration, report path; expanded → full digest + open issues.
 	const icon = d.status === "done" ? "✓" : d.status === "cancelled" ? "↷" : "✗";
 	const color = d.status === "done" ? "success" : d.status === "cancelled" ? "warning" : "error";
 	let text = paint(theme, color, `${icon} ${d.taskId} ${d.title} [${d.status}${d.failureReason ? `: ${d.failureReason}` : ""}]`);
 	const digestLines = (d.digest ?? "").split("\n").filter((l) => l.trim());
-	const shown = options.expanded ? digestLines : digestLines.slice(0, 3);
-	for (const line of shown) text += "\n" + paint(theme, "muted", `  ${line}`);
-	if (options.expanded && d.digestDerived) text += "\n" + paint(theme, "warning", "  ⚠ digest derived (worker omitted `### Digest`)");
-	const stats = `turns ${d.turns ?? "?"} · ctx peak ${formatTokensK(d.peakContextTokens ?? 0)} · ${d.changedFiles?.length ?? 0} file(s)` +
+	for (const line of options.expanded ? digestLines : digestLines.slice(0, 3)) {
+		text += "\n" + paint(theme, "muted", `  ${line}`);
+	}
+	if (options.expanded && d.digestDerived) {
+		text += "\n" + paint(theme, "warning", "  ⚠ digest derived (worker omitted `### Digest`)");
+	}
+	const stats = `turns ${d.turns ?? "?"}` +
+		(d.usage ? ` ${formatTokensK(d.usage.input)}↑ ${formatTokensK(d.usage.output)}↓ R${formatTokensK(d.usage.cacheRead)} W${formatTokensK(d.usage.cacheWrite)}` : "") +
+		` · ctx peak ${formatTokensK(d.peakContextTokens ?? 0)} · ${d.changedFiles?.length ?? 0} file(s)` +
 		(d.durationMs != null ? ` · ${formatDuration(d.durationMs)}` : "");
 	text += "\n" + paint(theme, "dim", `  ${stats}`);
-	if (options.expanded && d.usage) text += "\n" + paint(theme, "dim", `  ${usageString(d.usage)}`);
+	if (options.expanded && d.openIssues && d.openIssues.length > 0) {
+		text += "\n" + paint(theme, "warning", "  open issues / needs decision:");
+		for (const issue of d.openIssues) text += "\n" + paint(theme, "warning", `    - ${issue.replace(/^[-*][ \t]*/, "")}`);
+	}
 	if (d.reportPath) text += "\n" + paint(theme, "dim", `  report: ${d.reportPath}`);
 	return new Text(text, 0, 0);
 }
+
+// ---------------------------------------------------------------- /plan overlay (§9.2)
+
+/** Snapshot the overlay re-reads on every refresh (truth stays on disk). */
+export interface PlanSnapshot {
+	/** This session's active plan, or null. */
+	plan: Plan | null;
+	/** Other non-terminal plans on disk (recovery affordance). */
+	recoverable: Plan[];
+	/** Task currently running in this session (for the widget/live tail). */
+	running: RunningInfo | null;
+	/** Recent worker tail lines (newest last). */
+	liveLines: string[];
+}
+
+/** Structural TUI handle (pi-tui TUI satisfies this). */
+export interface PlanOverlayTui {
+	requestRender(): void;
+	terminal: { columns: number; rows: number };
+}
+
+/** Structural theme (pi-tui interactive Theme satisfies this). */
+export interface PlanOverlayTheme {
+	fg(color: string, text: string): string;
+	bold(text: string): string;
+}
+
+type OverlayView = "main" | "report" | "live";
+
+/**
+ * The `/plan` overlay (DESIGN.md §9.2): read-only custom TUI.
+ *
+ * Views:
+ *   main   — plan header, tasks pane (selectable), outlook pane (stale-marked)
+ *   report — read-only pager over the selected task's report.md (`r`)
+ *   live   — streaming worker tail while a task runs (`l`)
+ *
+ * Keys (main): ↑/↓ or j/k select · r report · l live tail · esc/q close.
+ * Keys (report/live): ↑/↓ scroll · pgup/pgdn page · home/end · esc/q back (esc in main closes).
+ *
+ * The overlay never blocks the agent loop: it refreshes on a 500ms interval
+ * by re-reading plan state through getSnapshot() and requesting a re-render.
+ */
+export interface PlanOverlayOptions {
+	tui: PlanOverlayTui;
+	theme: PlanOverlayTheme;
+	done: () => void;
+	getSnapshot: () => PlanSnapshot;
+}
+
+export class PlanOverlayComponent {
+	private view: OverlayView = "main";
+	private selected = 0;
+	private reportLines: string[] = [];
+	private reportPath = "";
+	private reportOffset = 0;
+	private liveOffset = 0; // 0 = pinned to tail
+	private flashMsg = "";
+	private flashUntil = 0;
+	private timer: ReturnType<typeof setInterval> | null = null;
+
+	constructor(private opts: PlanOverlayOptions) {
+		this.timer = setInterval(() => {
+			try {
+				this.opts.tui.requestRender();
+			} catch {
+				/* tui may be gone */
+			}
+		}, 500);
+		this.timer.unref?.();
+	}
+
+	dispose(): void {
+		if (this.timer) clearInterval(this.timer);
+		this.timer = null;
+	}
+
+	invalidate(): void {
+		/* nothing cached — render() rebuilds from the snapshot every time */
+	}
+
+	handleInput(data: string): void {
+		const key = this.parseKey(data);
+		if (!key) return;
+		const snap = this.safeSnapshot();
+		if (this.view === "main") {
+			const n = snap.plan?.tasks.length ?? 0;
+			if (key === "escape" || key === "q") return this.opts.done();
+			if (key === "up" || key === "k") {
+				if (n > 0) this.selected = (this.selected + n - 1) % n;
+				return;
+			}
+			if (key === "down" || key === "j") {
+				if (n > 0) this.selected = (this.selected + 1) % n;
+				return;
+			}
+			if (key === "r") {
+				const task = snap.plan?.tasks[this.selected];
+				if (!task?.reportPath) return this.setFlash("no report for this task yet");
+				try {
+					this.reportLines = fs.readFileSync(task.reportPath, "utf8").split("\n");
+					this.reportPath = task.reportPath;
+					this.reportOffset = 0;
+					this.view = "report";
+				} catch {
+					this.setFlash(`cannot read report: ${task.reportPath}`);
+				}
+				return;
+			}
+			if (key === "l") {
+				if (!snap.running) return this.setFlash("no task running");
+				this.liveOffset = 0;
+				this.view = "live";
+				return;
+			}
+			return;
+		}
+		if (this.view === "report") {
+			if (key === "escape" || key === "q") return (this.view = "main");
+			const page = this.pageHeight();
+			if (key === "up" || key === "k") this.reportOffset = Math.max(0, this.reportOffset - 1);
+			else if (key === "down" || key === "j") this.reportOffset = Math.max(0, Math.min(this.reportLines.length - 1, this.reportOffset + 1));
+			else if (key === "pageUp") this.reportOffset = Math.max(0, this.reportOffset - page);
+			else if (key === "pageDown") this.reportOffset = Math.min(Math.max(0, this.reportLines.length - 1), this.reportOffset + page);
+			else if (key === "home") this.reportOffset = 0;
+			else if (key === "end") this.reportOffset = Math.max(0, this.reportLines.length - 1);
+			return;
+		}
+		// live
+		if (key === "escape" || key === "q") return (this.view = "main");
+		const lines = snap.liveLines;
+		if (key === "up" || key === "k") this.liveOffset = Math.max(0, this.liveOffset + 1);
+		else if (key === "down" || key === "j") this.liveOffset = Math.max(0, this.liveOffset - 1);
+		else if (key === "end") this.liveOffset = 0;
+		else if (key === "home") this.liveOffset = Math.max(0, lines.length - 1);
+	}
+
+	/** Parse raw terminal input into a small key vocabulary. */
+	private parseKey(data: string): string {
+		if (matchesKey(data, "escape")) return "escape";
+		if (matchesKey(data, "up")) return "up";
+		if (matchesKey(data, "down")) return "down";
+		if (matchesKey(data, "pageUp")) return "pageUp";
+		if (matchesKey(data, "pageDown")) return "pageDown";
+		if (matchesKey(data, "home")) return "home";
+		if (matchesKey(data, "end")) return "end";
+		if (data.length === 1 && !data.startsWith("\x1b")) return data.toLowerCase();
+		return "";
+	}
+
+	private pageHeight(): number {
+		const rows = this.opts.tui.terminal.rows;
+		return Math.max(4, Math.min(40, rows - 8));
+	}
+
+	private setFlash(msg: string): void {
+		this.flashMsg = msg;
+		this.flashUntil = Date.now() + 2500;
+		try {
+			this.opts.tui.requestRender();
+		} catch {
+			/* ignore */
+		}
+	}
+
+	private safeSnapshot(): PlanSnapshot {
+		try {
+			return this.opts.getSnapshot();
+		} catch {
+			return { plan: null, recoverable: [], running: null, liveLines: [] };
+		}
+	}
+
+	render(width: number): string[] {
+		const snap = this.safeSnapshot();
+		let lines: string[];
+		if (this.view === "report") lines = this.renderReport(width);
+		else if (this.view === "live") lines = this.renderLive(snap, width);
+		else lines = this.renderMain(snap, width);
+		return lines.map((l) => truncateToWidth(l, width));
+	}
+
+	// -- main view ----------------------------------------------------------
+
+	private renderMain(snap: PlanSnapshot, width: number): string[] {
+		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
+		const lines: string[] = [];
+		const plan = snap.plan;
+		if (!plan) {
+			lines.push(f("accent", this.opts.theme.bold("PLAN — none active in this session")));
+			lines.push(f("muted", "Start one with start_plan. /plan lists recoverable plans below."));
+			lines.push("");
+		} else {
+			const done = plan.tasks.filter((t) => t.status === "done").length;
+			const running = snap.running;
+			const state = running
+				? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}${running.peakContextTokens ? ` · ctx ${formatTokensK(running.peakContextTokens)}` : ""}`
+				: "idle";
+			lines.push(f("accent", this.opts.theme.bold(`PLAN ${plan.id} — ${plan.status}`)));
+			lines.push(`${f("muted", "goal: ")}${plan.goal}`);
+			lines.push(`${f("muted", "repo: ")}${plan.repo}`);
+			lines.push(f("muted", `tasks: ${plan.tasks.length} total (${done} done) · outlook: ${plan.outlook.length} · ${state}`));
+			lines.push("");
+			// tasks pane
+			lines.push(f("toolTitle", this.opts.theme.bold("TASKS")));
+			if (plan.tasks.length === 0) lines.push(f("dim", "  (none dispatched yet)"));
+			// task window follows the selection (last `maxTasks` tasks by default)
+			const maxTasks = 15;
+			const nTasks = plan.tasks.length;
+			this.selected = Math.min(this.selected, Math.max(0, nTasks - 1));
+			const start = Math.min(Math.max(0, nTasks - maxTasks), Math.max(0, this.selected - maxTasks + 1));
+			if (start > 0) lines.push(f("dim", `  … ${start} earlier task(s) (↑/↓ scrolls)`));
+			for (let i = start; i < Math.min(nTasks, start + maxTasks); i++) {
+				const t = plan.tasks[i];
+				const isSelected = i === this.selected;
+				const cursor = isSelected ? ">" : " ";
+				const iconColor = t.status === "done" ? "success" : t.status === "running" ? "warning" : t.status === "failed" ? "error" : "muted";
+				const icon = f(iconColor, taskStatusIcon(t.status));
+				const dur = taskDurationLabel(t);
+				const ctx = t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : "";
+				const hints: string[] = [];
+				if (t.reportPath) hints.push("r:report");
+				if (t.status === "running") hints.push("l:live");
+				if (t.failureReason) hints.push(t.failureReason);
+				// `id · icon · title · peak ctx · duration` (DESIGN.md §9.2); title gets the slack
+				const fixedLen =
+					cursor.length + 1 + icon.length + 1 + t.id.length + 2 + (ctx ? ctx.length + 2 : 0) + (dur ? dur.length + 2 : 0) + (hints.length ? hints.join(" ").length + 2 : 0);
+				const title = this.fitTitle(t.title, width, fixedLen);
+				const meta = [ctx, dur, hints.join(" ")].filter(Boolean).join("  ");
+				const plain = `${cursor} ${icon} ${t.id}  ${title}${meta ? "  " + meta : ""}`;
+				lines.push(isSelected ? f("accent", plain) : f("muted", plain));
+				if (title.length < t.title.length) lines.push(f("dim", `      ${t.title}`));
+			}
+			lines.push("");
+			// outlook pane (stale-marked where a task already ran under a similar title)
+			const stale = staleOutlookMarkers(plan);
+			lines.push(f("toolTitle", this.opts.theme.bold(`OUTLOOK (${plan.outlook.length}) — advisory`)));
+			if (plan.outlook.length === 0) lines.push(f("dim", "  (empty)"));
+			const maxOutlook = 15;
+			for (let i = 0; i < Math.min(plan.outlook.length, maxOutlook); i++) {
+				const staleAs = stale.get(i);
+				const line = staleAs
+					? f("dim", `  ${i + 1}. ${plan.outlook[i]}  ‹ran as ${staleAs}›`)
+					: f("muted", `  ${i + 1}. ${plan.outlook[i]}`);
+				lines.push(line);
+			}
+			if (plan.outlook.length > maxOutlook) lines.push(f("dim", `  … ${plan.outlook.length - maxOutlook} more`));
+		}
+		// recoverable plans (recovery affordance)
+		if (snap.recoverable.length > 0) {
+			lines.push("");
+			lines.push(f("toolTitle", this.opts.theme.bold("RECOVERABLE PLANS ON DISK")));
+			for (const p of snap.recoverable.slice(0, 5)) {
+				const interrupted = p.tasks.filter((t) => t.status === "interrupted").length;
+				lines.push(
+					f(
+						"muted",
+						`  ${p.id} — ${p.goal} — ${p.tasks.length} task(s)${interrupted ? `, ${interrupted} interrupted` : ""} — ${p.repo}`,
+					),
+				);
+			}
+		}
+		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
+		lines.push("");
+		lines.push(f("dim", "  ↑/↓ select · r report · l live tail · esc close"));
+		return lines;
+	}
+
+	/** Fit a title into the remaining width; returns the (possibly truncated) title. */
+	private fitTitle(title: string, width: number, used: number): string {
+		const room = Math.max(4, width - used);
+		const plain = title.replace(/\s+/g, " ");
+		if (plain.length <= room) return plain;
+		return plain.slice(0, room - 1) + "…";
+	}
+
+	// -- report pager -------------------------------------------------------
+
+	private renderReport(width: number): string[] {
+		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
+		const lines: string[] = [];
+		lines.push(f("accent", this.opts.theme.bold(`REPORT — ${this.reportPath}`)));
+		const page = this.pageHeight();
+		const total = this.reportLines.length;
+		const maxOffset = Math.max(0, total - 1);
+		const offset = Math.min(this.reportOffset, maxOffset);
+		const end = Math.min(total, offset + page);
+		for (let i = offset; i < end; i++) {
+			lines.push(f("muted", this.reportLines[i]));
+		}
+		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
+		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
+		return lines;
+	}
+
+	// -- live tail ----------------------------------------------------------
+
+	private renderLive(snap: PlanSnapshot, width: number): string[] {
+		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
+		void width;
+		const lines: string[] = [];
+		const running = snap.running;
+		lines.push(
+			f(
+				"accent",
+				this.opts.theme.bold(
+					`LIVE TAIL — ${running ? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}` : "no task running"}` +
+						(running?.peakContextTokens ? ` · ctx ${formatTokensK(running.peakContextTokens)}` : ""),
+				),
+			),
+		);
+		const all = snap.liveLines;
+		const page = this.pageHeight();
+		if (all.length === 0) lines.push(f("dim", "  (no worker output yet)"));
+		else {
+			// liveOffset = how far back from the tail (0 = pinned to tail)
+			const start = Math.max(0, all.length - page - this.liveOffset);
+			const slice = all.slice(start, start + page);
+			for (const l of slice) lines.push(f(l.startsWith("→") ? "muted" : l.startsWith("✗") || l.startsWith("⚠") ? "warning" : "dim", l));
+			const atTail = this.liveOffset === 0;
+			if (!atTail) lines.push(f("warning", `  ↑ scrolled back ${this.liveOffset} line(s) — ↓ to return to tail`));
+		}
+		lines.push(f("dim", `  ${all.length} line(s) buffered${running ? " · updating live" : ""} · esc/q back`));
+		return lines;
+	}
+}
+

@@ -26,6 +26,7 @@ import {
 	listRecoverablePlans,
 	loadPlan,
 	nextTaskId,
+	openIssuesInReport,
 	readLastAssistantText,
 	recoverStalePlans,
 	reportPath,
@@ -44,8 +45,10 @@ import {
 	formatDuration,
 	formatTokensK,
 	notifyUser,
+	planSummaryText,
 	setPlanWidget,
 	usageString,
+	PlanOverlayComponent,
 	type DispatchResultDetails,
 	type RunningInfo,
 } from "./ui.ts";
@@ -68,6 +71,14 @@ function getActivePlan(): Plan | null {
 	const plan = loadPlan(activePlanId);
 	return plan && plan.status === "active" ? plan : null;
 }
+
+// M3: shared live state for the /plan overlay (§9.2 live tail) + the widget.
+// The overlay re-reads this (and plan.json from disk) on a 1s-class interval.
+const LIVE_TAIL_CAP = 400;
+const overlayState: { running: RunningInfo | null; liveTail: string[] } = {
+	running: null,
+	liveTail: [],
+};
 
 function sessionFileOf(ctx: ExtensionContext | ExtensionCommandContext | undefined): string | null {
 	try {
@@ -310,6 +321,61 @@ export default function (pi: ExtensionAPI) {
 
 	registerTools(pi);
 
+	// M3: /plan overlay (DESIGN.md §9.2) — TUI: custom component; other modes: text summary.
+	pi.registerCommand("plan", {
+		description:
+			"Delegation plan: tasks, outlook, report browser (r), live worker tail (l) — TUI overlay; text summary in other modes",
+		handler: async (_args, ctx) => {
+			if (ctx.mode === "tui" && ctx.hasUI && typeof ctx.ui?.custom === "function") {
+				await ctx.ui.custom<void>((tui, theme, _keybindings, done) =>
+					new PlanOverlayComponent(
+						{
+							tui: tui as unknown as { requestRender(): void; terminal: { columns: number; rows: number } },
+							theme: theme as unknown as { fg(color: string, text: string): string; bold(text: string): string },
+							done: () => done(undefined),
+							getSnapshot: () => {
+								const plan = getActivePlan();
+								let recoverable: Plan[] = [];
+								try {
+									recoverable = listRecoverablePlans().filter((p) => p.id !== plan?.id);
+								} catch {
+									/* disk read failure — overlay shows what it has */
+								}
+								return {
+									plan,
+									recoverable,
+									running: overlayState.running,
+									liveLines: overlayState.liveTail.slice(),
+								};
+							},
+						},
+					),
+				);
+				return;
+			}
+			// non-TUI (print/json): plain text summary instead (§9.2)
+			const plan = getActivePlan();
+			const lines = plan
+				? [planSummaryText(plan)]
+				: ["No active plan in this session (start one with start_plan)."];
+			let stale: Plan[] = [];
+			try {
+				stale = listRecoverablePlans().filter((p) => p.id !== plan?.id);
+			} catch {
+				/* ignore */
+			}
+			if (stale.length > 0) {
+				lines.push("", "Non-terminal plans on disk (recovery affordance):");
+				for (const p of stale) {
+					lines.push(
+						`  ${p.id} — ${p.goal} — repo ${p.repo} — ${p.tasks.length} task(s) — updated ${formatDuration(Date.now() - new Date(p.updatedAt).getTime())} ago`,
+					);
+				}
+			}
+			emit(ctx, lines.join("\n"));
+		},
+	});
+
 	// M1: hidden dev command to exercise the worker runner.
 	//   /delegation-test <mission>              fresh run (scratch plan in ~/.pi/plans)
 	//   /delegation-test --resume <planId>      resume last resumable task of a plan
@@ -484,8 +550,14 @@ function registerTools(pi: ExtensionAPI): void {
 
 			const startedAtMs = Date.now();
 			const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0 };
+			const budget = params.contextBudgetTokens ?? cfg.contextBudgetTokens;
+			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0 };
 			let lastWidgetUpdate = 0;
+			// M3: expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
+			overlayState.running = running;
+			overlayState.liveTail = [];
+			let lastToolLine = "";
+			let lastTailLine = "";
 			setPlanWidget(ctx, plan, running);
 			notifyUser(ctx, `▶ ${plan.id} ${taskId} "${task.title}" started (cwd ${plan.repo})`, "info");
 
@@ -498,9 +570,28 @@ function registerTools(pi: ExtensionAPI): void {
 					thinking: ctx.thinkingLevel,
 					signal,
 					onLine: (line) => {
-						// live tail on the tool row (TUI) + console fallback (print/json)
+						if (line.startsWith("→")) lastToolLine = line;
+						else lastTailLine = line;
+						overlayState.liveTail.push(line);
+						if (overlayState.liveTail.length > LIVE_TAIL_CAP) {
+							overlayState.liveTail.splice(0, overlayState.liveTail.length - LIVE_TAIL_CAP);
+						}
+						// live tail on the tool row (TUI, §9.3) + console fallback (print/json)
 						try {
-							onUpdate?.({ content: [{ type: "text", text: line }] });
+							onUpdate?.({
+								content: [{ type: "text", text: line }],
+								details: {
+									live: {
+										taskId,
+										title: task.title,
+										toolLine: lastToolLine,
+										tail: lastTailLine,
+										peakContextTokens: running.peakContextTokens,
+										budgetTokens: budget,
+										turns: running.turns ?? 0,
+									},
+								},
+							});
 						} catch {
 							/* ignore */
 						}
@@ -510,6 +601,7 @@ function registerTools(pi: ExtensionAPI): void {
 					},
 					onStats: (stats) => {
 						running.peakContextTokens = stats.peakContextTokens;
+						running.turns = stats.turns;
 						const now = Date.now();
 						if (now - lastWidgetUpdate >= 2000) {
 							lastWidgetUpdate = now;
@@ -531,6 +623,13 @@ function registerTools(pi: ExtensionAPI): void {
 						"warning",
 					);
 				}
+				// §9.3 expanded row: "Open Issues / Needs Decision" lines from the report
+				let openIssues: string[] = [];
+				try {
+					if (doneTask.reportPath) openIssues = openIssuesInReport(fs.readFileSync(doneTask.reportPath, "utf8"));
+				} catch {
+					/* report unreadable — leave empty */
+				}
 				const details: DispatchResultDetails = {
 					status: doneTask.status,
 					failureReason: doneTask.failureReason,
@@ -544,6 +643,7 @@ function registerTools(pi: ExtensionAPI): void {
 					usage: doneTask.usage,
 					reportPath: doneTask.reportPath,
 					durationMs: Date.now() - startedAtMs,
+					openIssues,
 				};
 				return {
 					content: [{ type: "text", text: formatDispatchResult(plan, doneTask) }],
@@ -551,6 +651,7 @@ function registerTools(pi: ExtensionAPI): void {
 				};
 			} finally {
 				runningPlans.delete(plan.id);
+				overlayState.running = null;
 			}
 		},
 		renderCall: dispatchRenderCall,

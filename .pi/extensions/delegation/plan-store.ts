@@ -216,6 +216,22 @@ export function recoverStalePlans(): Plan[] {
 // ---------------------------------------------------------------- final report (§8.1)
 
 /**
+ * Parse the "## Open Issues / Needs Decision" section of one report
+ * (excluding "None" answers and empty sections). Returns "" when absent.
+ */
+export function openIssuesInReport(raw: string): string[] {
+	const start = raw.search(/^##[ \t]+Open Issues[ \t]*\/\s*Needs Decision[ \t]*\r?\n/m);
+	if (start === -1) return [];
+	const body = raw.slice(start).replace(/^##[^\n]*\n/, "");
+	const nextHeading = body.search(/\n[ \t]*#{1,6}[ \t]/);
+	const section = (nextHeading === -1 ? body : body.slice(0, nextHeading)).trim();
+	return section
+		.split("\n")
+		.map((l) => l.trim())
+		.filter((l) => l && !/^[-*][ \t]*$/.test(l) && !/^none\.?$/i.test(l.replace(/^[-*][ \t]*/, "")));
+}
+
+/**
  * Aggregate the "## Open Issues / Needs Decision" sections of all task
  * reports (excluding "None" answers and empty sections).
  */
@@ -229,15 +245,7 @@ export function aggregateOpenIssues(plan: Plan): { taskId: string; lines: string
 		} catch {
 			continue;
 		}
-		const start = raw.search(/^##[ \t]+Open Issues[ \t]*\/\s*Needs Decision[ \t]*\r?\n/m);
-		if (start === -1) continue;
-		const body = raw.slice(start).replace(/^##[^\n]*\n/, "");
-		const nextHeading = body.search(/\n[ \t]*#{1,6}[ \t]/);
-		const section = (nextHeading === -1 ? body : body.slice(0, nextHeading)).trim();
-		const lines = section
-			.split("\n")
-			.map((l) => l.trim())
-			.filter((l) => l && !/^[-*][ \t]*$/.test(l) && !/^none\.?$/i.test(l.replace(/^[-*][ \t]*/, "")));
+		const lines = openIssuesInReport(raw);
 		if (lines.length > 0) out.push({ taskId: t.id, lines });
 	}
 	return out;
