@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of the `plan 20260820-120003-m4-handoffs-review` t1 commit (0638c02) — M0–M3 done + polish pass + M4 part 1)
+## State (as of plan `20260820-144559-pidelegation-m4-part` — M0–M4 done)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -152,12 +152,28 @@
   crash-recovery drill (`kill -9` mid-task → new session on the same session
   file → recovery scan → resume → complete, no redo), and a scripted
   budget-overflow re-dispatch verification. Full details in the "M4 part 1
-  (done) / M4 part 2 (spec)" section below.
-- **Original "M4 is next" bullet — SUPERSEDED 2026-08-20:** part 1 landed
-  (above); the only remaining M4 work is **part 2 — the cross-session
-  recovery-scan fix** (decision: Option A, heartbeat liveness; implementation
-  spec + paste-ready kickoff prompt in the M4 part 2 section below). M5
-  (pilot) remains.
+  (done) / M4 part 2 (done)" section below.
+- **M4 part 2 done & verified (2026-08-20) — M4 COMPLETE** — plan
+  `20260820-144559-pidelegation-m4-part` (t1–t3): heartbeat liveness per the
+  spec in the M4 part 2 section below. `Task.heartbeatAt` (types.ts);
+  `executeTask` stamps it at the running mark and refreshes every 10s via a
+  timer cleared in `finally` (covers dispatch_task AND /delegation-test);
+  `recoverStalePlans(nowMs, graceMs)` with `RECOVERY_GRACE_MS = 30_000` — a
+  running task is interrupted ONLY when its heartbeat is missing, unparseable,
+  or >30s old. No-LLM tests: four fake-plan scan cases (no-hb → interrupted;
+  60s-hb → interrupted; 5s-hb → untouched; done → untouched) +
+  changed-list-exact + heartbeat-on-record check in `test/tools.test.mjs`.
+  Extended crash drill (`/tmp/m4-crash-drill/drill.sh` Phase 1b NEGATIVE +
+  grace-window wait in Phase 3): a fresh second pi window (`pi -p` load
+  check) started WHILE t1 was live did NOT stamp it (t1 still "running",
+  zero Recovery lines), then kill -9 -- -PGID → 15s grace wait → Recovery →
+  interrupted → resume on the same session file → drill.txt exactly 1..400,
+  no redo → complete; all six original assertions + the negative case pass.
+  New terminal reference plan: `20260820-151117-m4-crash-drill` (replaces
+  `20260820-125433-m4-crash-drill`, deleted by the drill's phase 0). Both
+  no-LLM suites green. M5 (pilot) is the only remaining milestone.
+- **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
+  see the M4 part 1 / M4 part 2 sections below. M5 (pilot) is next.
 
 ## Environment facts (verified against pi 0.84.2 — pinned in README)
 
@@ -235,9 +251,10 @@
    `20260820-111108-polish-resume-verify` (t1 failed `max_turns` mid-drill,
    t2 resumed via `resumeTaskId` on the SAME session file without redoing work
    — reference for session-resume shape, see the 2026-08-20 polish entry),
-   `20260820-125433-m4-crash-drill` (`kill -9` crash drill: t1 interrupted
-   mid-run, t2 resumed on the same session file in a fresh session, no redo —
-   reference for crash-recovery shape, see the M4 part 1 section), and
+   `20260820-151117-m4-crash-drill` (`kill -9` crash drill, M4 part 2 EXTENDED:
+   live second pi window during t1 did NOT stamp it — heartbeat liveness
+   negative case; then t1 interrupted, t2 resumed on the same session file
+   without redo — reference for crash-recovery shape), and
    `20260820-132717-m4-verification-pass` (forced `context_budget_exceeded`
    + fresh re-dispatch + `attachReports` — reference for budget-overflow
    re-dispatch shape).
@@ -292,6 +309,9 @@
     a live executor owns it"). Implementation spec + kickoff prompt: M4 part
     2 section below. Until part 2 lands, treat a recovery notify for a plan
     owned by another live window as cosmetic — do not re-dispatch from it.
+    **FIXED in M4 part 2 (2026-08-20, commit be83568):** heartbeat liveness —
+    see the M4 part 2 section; the extended crash drill's Phase 1b negative
+    case proves a live second window no longer false-stamps.
 
 ## M2 scope (DESIGN.md §8, §9.1, §15 — "conductor tools") — done
 
@@ -518,7 +538,9 @@ t1–t3, all conductor-verified with the real local model:
   notes.md content, no-commits fallback in final-report.md). (Budget
   calibration caveat: see operational note 15.)
 
-### M4 part 2 — cross-session recovery scan: decision + implementation spec
+### M4 part 2 — cross-session recovery scan: decision + spec — **DONE & VERIFIED (2026-08-20, plan `20260820-144559-pidelegation-m4-part`)**
+
+**Done:** `Task.heartbeatAt` added (types.ts); `executeTask` stamps it at the running mark and refreshes every 10s via a timer cleared in `finally`; `recoverStalePlans` now takes `(nowMs, graceMs)` with `RECOVERY_GRACE_MS = 30_000` — a running task is interrupted only when its heartbeat is missing, unparseable, or >30s old. Verification: four no-LLM scan tests in `test/tools.test.mjs` (no-hb / 60s-hb / 5s-hb / done) plus the extended crash drill with Phase 1b negative case (a live second `pi -p` window during t1 did NOT stamp it) and a 35s grace-window wait before Phase 3 session 2 (a scan within 30s of a real crash sees a fresh heartbeat and changes nothing; the drill waits for the grace window for this reason). Both no-LLM suites green; commit be83568.
 
 **Decision (with the user, 2026-08-20): heartbeat liveness (Option A)** —
 "running in plan.json ⟹ a live executor owns it". Rejected: B (startedAt
