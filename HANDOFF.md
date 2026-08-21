@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of plan `20260820-160043-m5-pilot-arm` — M0–M5 done)
+## State (as of 2026-08-21 — M0–M5 done; **M6-pre is the active scope** — see "M6-pre kickoff notes" at the bottom)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -738,3 +738,87 @@ Pre-flight (all green before changing anything): `node test/guards.test.mjs`,
 > crash kills take the whole process group (setsid + kill -9 -- -PGID); the
 > local model is fast — chapter missions are the exception (10–30+ min),
 > trivial missions still need multi-step shaping for drills.
+
+---
+
+## M6-pre kickoff notes (scope change 2026-08-21) — **ACTIVE NEXT MILESTONE**
+
+**What changed.** The user commissioned ecosystem research (pi packages for
+plan/todo + subagents + model/thinking selection). Result: **keep PiDelegation as
+the core** — no prebuilt package combines disk plan-of-record + crash recovery +
+subagent dispatch, and none offers per-*dispatch* model/thinking selection (all do
+static per-role or inheritance). New milestone **M6-pre** replaces M5 as the active
+scope. The full research + approved design lives in **`RESEARCH.md`** — §4–§8 is
+the spec to implement; §1 is the survey; §7 records the resolved decisions.
+
+**Decisions (user, 2026-08-21 — do not relitigate):**
+- Canonical provider for worker model IDs: **`Lemonade`** (unsloth serves one model
+  at a time).
+- Profiles (in `delegation.json`; §4.1 of RESEARCH.md has the exact block):
+  `main` = `Lemonade/Qwen3.8-27B-GGUF` + `medium` (**default**); `deep` = same model
+  + `xhigh` (escalation for design/architecture); `coder` =
+  `Lemonade/Qwen3-Coder-Next-GGUF` + `thinking: null`; `fast` =
+  `Lemonade/Qwen3.6-35B-A3B-MTP-GGUF` + `thinking: null`.
+- Deviated dispatches (explicit `model`/`thinking` off-profile) record
+  `profile: "custom"`.
+- **No profile uses `off`**: true thinking-off needs dedicated Lemonade model
+  entries with tuned parameters (future `*-nt` entries → no code change needed).
+- Plan review = read-only review + framed feedback to the model (overlay `f`,
+  `/planfb`); **no human editing of the plan**.
+- New requirement: **interruption resilience** (power failure) — RESEARCH.md §8
+  (R1 orphan-kill is the real gap; R2 session sanitization; R3 partial-report
+  backfill; R4 git backfill; R5 harness-kill drill).
+
+**Verified environment facts (2026-08-21, pi 0.84.2 pin unchanged):**
+- Extensions get `ctx.modelRegistry: ModelRegistry` (dist/core/extensions/types.d.ts
+  L221): synchronous `find(provider, id)` → `Model` with `reasoning: boolean` and
+  optional `thinkingLevelMap` (levels mapped to `null` = unsupported; holes are
+  first-class). This is the sanctioned capability-lookup pattern (same as the npm
+  `pi-subagent-model-selection` package).
+  - `Lemonade/Qwen3.8-27B-GGUF`: reasoning, map `off/low/medium/xhigh` supported,
+    `minimal/high/max` null.
+  - `Lemonade/Qwen3-Coder-Next-GGUF`: `reasoning: false` → any `--thinking` is a
+    validation error.
+  - `Lemonade/Qwen3.6-35B-A3B-MTP-GGUF`: reasoning, **no** thinkingLevelMap (fixed
+    mode) → profiles pass no `--thinking`.
+- `pi.sendUserMessage(text, { deliverAs: "steer" | "followUp" })` sends a real user
+  message from an extension (reference: bundled
+  `examples/extensions/send-user-message.ts`). Plain call throws while streaming —
+  always pass `deliverAs` when not idle.
+- Existing plumbing to reuse: `executeTask` already accepts `model`/`thinking`
+  options (index.ts ~L156/213); today they're hardcoded to the conductor session's
+  `ctx.model`/`ctx.thinkingLevel` (~L598–616, L836). `worker.ts` appends
+  `--model`/`--thinking` flags only when set (re-verify the null-thinking path in
+  M6-pre.1).
+
+**Operating notes for M6-pre (in addition to the standing notes above):**
+- Previous milestones were developed via self-delegation: `start_plan` in the
+  PiDelegation repo itself, tasks committed as `plan <id> t<n>: <title>` (see git
+  log). Do the same; RESEARCH.md §6 M6-pre.1–.4 is the outlook.
+- The implementing session should now run on 27B `medium` (the new `main`
+  default) — deliberate dogfood. Escalate to `xhigh` for the trickier pieces
+  (recovery-scan changes in M6-pre.4) if the conductor/user judges it needed.
+- All changes are additive to the plan state format; old plans must keep
+  recovering exactly as before (unit-test this: no-config back-compat, no-pid
+  recovery).
+- Pre-flight: `node test/guards.test.mjs` + `node test/tools.test.mjs` green before
+  and after each sub-milestone.
+
+**M6-pre kickoff prompt** (paste as first message in a fresh pi session in this
+repo, model = Lemonade 27B medium):
+
+> Start PiDelegation M6-pre (multi-model dispatch + plan review + interruption
+> resilience). Read RESEARCH.md in full — §4–§8 is the approved design/spec, §7
+> the decisions, §1 the ecosystem survey — then HANDOFF.md (M6-pre kickoff notes
+> + State + operational notes), then the code in .pi/extensions/delegation/ as
+> needed. Pre-flight: node test/guards.test.mjs and node test/tools.test.mjs,
+> both green. Track the work with start_plan in THIS repo (self-delegation, as
+> prior milestones; outlook = M6-pre.1–.4 from RESEARCH.md §6), commits as
+> "plan <id> t<n>: <title>". Implement in order M6-pre.1 → .4; after each
+> sub-milestone re-run both test files. Honor: Lemonade provider IDs, the four
+> profiles with main (medium) default, "custom" for deviated dispatches, no
+> `off` profiles, validation via ctx.modelRegistry with pass-through warn on
+> lookup miss, no human plan editing, R1–R5 resilience scope, additive-only
+> state format. When done: update DESIGN.md/HANDOFF.md/README.md to absorb
+> RESEARCH.md (M6-pre.3) and sign off.
+
