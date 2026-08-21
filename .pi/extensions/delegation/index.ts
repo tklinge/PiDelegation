@@ -228,6 +228,39 @@ export function resolveWorkerModel(
 	return { model, thinking, profile: bookProfile };
 }
 
+/**
+ * M6-pre.2: framed plan feedback (RESEARCH.md §4.3). The deliverAs choice is
+ * pure so it is unit-testable: a running worker wins (message is consumed at the
+ * next decision point via the native queue); otherwise steer if the conductor is
+ * mid-turn; undefined (plain send) when idle.
+ */
+export function pickFeedbackDeliverAs(workerRunning: boolean, idle: boolean): "steer" | "followUp" | undefined {
+	if (workerRunning) return "followUp";
+	if (!idle) return "steer";
+	return undefined;
+}
+
+/** Send one framed plan-feedback message to the conductor (works in ALL modes). */
+function sendPlanFeedback(ctx: { isIdle?: () => boolean }, text: string): Promise<unknown> {
+	const workerRunning = overlayState.running != null;
+	let idle = true;
+	try {
+		idle = ctx?.isIdle ? !!ctx.isIdle() : true;
+	} catch {
+		idle = true;
+	}
+	const deliverAs = pickFeedbackDeliverAs(workerRunning, idle);
+	return piApi!.sendUserMessage(`[Plan feedback] ${text}`, deliverAs ? { deliverAs } : undefined);
+}
+
+function safeIdle(ctx: { isIdle?: () => boolean } | undefined): boolean {
+	try {
+		return ctx?.isIdle ? !!ctx.isIdle() : true;
+	} catch {
+		return true;
+	}
+}
+
 // ---------------------------------------------------------------- output helpers (commands)
 
 function makeLineSink(ctx: ExtensionCommandContext): (line: string) => void {
@@ -484,6 +517,10 @@ export default function (pi: ExtensionAPI) {
 									liveLines: overlayState.liveTail.slice(),
 								};
 							},
+							// M6-pre.2: 'f' in the overlay sends framed plan feedback (RESEARCH.md §4.3)
+							sendFeedback: (text: string) => {
+								void sendPlanFeedback(ctx, text);
+							},
 						},
 					),
 				);
@@ -510,6 +547,21 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 			emit(ctx, lines.join("\n"));
+		},
+	});
+
+	// M6-pre.2: /planfb — framed plan feedback, non-TUI fallback for the /plan
+	// overlay's 'f' key. Works in all modes (sendUserMessage is an API method).
+	pi.registerCommand("planfb", {
+		description: "Send framed plan feedback to the conductor (non-TUI fallback for the /plan overlay 'f' key)",
+		handler: async (args, ctx) => {
+			const text = args.trim();
+			if (!text) {
+				emit(ctx, "Usage: /planfb <feedback text>");
+				return;
+			}
+			await sendPlanFeedback(ctx, text);
+			emit(ctx, `Plan feedback sent (${pickFeedbackDeliverAs(overlayState.running != null, safeIdle(ctx)) ?? "idle"}).`);
 		},
 	});
 

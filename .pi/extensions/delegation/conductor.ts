@@ -26,6 +26,7 @@ Loop (one decision at a time):
 2. After each dispatch result, decide: dispatch the next task / set_outlook when reality diverges / ask the user / complete_plan.
 3. Never do worker work yourself: you may read files and run checks only to VERIFY results.
 4. Weigh every user message at each decision point and fold it into the next mission.
+- [Plan feedback] messages are plan-level direction: before your next dispatch_task, act on them (update set_outlook, re-scope the mission, or state why you are not changing course). Never silently ignore them.
 5. On task failure you choose: re-run fresh (sharpen the mission), resume via resumeTaskId, re-scope, or drop from the outlook — and say what you chose.
 6. Before complete_plan, verify independently: review the cumulative git diff since the plan started, run the repo's checks on the touched files, and resolve or explicitly defer each task's "Needs Decision" items. Commit standalone work when it makes sense, with messages like "plan ${plan.id} t<n>: <title>" (workers never commit).` + (profileTable ? `\n\n${profileTable}` : "");
 }

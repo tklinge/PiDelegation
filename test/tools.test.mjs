@@ -96,6 +96,7 @@ const tools = {};
 const commands = {};
 const eventHandlers = {};
 const sentMessages = [];
+const sentUserMessages = [];
 // pi makes freshly registered tools active by default; session_start's
 // refreshPlanTools must trim the plan-driving ones while no plan is active
 let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"];
@@ -118,6 +119,10 @@ const fakePi = {
 	},
 	sendMessage: (msg, _opts) => {
 		sentMessages.push(msg);
+	},
+	sendUserMessage: (content, options) => {
+		sentUserMessages.push({ content, options });
+		return Promise.resolve();
 	},
 };
 
@@ -777,6 +782,106 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	}
 }
 
+
+// ---------------------------------------------------------------- M6-pre.2: plan review & framed feedback (RESEARCH.md §4.3)
+//
+// pickFeedbackDeliverAs (pure), /planfb command (all modes via pi.sendUserMessage),
+// and the headless /plan overlay's 'f' feedback input + 'm' mission view.
+{
+	const indexMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "index.ts"));
+	const { pickFeedbackDeliverAs } = indexMod;
+
+	// (1) pure deliverAs checks: worker-running wins; else mid-turn steer; idle plain
+	check("planfb-deliveras-worker-running", pickFeedbackDeliverAs(true, true) === "followUp" && pickFeedbackDeliverAs(true, false) === "followUp");
+	check("planfb-deliveras-midturn", pickFeedbackDeliverAs(false, false) === "steer");
+	check("planfb-deliveras-idle", pickFeedbackDeliverAs(false, true) === undefined);
+
+	// (2) /planfb registered + mid-turn send delivers with deliverAs steer
+	check("planfb-command-registered", typeof commands.planfb?.handler === "function");
+	{
+		const midTurnCtx = { ...fakeCtx, isIdle: () => false };
+		await commands.planfb.handler("tighten the scope of t2", midTurnCtx);
+		const last = sentUserMessages.at(-1);
+		check(
+			"planfb-midturn-steer",
+			last?.content === "[Plan feedback] tighten the scope of t2" && last?.options?.deliverAs === "steer",
+			JSON.stringify(last) ?? "(none)",
+		);
+		check("planfb-ack-emitted", (notifications.at(-1)?.[0] ?? "").includes("Plan feedback sent (steer)"), JSON.stringify(notifications.at(-1)));
+	}
+
+	// (3) idle send → plain send (options undefined)
+	{
+		await commands.planfb.handler("ok ship it", { ...fakeCtx, isIdle: () => true });
+		const last = sentUserMessages.at(-1);
+		check("planfb-idle-plain", last?.content === "[Plan feedback] ok ship it" && last?.options === undefined, JSON.stringify(last) ?? "(none)");
+	}
+
+	// (4) empty text → usage line, nothing sent
+	{
+		const midTurnCtx = { ...fakeCtx, isIdle: () => false };
+		const before = sentUserMessages.length;
+		await commands.planfb.handler("   ", midTurnCtx);
+		check(
+			"planfb-empty-usage",
+			sentUserMessages.length === before && (notifications.at(-1)?.[0] ?? "").includes("Usage: /planfb <feedback text>"),
+			JSON.stringify(notifications.at(-1)),
+		);
+	}
+
+	// (5) overlay 'f' feedback input + 'm' mission view (headless, like the M3 overlay pass)
+	{
+		const fb = [];
+		const fakePlan2 = {
+			id: "20260819-000000-fb-test",
+			goal: "Feedback test",
+			repo: scratchRepo,
+			status: "active",
+			outlook: ["A"],
+			tasks: [
+				{ id: "t1", title: "Do the thing", mission: "Do the thing\nline two", status: "done" },
+				{ id: "t2", title: "More", mission: "more", status: "done" },
+			],
+		};
+		const tui = { requestRender: () => {}, terminal: { columns: 160, rows: 40 } };
+		const comp = new ui.PlanOverlayComponent({
+			tui,
+			theme: fakeTheme,
+			done: () => {},
+			sendFeedback: (t) => {
+				fb.push(t);
+			},
+			getSnapshot: () => ({ plan: fakePlan2, recoverable: [], running: null, liveLines: [] }),
+		});
+		comp.handleInput("f");
+		let out = comp.render(160).join("\n");
+		check("overlay-feedback-open", out.includes("feedback>") && out.includes("enter send · esc cancel"), out.split("\n").filter((l) => l.includes("feedback") || l.includes("enter send")).join(" | ").slice(0, 120));
+		comp.handleInput("h");
+		comp.handleInput("i");
+		check("overlay-feedback-typed", comp.render(160).join("\n").includes("feedback> hi⏎"));
+		comp.handleInput("\r");
+		out = comp.render(160).join("\n");
+		check(
+			"overlay-feedback-submitted",
+			JSON.stringify(fb) === JSON.stringify(["hi"]) && !out.includes("feedback>") && out.includes("f feedback · esc close"),
+			JSON.stringify(fb) + " / hint: " + (out.split("\n").pop() ?? "").slice(0, 80),
+		);
+		// esc cancels input WITHOUT closing the overlay and without sending
+		comp.handleInput("f");
+		comp.handleInput("x");
+		comp.handleInput("\x1b");
+		out = comp.render(160).join("\n");
+		check("overlay-feedback-cancelled", JSON.stringify(fb) === JSON.stringify(["hi"]) && !out.includes("feedback>") && out.includes("TASKS"), JSON.stringify(fb));
+		// 'm' mission view on the selected task (index 0, mission with two lines)
+		comp.handleInput("m");
+		out = comp.render(160).join("\n");
+		check("overlay-mission-view", out.startsWith("MISSION — t1 Do the thing") && out.includes("Do the thing") && out.includes("line two"), out.split("\n").slice(0, 3).join(" | ").slice(0, 120));
+		comp.handleInput("\x1b");
+		out = comp.render(160).join("\n");
+		check("overlay-mission-back-to-main", out.includes("TASKS") && out.includes("OUTLOOK (1)"), out.split("\n").slice(0, 2).join(" | ").slice(0, 100));
+		comp.dispose();
+	}
+}
 // ---------------------------------------------------------------- cleanup
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);

@@ -326,7 +326,7 @@ export interface PlanOverlayTheme {
 	bold(text: string): string;
 }
 
-type OverlayView = "main" | "report" | "live";
+type OverlayView = "main" | "report" | "live" | "mission";
 
 /**
  * The `/plan` overlay (DESIGN.md §9.2): read-only custom TUI.
@@ -347,6 +347,8 @@ export interface PlanOverlayOptions {
 	theme: PlanOverlayTheme;
 	done: () => void;
 	getSnapshot: () => PlanSnapshot;
+	/** M6-pre.2: framed plan-feedback sink (f key); wired to pi.sendUserMessage in index.ts. */
+	sendFeedback?: (text: string) => void;
 }
 
 export class PlanOverlayComponent {
@@ -356,6 +358,11 @@ export class PlanOverlayComponent {
 	private reportPath = "";
 	private reportOffset = 0;
 	private liveOffset = 0; // 0 = pinned to tail
+	// M6-pre.2: framed feedback input (f) + mission view (m)
+	private feedbackInput: string | null = null; // null = not in input mode
+	private missionLines: string[] = [];
+	private missionOffset = 0;
+	private missionTitle = "";
 	private flashMsg = "";
 	private flashUntil = 0;
 	private timer: ReturnType<typeof setInterval> | null = null;
@@ -385,6 +392,31 @@ export class PlanOverlayComponent {
 	}
 
 	handleInput(data: string): void {
+		// M6-pre.2: feedback input mode consumes ALL input before any view logic
+		if (this.feedbackInput !== null) {
+			if (data === "\r" || data === "\n") {
+				const t = this.feedbackInput.trim();
+				this.feedbackInput = null;
+				if (t && this.opts.sendFeedback) {
+					this.opts.sendFeedback(t);
+					this.setFlash("feedback sent to conductor");
+				} else this.setFlash("feedback empty — cancelled");
+			} else if (data === "\x1b") {
+				this.feedbackInput = null; // esc cancels input (does NOT close the overlay)
+			} else if (data === "\x7f" || data === "\x08" || data === "\b") {
+				this.feedbackInput = this.feedbackInput.slice(0, -1);
+			} else if (data.length === 1 && !data.startsWith("\x1b")) {
+				this.feedbackInput += data;
+			} else {
+				return;
+			}
+			try {
+				this.opts.tui.requestRender();
+			} catch {
+				/* ignore */
+			}
+			return;
+		}
 		const key = this.parseKey(data);
 		if (!key) return;
 		const snap = this.safeSnapshot();
@@ -418,6 +450,25 @@ export class PlanOverlayComponent {
 				this.view = "live";
 				return;
 			}
+			if (key === "f") {
+				if (!snap.plan) return this.setFlash("no active plan");
+				this.feedbackInput = "";
+				try {
+					this.opts.tui.requestRender();
+				} catch {
+					/* ignore */
+				}
+				return;
+			}
+			if (key === "m") {
+				const task = snap.plan?.tasks[this.selected];
+				if (!task) return this.setFlash("no task selected");
+				this.missionLines = (task.mission ?? "(no mission)").split("\n");
+				this.missionOffset = 0;
+				this.missionTitle = `${task.id} ${task.title}`;
+				this.view = "mission";
+				return;
+			}
 			return;
 		}
 		if (this.view === "report") {
@@ -429,6 +480,17 @@ export class PlanOverlayComponent {
 			else if (key === "pageDown") this.reportOffset = Math.min(Math.max(0, this.reportLines.length - 1), this.reportOffset + page);
 			else if (key === "home") this.reportOffset = 0;
 			else if (key === "end") this.reportOffset = Math.max(0, this.reportLines.length - 1);
+			return;
+		}
+		if (this.view === "mission") {
+			if (key === "escape" || key === "q") return (this.view = "main");
+			const page = this.pageHeight();
+			if (key === "up" || key === "k") this.missionOffset = Math.max(0, this.missionOffset - 1);
+			else if (key === "down" || key === "j") this.missionOffset = Math.max(0, Math.min(this.missionLines.length - 1, this.missionOffset + 1));
+			else if (key === "pageUp") this.missionOffset = Math.max(0, this.missionOffset - page);
+			else if (key === "pageDown") this.missionOffset = Math.min(Math.max(0, this.missionLines.length - 1), this.missionOffset + page);
+			else if (key === "home") this.missionOffset = 0;
+			else if (key === "end") this.missionOffset = Math.max(0, this.missionLines.length - 1);
 			return;
 		}
 		// live
@@ -481,6 +543,7 @@ export class PlanOverlayComponent {
 		let lines: string[];
 		if (this.view === "report") lines = this.renderReport(width);
 		else if (this.view === "live") lines = this.renderLive(snap, width);
+		else if (this.view === "mission") lines = this.renderMission(width);
 		else lines = this.renderMain(snap, width);
 		return lines.map((l) => truncateToWidth(l, width));
 	}
@@ -565,9 +628,18 @@ export class PlanOverlayComponent {
 				);
 			}
 		}
+		// M6-pre.2: framed feedback input (f) — single line; enter sends, esc cancels
+		if (this.feedbackInput !== null) lines.push(f("warning", `  feedback> ${this.feedbackInput}⏎`));
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push("");
-		lines.push(f("dim", "  ↑/↓ select · r report · l live tail · esc close"));
+		lines.push(
+			f(
+				"dim",
+				this.feedbackInput !== null
+					? "  enter send · esc cancel"
+					: "  ↑/↓ select · m mission · r report · l live · f feedback · esc close",
+			),
+		);
 		return lines;
 	}
 
@@ -592,6 +664,26 @@ export class PlanOverlayComponent {
 		const end = Math.min(total, offset + page);
 		for (let i = offset; i < end; i++) {
 			lines.push(f("muted", this.reportLines[i]));
+		}
+		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
+		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
+		return lines;
+	}
+
+	// -- mission pager (M6-pre.2) ---------------------------------------------
+
+	private renderMission(width: number): string[] {
+		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
+		void width;
+		const lines: string[] = [];
+		lines.push(f("accent", this.opts.theme.bold(`MISSION — ${this.missionTitle}`)));
+		const page = this.pageHeight();
+		const total = this.missionLines.length;
+		const maxOffset = Math.max(0, total - 1);
+		const offset = Math.min(this.missionOffset, maxOffset);
+		const end = Math.min(total, offset + page);
+		for (let i = offset; i < end; i++) {
+			lines.push(f("muted", this.missionLines[i]));
 		}
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
