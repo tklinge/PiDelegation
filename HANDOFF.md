@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of 2026-08-21 — M0–M5 + M6-pre done; **active scope: M6 (packaging) / M5 re-validation** — see "M6-pre kickoff notes" at the bottom, now marked DONE)
+## State (as of 2026-08-21 — M0–M5 + M6-pre done; **active scope: M6 = (a) full-chapters editorial pass on ThinkPython (re-scoped M5 re-validation, in prep) + (b) pi-package packaging** — see "M6 kickoff notes" at the bottom)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -924,4 +924,92 @@ repo, model = Lemonade 27B medium):
 > lookup miss, no human plan editing, R1–R5 resilience scope, additive-only
 > state format. When done: update DESIGN.md/HANDOFF.md/README.md to absorb
 > RESEARCH.md (M6-pre.3) and sign off.
+
+---
+
+## M6 kickoff notes (re-scoped with the user, 2026-08-21) — **IN PREP**
+
+DESIGN.md's M6 row says "pi-package packaging/sharing; M5 re-validation as a
+profile-mixed experiment". With the user (2026-08-21), the re-validation half
+was **re-scoped**: instead of re-running the M5 4-chapter scope from the
+pre-pilot base `eb457166`, run a **full production editorial pass over ALL 20
+chapters** on current main — the question becomes "how could an editor pass
+work, end to end". Packaging remains the other M6 half (sequencing open).
+
+**Decisions (with the user, 2026-08-21):**
+
+1. **Base = current ThinkPython `main` @ 4866fc6** (M5 fixes merged). New
+   branch `m6/editor-pass-all`. ch05/ch11/ch13/ch19 were already deeply passed
+   by M5 → they serve as **control tasks**: a well-behaved pass finds ≈0 there
+   (measures over-editing, previously unmeasured). No new arm-1 baseline
+   (nothing about the baseline changed; M5 arm 1 stands).
+2. **One chapter per task** (20 chapter tasks), plus repo-wide conventions
+   audit (first) and final consistency pass (last) → ~23 tasks total. ch01 and
+   ch20 have no exercise scaffolds but still get the full reading/instructions
+   deep pass.
+3. **Profiles: allowed with a stated policy** (not forced): chapter deep
+   passes → `main`; repo-wide scans (conventions audit, consistency pass) →
+   `fast`; mechanical fix follow-ups → `coder`; `deep` only for genuine
+   design/architecture questions. Every dispatch records its profile →
+   per-task metrics column.
+4. **Failure rule:** worker abort (turn cap / loop) → retry ONCE with a fresh,
+   tighter mission; still failing → record the task failed-with-reason and
+   CONTINUE to the next chapter. The pass must complete; gaps must be visible
+   in the final report. Never silently skip.
+5. **Scale expectation:** ~8–14 h worker wall + conductor review; the run
+   spans multiple sessions (may run overnight). Same rule as M5: re-attach the
+   SAME session file → `plan_status` → `dispatch_task(resumeTaskId=…)`.
+   **Never a second plan for the same goal.**
+6. **Success bar:** (1) per-chapter table turns/wall/peak-ctx/profile/
+   findings, aggregate vs M5's 10–35 min per chapter; (2) completeness — all 20
+   chapters terminal (done or failed-with-reason); (3) the 4 pre-reviewed
+   chapters come back ~clean (over-editing check); (4) conductor health over a
+   23-dispatch run (lapse rate, context growth — stress-tests the
+   conductor-context-bloat risk a 7-task pilot couldn't). Findings consolidate
+   in the final report → human review gate → branch disposition by the user
+   (merge/discard, as M5).
+7. Watchdog stays DEFERRED (HANDOFF note 15: server underreports totalTokens
+   ~1/5); `maxTurns: 120` + loop detection are the operative guards;
+   server-reported peak context is trend-only.
+
+**Prep done (2026-08-21):** branch `m6/editor-pass-all` created from
+`4866fc6`; `/home/titus/Documents/Projects/ThinkPython/.pi/delegation.json`
+written: `maxTurns: 120`, `defaultProfile: main`, four profiles (main =
+Qwen3.8-27B medium; deep = Qwen3.8-27B xhigh; coder = Qwen3-Coder-Next, no
+thinking; fast = Qwen3.6-35B-A3B-MTP, no thinking — model IDs verified against
+`~/.pi/agent/models.json`).
+
+**M6 kickoff prompt** (paste as first message in a fresh pi session in
+ThinkPython, model = Lemonade/Qwen3.8-27B-GGUF medium):
+
+> Start PiDelegation M6 (ThinkPython full editorial pass, profile-mixed). You
+> are in /home/titus/Documents/Projects/ThinkPython on branch
+> m6/editor-pass-all (from main@4866fc6); .pi/delegation.json is already in
+> place (maxTurns 120; profiles main/deep/coder/fast, default main — read it).
+> Read PiDelegation's DESIGN.md (§6–§9, §11 + report format) and HANDOFF.md
+> ("M6 kickoff notes" + operational notes, esp. 15) — both in
+> /home/titus/Documents/Projects/PiDelegation — then this repo's AGENTS.md
+> (house checks). Goal: ONE delegated editorial pass over ALL 20 chapters,
+> plus a repo-wide conventions audit and a final consistency pass, tracked by
+> ONE plan (start_plan in THIS repo; advisory outlook: scope-check →
+> conventions audit → ch01…ch20 one task each → final consistency pass).
+> Per-chapter deep pass (a)–(f): (a) scaffold shape; (b) doctest
+> achievability; (c) execute & verify every reading code snippet; (d) 1:1
+> exercise mapping + all File: refs resolve; (e) demo # NOTE: markers;
+> (f) modern type annotations. Add a dated CHANGELOG entry when fixes land.
+> Profile policy (per dispatch, nature of work): chapter deep passes → main;
+> repo-wide scans (conventions audit, consistency pass) → fast; mechanical fix
+> follow-ups → coder; deep only for genuine design/architecture questions.
+> ch05/ch11/ch13/ch19 were already deeply passed (M5, merged in 4866fc6) —
+> control tasks: expect near-clean, do NOT re-edit or polish already-compliant
+> content; report a clean pass when zero fixes. Failures: abort → retry ONCE
+> with a fresh tighter mission; still failing → record failed-with-reason and
+> CONTINUE — the pass must complete, gaps visible in the final report, never
+> silently skip. This run spans multiple sessions (~8–14 h; may run
+> overnight): on a dead/restarted session re-attach the SAME session file →
+> plan_status → dispatch_task(resumeTaskId=…); NEVER a second plan for this
+> goal. Workers never commit (you commit at task boundaries as "plan <id>
+> t<n>: <title>"). Judge on turns/wall-time/quality; server-reported context
+> is trend-only. Final report: per-chapter metrics (turns, wall, peak ctx,
+> profile, findings) + consolidated findings list for human review.
 
