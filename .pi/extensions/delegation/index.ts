@@ -204,8 +204,7 @@ export function resolveWorkerModel(
 			`Unknown profile '${profileName}'. Available: ` +
 				[...Object.entries(cfg.profiles ?? {})]
 					.map(([n, p]) => `${n} — ${p.description ?? ""}`)
-					.join(", ") +
-				`)`,
+					.join(", "),
 		);
 	}
 	let model: string | undefined;
