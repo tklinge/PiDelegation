@@ -17,7 +17,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { DelegationConfig, Plan, Task } from "./types.ts";
 import { IS_RESUMABLE_TASK } from "./types.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, renderProfileTable } from "./config.ts";
 import {
 	addTask,
 	completePlan,
@@ -116,10 +116,12 @@ function refreshPlanTools(): void {
 
 function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Plan): void {
 	try {
+		const cfg = loadConfig(plan.repo);
+		const profileTable = renderProfileTable(cfg.profiles, cfg.defaultProfile);
 		pi.sendMessage(
 			{
 				customType: PROTOCOL_CUSTOM_TYPE,
-				content: conductorProtocolText(plan),
+				content: conductorProtocolText(plan, profileTable),
 				display: false,
 			},
 			{ deliverAs: "steer" },
@@ -127,6 +129,103 @@ function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Pl
 	} catch {
 		/* before_agent_start will (re)inject on the next run */
 	}
+}
+
+// ---------------------------------------------------------------- model/thinking resolution (M6-pre.1)
+
+/** Structural ctx for resolveWorkerModel (no full pi type needed; unit-testable). */
+export interface ResolveWorkerModelCtx {
+	model?: { provider: string; id: string } | null;
+	thinkingLevel?: string;
+	modelRegistry?: {
+		find(
+			provider: string,
+			modelId: string,
+		): { reasoning?: boolean; thinkingLevelMap?: Record<string, unknown> } | undefined;
+	} | null;
+}
+
+/**
+ * Registry validation for a resolved (model, thinking) pair (RESEARCH.md §4.2):
+ * rejects thinking on non-reasoning models and unsupported thinking levels.
+ * Registry miss (unknown model / registry not ready) → warn and pass through.
+ */
+function validateModelThinking(
+	model: string | undefined,
+	thinking: string | null,
+	registry: ResolveWorkerModelCtx["modelRegistry"],
+): void {
+	if (!model) return; // inherit — nothing to validate
+	if (!thinking) return; // no --thinking — nothing to validate
+	const i = model.indexOf("/");
+	const provider = i < 0 ? "" : model.slice(0, i);
+	const id = i < 0 ? model : model.slice(i + 1);
+	let m: { reasoning?: boolean; thinkingLevelMap?: Record<string, unknown> } | undefined;
+	try {
+		m = registry?.find?.(provider, id);
+	} catch {
+		m = undefined;
+	}
+	if (!m) {
+		console.warn(`[delegation] model registry lookup missed for ${model}; passing through`);
+		return;
+	}
+	if (m.reasoning === false) {
+		throw new Error(`'${model}' does not support thinking; omit thinking or pick another profile`);
+	}
+	if (m.thinkingLevelMap && m.thinkingLevelMap[thinking] == null) {
+		const supported = Object.keys(m.thinkingLevelMap).filter((k) => m.thinkingLevelMap[k] != null);
+		throw new Error(`'${model}' does not support thinking level '${thinking}'. Supported: ${supported.join(", ")}`);
+	}
+}
+
+/**
+ * Resolve the worker model/thinking for one dispatch (pure; throws on bad
+ * profile or unsupported model/thinking combination).
+ *
+ * model:    params.model ?? profile.model ?? config.model ?? conductor session model
+ * thinking: params.thinking ?? profile.thinking ?? config.thinking ?? conductor thinkingLevel
+ * profile:  params.profile ?? config.defaultProfile (bookkeeping: "custom" when
+ *           explicit model/thinking deviate; undefined when the profile system
+ *           didn't participate — omit for back-compat).
+ */
+export function resolveWorkerModel(
+	ctx: ResolveWorkerModelCtx,
+	params: { profile?: string; model?: string; thinking?: string },
+	cfg: DelegationConfig,
+): { model: string | undefined; thinking: string | null; profile: string | undefined } {
+	const conductorModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+	const conductorThinking = ctx.thinkingLevel ?? null;
+	const profileName = params.profile ?? cfg.defaultProfile ?? null;
+	const profile = profileName ? (cfg.profiles?.[profileName] ?? null) : null;
+	if (profileName && !profile) {
+		throw new Error(
+			`Unknown profile '${profileName}'. Available: ` +
+				[...Object.entries(cfg.profiles ?? {})]
+					.map(([n, p]) => `${n} — ${p.description ?? ""}`)
+					.join(", ") +
+				`)`,
+		);
+	}
+	let model: string | undefined;
+	// a selected profile is AUTHORITATIVE for its dimensions — no fall-through
+	// to config.model / conductor once a profile object is present.
+	if (params.model) model = params.model;
+	else if (profile) model = profile.model;
+	else if (cfg.model) model = cfg.model;
+	else model = conductorModel;
+
+	let thinking: string | null;
+	if (params.thinking != null) thinking = params.thinking;
+	else if (profile) thinking = profile.thinking; // may be null => no --thinking flag
+	else if (cfg.thinking != null) thinking = cfg.thinking;
+	else thinking = conductorThinking;
+
+	const deviated = params.model != null || params.thinking != null;
+	const bookProfile = deviated ? "custom" : (profileName ?? undefined);
+
+	validateModelThinking(model, thinking, ctx.modelRegistry);
+	return { model, thinking, profile: bookProfile };
 }
 
 // ---------------------------------------------------------------- output helpers (commands)
@@ -154,7 +253,9 @@ export interface ExecuteTaskOptions {
 	plan: Plan;
 	task: Task;
 	model?: string;
-	thinking?: string;
+	thinking?: string | null;
+	/** Resolved profile name ("custom" for deviated dispatches); persisted on the task record. */
+	profile?: string;
 	/** User-abort signal (Esc in the conductor) → status "cancelled". */
 	signal?: AbortSignal;
 	/** Live tail line (already throttled by runWorker). */
@@ -271,6 +372,10 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			turns: result.turns,
 			usage: result.usage,
 			endedAt: now(),
+			// M6-pre.1: the record always reflects what actually ran
+			profile: opts.profile,
+			model: opts.model,
+			thinking: opts.thinking,
 		});
 
 		const doneTask = plan.tasks.find((t) => t.id === task.id)!;
@@ -345,7 +450,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", (_event, ctx) => {
 		const plan = getActivePlan();
 		if (!plan) return undefined;
-		return protocolInjection(ctx, plan);
+		const cfg = loadConfig(plan.repo);
+		const profileTable = renderProfileTable(cfg.profiles, cfg.defaultProfile);
+		return protocolInjection(ctx, plan, profileTable);
 	});
 
 	registerTools(pi);
@@ -489,7 +596,8 @@ function registerTools(pi: ExtensionAPI): void {
 		name: "dispatch_task",
 		label: "Dispatch Task",
 		description:
-			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path.",
+			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path." +
+			renderProfileTable(loadConfig().profiles, loadConfig().defaultProfile),
 		promptSnippet: "Run one worker task serially on the active plan (long-running)",
 		promptGuidelines: [
 			"dispatch_task missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters.",
@@ -510,6 +618,9 @@ function registerTools(pi: ExtensionAPI): void {
 				Type.Number({ description: "Per-task context watchdog override (abort threshold)" }),
 			),
 			maxTurns: Type.Optional(Type.Number({ description: "Per-task turn cap override" })),
+			profile: Type.Optional(Type.String({ description: "Model profile name (see available profiles). Omit for the default." })),
+			model: Type.Optional(Type.String({ description: 'Explicit model override "provider/id" (wins over profile)' })),
+			thinking: Type.Optional(Type.String({ description: "Explicit thinking-level override: off|minimal|low|medium|high|xhigh (wins over profile)" })),
 		}),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const plan = getActivePlan();
@@ -518,6 +629,10 @@ function registerTools(pi: ExtensionAPI): void {
 				throw new Error(`Plan ${plan.id} already has a running task — wait for it to finish (serial execution, DESIGN.md §4).`);
 			}
 			const cfg = loadConfig(plan.repo);
+
+			// M6-pre.1: resolve model/thinking/profile BEFORE creating the task so a
+			// bad profile (or unsupported model/thinking) rejects without leaving a task behind
+			const resolved = resolveWorkerModel(ctx, { profile: params.profile, model: params.model, thinking: params.thinking }, cfg);
 
 			// attach reports (full report.md; total capped, DESIGN.md §7.3)
 			const attached: AttachedReport[] = [];
@@ -581,6 +696,9 @@ function registerTools(pi: ExtensionAPI): void {
 				sessionPath: resumedTask
 					? (resumedTask.sessionPath ?? sessionPath(plan.id, resumedTask.id))
 					: sessionPath(plan.id, taskId),
+				profile: resolved.profile,
+				model: resolved.model,
+				thinking: resolved.thinking,
 			};
 			ensureTaskDir(plan.id, taskId);
 			addTask(plan, task);
@@ -595,7 +713,6 @@ function registerTools(pi: ExtensionAPI): void {
 			});
 
 			const startedAtMs = Date.now();
-			const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 			const budget = params.contextBudgetTokens ?? cfg.contextBudgetTokens;
 			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0 };
 			let lastWidgetUpdate = 0;
@@ -612,8 +729,9 @@ function registerTools(pi: ExtensionAPI): void {
 				const { task: doneTask } = await executeTask({
 					plan,
 					task,
-					model,
-					thinking: ctx.thinkingLevel,
+					model: resolved.model,
+					thinking: resolved.thinking,
+					profile: resolved.profile,
 					signal,
 					onLine: (line) => {
 						if (line.startsWith("→")) lastToolLine = line;
@@ -833,7 +951,6 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 	}
 
 	const onLine = makeLineSink(ctx);
-	const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 
 	const resumeMatch = argStr.match(/^--resume\s+(\S+)(?::(t\d+))?$/);
 	if (resumeMatch) {
@@ -857,6 +974,8 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 		}
 		const partial = task.sessionPath ? readLastAssistantText(task.sessionPath) : "";
 		const cfg = loadConfig(plan.repo);
+		// M6-pre.1: resolve first (default profile / config / conductor fallback)
+		const resolved = resolveWorkerModel(ctx, {}, cfg);
 		const prompt = buildMissionPrompt({
 			taskId: task.id,
 			title: task.title,
@@ -879,7 +998,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 		runningPlans.add(plan.id);
 		emit(ctx, `▶ ${plan.id} ${task.id}: resuming worker (session ${task.sessionPath})…`);
 		try {
-			const { task: doneTask } = await executeTask({ plan, task, model, thinking: ctx.thinkingLevel, onLine, missionPromptOverride: prompt });
+			const { task: doneTask } = await executeTask({ plan, task, model: resolved.model, thinking: resolved.thinking, profile: resolved.profile, onLine, missionPromptOverride: prompt });
 			emitTaskOutcome(ctx, plan, doneTask);
 		} finally {
 			runningPlans.delete(plan.id);
@@ -904,10 +1023,14 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 	ensureTaskDir(plan.id, taskId);
 	addTask(plan, task);
 
+	// M6-pre.1: resolve model/thinking/profile (default profile / config / conductor fallback)
+	const cfg = loadConfig(plan.repo);
+	const resolved = resolveWorkerModel(ctx, {}, cfg);
+
 	runningPlans.add(plan.id);
 	emit(ctx, `▶ ${plan.id} ${task.id}: running worker (cwd ${plan.repo})…`);
 	try {
-		const { task: doneTask } = await executeTask({ plan, task, model, thinking: ctx.thinkingLevel, onLine });
+		const { task: doneTask } = await executeTask({ plan, task, model: resolved.model, thinking: resolved.thinking, profile: resolved.profile, onLine });
 		emitTaskOutcome(ctx, plan, doneTask);
 	} finally {
 		runningPlans.delete(plan.id);

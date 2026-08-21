@@ -649,6 +649,134 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	}
 }
 
+// ---------------------------------------------------------------- M6-pre.1: resolveWorkerModel (profiles + per-dispatch selection)
+//
+// Pure unit tests of the resolver — no LLM, no plan lifecycle. Re-importing
+// index.ts is safe: jiti's module cache returns the same instance fakePi was
+// already registered against.
+{
+	const indexMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "index.ts"));
+	const { resolveWorkerModel } = indexMod;
+
+	const baseCfg = (over = {}) => ({
+		contextBudgetTokens: 96000, reportCapBytes: 8192, digestCapBytes: 1536,
+		maxAttachedReportBytes: 32768, maxTurns: 60, loopThresholdWarn: 3,
+		loopThresholdAbort: 5, model: null, thinking: null, gitRecord: true,
+		profiles: {}, defaultProfile: undefined, ...over,
+	});
+	const mkCtx = (model, thinkingLevel, findImpl) => ({
+		model,
+		thinkingLevel,
+		modelRegistry: findImpl ? { find: findImpl } : undefined,
+	});
+	const resolveOrErr = (params, cfg, ctx) => {
+		try {
+			return { r: resolveWorkerModel(ctx, params, cfg) };
+		} catch (e) {
+			return { err: e.message };
+		}
+	};
+
+	const mainProfile = { model: "Lemonade/Qwen3.8-27B-GGUF", thinking: "medium", description: "x" };
+
+	// (a) back-compat: no profiles → inherit conductor model/thinking, profile undefined
+	{
+		const o = resolveOrErr({}, baseCfg(), mkCtx({ provider: "unsloth", id: "m" }, "off"));
+		check("resolve-backcompat-inherit",
+			!o.err && o.r.model === "unsloth/m" && o.r.thinking === "off" && o.r.profile === undefined,
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (b) default profile wins over conductor inheritance
+	{
+		const cfg = baseCfg({ profiles: { main: mainProfile }, defaultProfile: "main" });
+		const o = resolveOrErr({}, cfg, mkCtx(null, "off"));
+		check("resolve-default-profile",
+			!o.err && o.r.model === "Lemonade/Qwen3.8-27B-GGUF" && o.r.thinking === "medium" && o.r.profile === "main",
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (c) explicit profile (thinking null → no --thinking flag)
+	{
+		const cfg = baseCfg({ profiles: { main: mainProfile, coder: { model: "Lemonade/Qwen3-Coder-Next-GGUF", thinking: null } } });
+		const o = resolveOrErr({ profile: "coder" }, cfg, mkCtx(null, "off"));
+		check("resolve-explicit-profile",
+			!o.err && o.r.model === "Lemonade/Qwen3-Coder-Next-GGUF" && o.r.thinking === null && o.r.profile === "coder",
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (d) explicit model deviates: other dimension still from the (default) profile
+	{
+		const cfg = baseCfg({ profiles: { main: mainProfile }, defaultProfile: "main" });
+		const o = resolveOrErr({ model: "Lemonade/other" }, cfg, mkCtx(null, "off"));
+		check("resolve-explicit-model-custom",
+			!o.err && o.r.model === "Lemonade/other" && o.r.thinking === "medium" && o.r.profile === "custom",
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (e) explicit thinking deviates: model still from the default profile
+	{
+		const cfg = baseCfg({ profiles: { main: mainProfile }, defaultProfile: "main" });
+		const o = resolveOrErr({ thinking: "xhigh" }, cfg, mkCtx(null, "off"));
+		check("resolve-explicit-thinking-custom",
+			!o.err && o.r.thinking === "xhigh" && o.r.model === "Lemonade/Qwen3.8-27B-GGUF" && o.r.profile === "custom",
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (f) unknown profile throws with the available list (name + description)
+	{
+		const cfg = baseCfg({ profiles: { main: mainProfile }, defaultProfile: "main" });
+		const o = resolveOrErr({ profile: "nope" }, cfg, mkCtx(null, "off"));
+		check("resolve-unknown-profile-throws",
+			o.err !== undefined && /Unknown profile 'nope'/.test(o.err) && o.err.includes("main — x"),
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (g) config.model fallback (no profile system participating)
+	{
+		const o = resolveOrErr({}, baseCfg({ model: "Lemonade/cfgmodel" }), mkCtx(null, "off"));
+		check("resolve-config-model-fallback",
+			!o.err && o.r.model === "Lemonade/cfgmodel" && o.r.thinking === "off" && o.r.profile === undefined,
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (h) non-reasoning model + thinking → rejected
+	{
+		const cfg = baseCfg({ profiles: { coder: { model: "Lemonade/NoThink", thinking: "low" } } });
+		const o = resolveOrErr({ profile: "coder" }, cfg, mkCtx(null, "off", () => ({ reasoning: false })));
+		check("resolve-no-thinking-model-rejected",
+			o.err !== undefined && /does not support thinking/.test(o.err),
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (i) unsupported thinking level → rejected, message lists supported levels
+	{
+		const map = { off: "x", low: null, medium: "y" };
+		const o = resolveOrErr({ thinking: "low" }, baseCfg({ model: "Lemonade/Lvl" }),
+			mkCtx(null, "off", () => ({ reasoning: true, thinkingLevelMap: map })));
+		check("resolve-unsupported-level-rejected",
+			o.err !== undefined && /does not support thinking level 'low'/.test(o.err) && o.err.includes("medium"),
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (j) supported thinking level → passes
+	{
+		const map = { off: "x", low: null, medium: "y" };
+		const o = resolveOrErr({ thinking: "medium" }, baseCfg({ model: "Lemonade/Lvl" }),
+			mkCtx(null, "off", () => ({ reasoning: true, thinkingLevelMap: map })));
+		check("resolve-supported-level-passes",
+			!o.err && o.r.thinking === "medium" && o.r.model === "Lemonade/Lvl",
+			o.err ?? JSON.stringify(o.r));
+	}
+	// (k) registry miss → warn + pass through (no throw)
+	{
+		const cfg = baseCfg({ profiles: { coder: { model: "Lemonade/Unknown", thinking: "low" } } });
+		let warned = "";
+		const realWarn = console.warn;
+		console.warn = (msg) => { warned = String(msg); };
+		let o;
+		try {
+			o = resolveOrErr({ profile: "coder" }, cfg, mkCtx(null, "off", () => undefined));
+		} finally {
+			console.warn = realWarn;
+		}
+		check("resolve-registry-miss-passes",
+			!o.err && o.r.model === "Lemonade/Unknown" && o.r.thinking === "low" && warned.includes("passing through"),
+			`${o.err ?? "ok"} / warn: ${warned || "(none)"}`);
+	}
+}
+
 // ---------------------------------------------------------------- cleanup
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);

@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir, CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import type { DelegationConfig } from "./types.ts";
+import type { DelegationConfig, Profile } from "./types.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
 function readJsonFile(file: string): Record<string, unknown> | null {
@@ -39,6 +39,48 @@ const KNOWN_KEYS: (keyof DelegationConfig)[] = [
 
 function coerceNumber(v: unknown, fallback: number): number {
 	return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+/**
+ * Defensively parse a `profiles` map: name → { model, thinking, description }.
+ * Keeps only entries with a non-empty string `model`; `thinking` must be a
+ * non-empty string or null. Unknown/malformed entries are dropped silently
+ * (config must never break the session). Returns null when `v` is not an object.
+ */
+function parseProfiles(v: unknown): Record<string, Profile> | null {
+	if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+	const out: Record<string, Profile> = {};
+	for (const [name, raw] of Object.entries(v as Record<string, unknown>)) {
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+		const p = raw as Record<string, unknown>;
+		if (typeof p.model !== "string" || !p.model.trim()) continue;
+		let thinking: string | null;
+		if (p.thinking == null) thinking = null;
+		else if (typeof p.thinking === "string" && p.thinking.trim()) thinking = p.thinking.trim();
+		else continue; // invalid thinking → drop the entry
+		const entry: Profile = { model: p.model.trim(), thinking };
+		if (typeof p.description === "string" && p.description.trim()) entry.description = p.description.trim();
+		out[name] = entry;
+	}
+	return out;
+}
+
+/**
+ * Render the live profile table shown to the conductor (RESEARCH.md §4.2).
+ * Empty string when there are no profiles.
+ */
+export function renderProfileTable(profiles: Record<string, Profile>, defaultProfile?: string): string {
+	const names = Object.keys(profiles ?? {});
+	if (names.length === 0) return "";
+	const lines = ["Available model profiles:"];
+	for (const name of names) {
+		const p = profiles[name];
+		let line = ` - ${name} (${p.model}, ${p.thinking ? `thinking ${p.thinking}` : "no thinking"})`;
+		if (p.description) line += `: ${p.description}`;
+		lines.push(line);
+	}
+	lines.push(`Choose the profile per task by nature of the work; default: ${defaultProfile ?? names[0] ?? "none"}.`);
+	return lines.join("\n");
 }
 
 /**
@@ -74,6 +116,23 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 			}
 		}
 	}
+
+	// profiles: layer repo over global (same-named repo entries REPLACE global
+	// wholesale); defaultProfile: repo wins when set, else global.
+	let profiles: Record<string, Profile> = {};
+	let defaultProfile: string | undefined;
+	for (const layer of layers) {
+		if ("profiles" in layer) {
+			const parsed = parseProfiles(layer.profiles);
+			if (parsed) profiles = { ...profiles, ...parsed };
+		}
+		if ("defaultProfile" in layer) {
+			const v = layer.defaultProfile;
+			if (typeof v === "string" && v.trim()) defaultProfile = v.trim();
+		}
+	}
+	cfg.profiles = profiles;
+	cfg.defaultProfile = defaultProfile;
 
 	// sanity: warn/abort thresholds must be ordered
 	if (cfg.loopThresholdAbort <= cfg.loopThresholdWarn) cfg.loopThresholdAbort = cfg.loopThresholdWarn + 2;

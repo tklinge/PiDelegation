@@ -297,10 +297,10 @@ export interface RunWorkerOptions {
 	missionPrompt: string;
 	systemAppend?: string;
 	config: DelegationConfig;
-	/** Conductor-inherited model "provider/id" (unless config.model overrides). */
+	/** Final model "provider/id" (resolved upstream by resolveWorkerModel). */
 	model?: string;
-	/** Conductor-inherited thinking level (unless config.thinking overrides). */
-	thinking?: string;
+	/** Final thinking level (resolved upstream); null = no --thinking flag. */
+	thinking?: string | null;
 	/** User-abort signal (Esc in the conductor). */
 	signal?: AbortSignal;
 	/** Live tail line (throttled ~1s) + per-event line. */
@@ -330,8 +330,9 @@ export interface WorkerResult {
  */
 export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	const cfg = opts.config;
-	const model = cfg.model ?? opts.model;
-	const thinking = cfg.thinking ?? opts.thinking;
+	// M6-pre.1: model/thinking are resolved upstream (resolveWorkerModel); opts carry the final values.
+	const model = opts.model;
+	const thinking = opts.thinking;
 
 	const transport: WorkerTransport =
 		opts.transport ??

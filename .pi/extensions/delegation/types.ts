@@ -53,6 +53,12 @@ export interface Task {
 	endedAt?: string;
 	/** Executor liveness stamp (ISO); set while the worker runs so the startup recovery scan can distinguish live from crashed executors. */
 	heartbeatAt?: string;
+	// M6-pre.1: resolved model/thinking the worker ran on (all optional, back-compat).
+	// profile is the resolved profile name; "custom" for dispatches that deviated
+	// via explicit model/thinking params.
+	profile?: string;
+	model?: string;
+	thinking?: string | null;
 }
 
 export interface Plan {
@@ -70,6 +76,13 @@ export interface Plan {
 	/** pi session file that owns this plan (one-active-plan-per-session, §6.4; recovered from disk). */
 	ownerSession?: string;
 	tasks: Task[];
+}
+
+/** A named model profile (RESEARCH.md §4.1): what a worker model runs on + why. */
+export interface Profile {
+	model: string;
+	thinking: string | null;
+	description?: string;
 }
 
 export interface DelegationConfig {
@@ -93,6 +106,10 @@ export interface DelegationConfig {
 	thinking: string | null;
 	/** Record preSha/dirty state per task (requires a git repo). */
 	gitRecord: boolean;
+	/** Named model profiles: name → { model, thinking, description } (M6-pre.1). */
+	profiles: Record<string, Profile>;
+	/** Default profile used when dispatch_task omits `profile`; undefined = none. */
+	defaultProfile?: string;
 }
 
 export const DEFAULT_CONFIG: DelegationConfig = {
@@ -106,6 +123,8 @@ export const DEFAULT_CONFIG: DelegationConfig = {
 	model: null,
 	thinking: null,
 	gitRecord: true,
+	profiles: {},
+	defaultProfile: undefined,
 };
 
 export const IS_TERMINAL_PLAN = (p: Plan) => p.status === "complete" || p.status === "aborted";

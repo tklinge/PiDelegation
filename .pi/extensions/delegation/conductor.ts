@@ -14,19 +14,20 @@ import type { Plan } from "./types.ts";
 export const PROTOCOL_CUSTOM_TYPE = "delegation-protocol";
 
 /** The conductor protocol (~300 tokens, DESIGN.md §8.2). */
-export function conductorProtocolText(plan: Plan): string {
+export function conductorProtocolText(plan: Plan, profileTable?: string): string {
 	return `Delegation protocol — plan ${plan.id} is ACTIVE.
 Goal: ${plan.goal}
 Repo: ${plan.repo}
 Plan truth lives on disk (~/.pi/plans/${plan.id}/); your own context is disposable.
 
 Loop (one decision at a time):
+- Pick a profile per task: mechanical/bulk → fast; well-scoped implementation → coder; main (default) for general work, verification, initial reasoning; escalate to deep only for genuinely design/architecture/judgment-heavy tasks.
 1. dispatch_task runs ONE worker at a time (serial). Missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters to the next task.
 2. After each dispatch result, decide: dispatch the next task / set_outlook when reality diverges / ask the user / complete_plan.
 3. Never do worker work yourself: you may read files and run checks only to VERIFY results.
 4. Weigh every user message at each decision point and fold it into the next mission.
 5. On task failure you choose: re-run fresh (sharpen the mission), resume via resumeTaskId, re-scope, or drop from the outlook — and say what you chose.
-6. Before complete_plan, verify independently: review the cumulative git diff since the plan started, run the repo's checks on the touched files, and resolve or explicitly defer each task's "Needs Decision" items. Commit standalone work when it makes sense, with messages like "plan ${plan.id} t<n>: <title>" (workers never commit).`;
+6. Before complete_plan, verify independently: review the cumulative git diff since the plan started, run the repo's checks on the touched files, and resolve or explicitly defer each task's "Needs Decision" items. Commit standalone work when it makes sense, with messages like "plan ${plan.id} t<n>: <title>" (workers never commit).` + (profileTable ? `\n\n${profileTable}` : "");
 }
 
 /** True when the active session context already carries the protocol message. */
@@ -48,12 +49,13 @@ function sessionHasProtocolMessage(ctx: ExtensionContext): boolean {
 export function protocolInjection(
 	ctx: ExtensionContext,
 	plan: Plan,
+	profileTable?: string,
 ): { message: { customType: string; content: string; display: boolean } } | undefined {
 	if (sessionHasProtocolMessage(ctx)) return undefined;
 	return {
 		message: {
 			customType: PROTOCOL_CUSTOM_TYPE,
-			content: conductorProtocolText(plan),
+			content: conductorProtocolText(plan, profileTable),
 			display: false,
 		},
 	};
