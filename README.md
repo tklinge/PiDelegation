@@ -9,10 +9,11 @@ inputs, and a structured report. All plan state lives on disk
 - **Design:** [`DESIGN.md`](./DESIGN.md) — the full specification (concepts, state
   format, worker runner, conductor protocol, UI, git policy, experiment plan,
   milestones). Read this first.
-- **Status:** M0–M5 implemented and verified (2026-08-20). Active scope is
-  **M6-pre: multi-model dispatch (model profiles) + plan review/feedback +
-  interruption resilience** — approved design in [`RESEARCH.md`](./RESEARCH.md)
-  §4–§8, kickoff notes in `HANDOFF.md`.
+- **Status:** M0–M6-pre implemented and verified (2026-08-21). M5 pilot
+  complete; M6-pre delivered multi-model dispatch (model profiles), framed plan
+  feedback, and power-failure resilience. Active scope: **M6 — packaging /
+  sharing** (open). Specs live in `DESIGN.md`; the M6-pre research archive is
+  [`RESEARCH.md`](./RESEARCH.md).
 - **Handoff:** [`HANDOFF.md`](./HANDOFF.md) — current state, verified environment
   facts, operational gotchas, and the M2 scope/checklist. Read this before
   continuing work.
@@ -46,3 +47,36 @@ inputs, and a structured report. All plan state lives on disk
 pi -e .pi/extensions/delegation
 # or auto-discover by running pi inside this repo (project trust required)
 ```
+
+## Model profiles (M6-pre)
+
+Workers can run on different models per task; the conductor picks. Define named
+profiles in `~/.pi/agent/delegation.json` or `<repo>/.pi/delegation.json`
+(repo entries override same-named global entries; repo `defaultProfile` wins if
+set):
+
+```jsonc
+{
+  "defaultProfile": "main",
+  "profiles": {
+    "main":  { "model": "Lemonade/Qwen3.8-27B-GGUF",         "thinking": "medium",
+               "description": "Strong all-round quality at moderate speed. Default." },
+    "deep":  { "model": "Lemonade/Qwen3.8-27B-GGUF",         "thinking": "xhigh",
+               "description": "Slowest, deepest reasoning. Design/architecture." },
+    "coder": { "model": "Lemonade/Qwen3-Coder-Next-GGUF",    "thinking": null,
+               "description": "Fast coding model, no thinking. Well-scoped implementation." },
+    "fast":  { "model": "Lemonade/Qwen3.6-35B-A3B-MTP-GGUF", "thinking": null,
+               "description": "Very fast. Bulk mechanical work, scans, simple passes." }
+  }
+}
+```
+
+`dispatch_task` accepts optional `profile` / `model` / `thinking` params (the
+default profile is `main`; `thinking: null` = no `--thinking` flag). Model
+choice is validated against the model registry (thinking on a non-reasoning
+model or an unsupported thinking level is rejected with an actionable error).
+
+**Plan feedback (M6-pre):** the `/plan` overlay's `f` key and the
+`/planfb <text>` command send framed `[Plan feedback]` messages to the
+conductor, which must act on them before the next dispatch — review is
+read-only, with no human editing of the plan.

@@ -1,8 +1,8 @@
 # PiDelegation — Ecosystem Research & Change Design (multi-model dispatch + plan review)
 
-> Status: **proposed, pending review** (2026-08-21). Supersedes "M5 pilot next" as the
-> active scope by user decision. On approval: implement §4–§6, then update
-> `DESIGN.md`/`HANDOFF.md` to absorb this doc.
+> Status: **ABSORBED** (2026-08-21) — §4–§8 design is implemented (M6-pre)
+> and lives in `DESIGN.md`/`HANDOFF.md`; §1 (ecosystem survey) and §7
+> (decisions) are retained here as the research archive.
 
 ---
 

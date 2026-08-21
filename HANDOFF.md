@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of 2026-08-21 — M0–M5 done; **M6-pre is the active scope** — see "M6-pre kickoff notes" at the bottom)
+## State (as of 2026-08-21 — M0–M5 + M6-pre done; **active scope: M6 (packaging) / M5 re-validation** — see "M6-pre kickoff notes" at the bottom, now marked DONE)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -244,6 +244,65 @@
     (baseline diff preserved in this plan's `final-report.md` + arm-1
     session under `baseline/session.jsonl`). Chapter selection
     (ch05/ch11/ch13/ch19) confirmed fine. **M6 deferred** on user decision.
+- **M6-pre done & verified (2026-08-21) — M6-pre COMPLETE** — plan
+  `20260821-102747-implement-m6-pre` (t1–t5, self-delegated; commits 19e441a,
+  f016825, 684b1c1, 9fe4711, beb6ad6). Absorbs RESEARCH.md §4–§8 (DESIGN.md now
+  carries the spec; RESEARCH.md is retained as the research archive).
+  - **M6-pre.1 — model profiles + per-dispatch selection.** `profiles` map
+    (name → `{model, thinking, description}`) + `defaultProfile` in
+    `delegation.json` (global/repo merge: same-named repo profiles replace
+    global; repo `defaultProfile` wins if set). `dispatch_task` gained
+    optional `profile`/`model`/`thinking` params; pure exported
+    `resolveWorkerModel(ctx, params, cfg)` resolves `params → profile → config
+    → conductor` (a selected profile is authoritative for its dimensions),
+    validates against `ctx.modelRegistry.find` (rejects thinking on
+    non-reasoning models + unsupported thinking levels per `thinkingLevelMap`;
+    registry miss → console.warn + pass-through), and rejects BEFORE creating
+    a task. Resolved profile/model/thinking recorded on the Task (`profile` =
+    resolved name, `"custom"` when explicit model/thinking deviate, omitted
+    when no profile system is in play — back-compat). The four profiles:
+    `main` (Lemonade/Qwen3.8-27B-GGUF, medium, **default**), `deep` (same,
+    xhigh), `coder` (Lemonade/Qwen3-Coder-Next-GGUF, no thinking), `fast`
+    (Lemonade/Qwen3.6-35B-A3B-MTP-GGUF, no thinking); no profile uses `off`.
+    `worker.ts` passes the resolved model/thinking (null thinking → no
+    `--thinking` flag). Live-verified: a 3-task mixed-profile plan spawned the
+    correct `--model`/`--thinking` per task.
+  - **M6-pre.2 — framed plan feedback.** `/plan` overlay `f` key (single-line
+    input; Enter sends, Esc cancels) and `/planfb <text>` command (all modes)
+    both send a real user message `[Plan feedback] <text>` via
+    `pi.sendUserMessage(…, {deliverAs})` — `followUp` while a worker runs
+    (consumed at the task boundary), `steer` while the conductor is mid-turn,
+    plain when idle (pure `pickFeedbackDeliverAs`, unit-tested). Overlay `m`
+    key = read-only mission view for the selected task. Protocol bullet
+    requires the conductor to act on `[Plan feedback]` before the next
+    dispatch. **No human editing of the plan** — read-only review + framed
+    feedback only. Live-verified: feedback injected mid-task was consumed at
+    the boundary and the conductor visibly updated the outlook.
+  - **M6-pre.3 — UI surfacing.** profile/model/thinking surfaced in the
+    widget line, `dispatch_task` call + result tool rows, `/plan` tasks pane,
+    `plan_status` log lines, and `final-report.md` per-task index (all
+    additive; back-compat rows unchanged).
+  - **M6-pre.4 — power-failure resilience (R1–R5).** Task gains `pid` +
+    `pidStartTime` (recorded at spawn via an onSpawn hook; `/proc/<pid>/stat`
+    field 22 starttime defeats PID reuse). The recovery scan, for a
+    stale-`running` task, KILLS an orphaned worker (SIGTERM→5s→SIGKILL) only
+    when its pid is alive AND starttime matches (fresh heartbeat still
+    `continue`s → the M4 cross-session fix is preserved; absent pid or
+    mismatch → no kill, back-compat) and notifies "killed N orphan worker
+    process(es)"; `sanitizeSessionFile` drops trailing corrupt JSONL lines
+    before any `resumeTaskId` spawn (R2); on interrupting a task the scan
+    backfills a partial report.md + digest from the last assistant text (R3)
+    and git state postSha/dirtyAfter/changedFiles-vs-preSha (R4). R5 =
+    `test/scripts/m6-crash-drill.sh`: kill -9 the **conductor** only → worker
+    orphans and survives → a fresh session's recovery scan kills it +
+    backfills + the resumed run does no redo (drill.txt exactly 1..300).
+    **A1–A7 all PASS.** Platform finding recorded: a pi worker whose stdout is
+    a pipe to its (dead) conductor dies of EPIPE/SIGPIPE on its next stdout
+    write, so an orphan's natural life is bounded by its next event emit; R1's
+    kill path handles the still-alive-at-scan-time case (e.g. blocked in a
+    long bash command). The drill paces the mission (`sleep 45` between
+    appends) so the orphan is alive to be killed. See DESIGN.md §5.4
+    (M6-pre.4 subsection) and operational notes 20–21 below.
 - **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
   see the M4 part 1 / M4 part 2 sections below. M5 (pilot) landed 2026-08-20 —
   see the M5 entry above.
@@ -317,7 +376,7 @@
    `CONFIG_DIR_NAME` + `getAgentDir` (avoids loading all of pi). Set a fake
    `process.env.HOME` *before* importing the extension to isolate `~/.pi/plans`
 9. **Demo artifacts** in `~/.pi/plans/` (M1 scratch plans were deleted on
-   2026-08-19; keep these five terminal references): `20260819-160215-m2-verification-three`
+   2026-08-19; keep these six terminal references): `20260819-160215-m2-verification-three`
    (complete 3-task plan, forced `max_turns` failure + retry, final-report.md),
    `20260819-180614-m3-pre-check` (complete plan whose single task was
    Esc-cancelled mid-run — reference for cancelled/partial-report shape),
@@ -333,7 +392,11 @@
    re-dispatch shape), and
    `20260820-160043-m5-pilot-arm` (the M5 ThinkPython pilot, arm 2: 7-task
    plan with 4 plan commits on `m5/m2-delegation` — first production pilot;
-   arm 1 baseline session lives in the plan dir under `baseline/session.jsonl`).
+   arm 1 baseline session lives in the plan dir under `baseline/session.jsonl`), and
+   `20260821-153314-m6-crash-drill` (M6-pre.4 R5: conductor `kill -9` → worker
+   orphan survives → recovery scan kills it (pid + starttime) + partial-report/
+   git backfill + no-redo resume, drill.txt exactly 1..300 — the
+   power-failure recovery reference).
 10. **Workers run with `--no-extensions`** (deliberate, in `JsonTransport`): no
     recursion into the delegation extension, no project-trust prompt hangs.
 11. **M3/`ctx.ui.custom` facts** (verified against dist, 0.84.2): the factory
@@ -389,6 +452,46 @@
     **FIXED in M4 part 2 (2026-08-20, commit be83568):** heartbeat liveness —
     see the M4 part 2 section; the extended crash drill's Phase 1b negative
     case proves a live second window no longer false-stamps.
+17. **`ctx.modelRegistry.find(provider, id)` (verified 2026-08-21, M6-pre.1):**
+    extensions get a `ModelRegistry`; the synchronous `find` returns a `Model`
+    with `reasoning: boolean` and an optional `thinkingLevelMap` (levels mapped
+    to `null` = unsupported; holes are first-class). This is the sanctioned
+    capability-lookup for model/thinking validation — used by
+    `resolveWorkerModel` (rejects thinking on non-reasoning models and
+    unsupported levels; registry miss → console.warn + pass-through).
+18. **`pi.sendUserMessage(text, {deliverAs})` (verified 2026-08-21, M6-pre.2):**
+    sends a *real user message* from an extension (reference: bundled
+    `examples/extensions/send-user-message.ts`). The plain call **throws while
+    streaming** — always pass `deliverAs` when not idle: `"followUp"` when a
+    worker task is running (queued, consumed at the next decision point),
+    `"steer"` while the conductor is mid-turn, plain call only when idle.
+    This is the mechanism behind the `/plan` overlay `f` key and `/planfb`.
+19. **The local model server is `Lemonade` at 127.0.0.1:13305** (verified
+    2026-08-21, M6-pre): models `Qwen3.8-27B-GGUF`,
+    `Qwen3-Coder-Next-GGUF`, `Qwen3.6-35B-A3B-MTP-GGUF` (see
+    `~/.pi/agent/models.json`; the same models are also listed under
+    `unsloth`, but profile model IDs use the canonical `Lemonade` provider —
+    the server serves one model at a time).
+20. **Local-model serving efficiency: switching conductor sessions with large
+    contexts is a KV re-prefill** (author, 2026-08-21): switching TO a
+    conductor session with a large context re-prefills its KV (observed
+    ~260→136 tok/s prefill at 100k, ~24→10 tok/s gen while it happens). ROOT
+    CAUSE FOUND & FIXED: the llama.cpp server KV cache was sized too small and
+    was EVICTING large contexts, forcing full re-reads; it has since been
+    QUADRUPLED, so large-context switches are now cheap. **Open v2 idea:** the
+    conductor (outer) session context grows unbounded while workers start
+    fresh/small — consider how to keep the conductor's context lean (the
+    worker-context-isolation value prop holds; see DESIGN.md §13 note).
+21. **Orphaned pi workers die of EPIPE on their next stdout write** (R5 drill
+    finding, 2026-08-21): a pi worker's stdout is a pipe to its conductor,
+    so after the conductor dies the orphan dies of EPIPE/SIGPIPE on its next
+    event emit — its natural orphan window is short (it only survives while
+    stdout-silent, e.g. inside a long bash command). The M6 drill
+    (`test/scripts/m6-crash-drill.sh`) therefore PACES the mission (`sleep 45`
+    inside each append step) and kills the conductor exactly mid-step, so the
+    orphan is alive for the recovery scan to kill it (R1). Note this drill
+    deliberately kills the conductor *only* (plain `kill -9 <pid>`, no
+    process-group kill) — the inverse of note 14 / the M4 drill.
 
 ## M2 scope (DESIGN.md §8, §9.1, §15 — "conductor tools") — done
 
@@ -741,7 +844,7 @@ Pre-flight (all green before changing anything): `node test/guards.test.mjs`,
 
 ---
 
-## M6-pre kickoff notes (scope change 2026-08-21) — **ACTIVE NEXT MILESTONE**
+## M6-pre kickoff notes (scope change 2026-08-21) — **DONE (2026-08-21) — see "M6-pre done & verified" in State; kept for the record**
 
 **What changed.** The user commissioned ecosystem research (pi packages for
 plan/todo + subagents + model/thinking selection). Result: **keep PiDelegation as
