@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of plan `20260820-144559-pidelegation-m4-part` — M0–M4 done)
+## State (as of plan `20260820-160043-m5-pilot-arm` — M0–M5 done)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -172,8 +172,70 @@
   New terminal reference plan: `20260820-151117-m4-crash-drill` (replaces
   `20260820-125433-m4-crash-drill`, deleted by the drill's phase 0). Both
   no-LLM suites green. M5 (pilot) is the only remaining milestone.
+- **M5 done & verified (2026-08-20) — ThinkPython pilot: arm 2 (delegation) +
+  arm 1 (baseline)** — plan `20260820-160043-m5-pilot-arm`, repo
+  `/home/titus/Documents/Projects/ThinkPython`, base `main@eb45716`.
+  All four pre-kickoff decisions honored (watchdog deferred, branches
+  `m5/m2-delegation` + `m5/m1-baseline` from one base SHA with delegation
+  first, t1 wrote `.pi/delegation.json` with `maxTurns: 120`, one plan —
+  the pilot never needed to span sessions).
+  - **Arm 2 (delegation): 7 tasks, all done, 0 guard aborts, 0 conductor
+    lapses.** t1 config/scope/branch; t2 repo-wide conventions audit
+    (0 findings — repo clean post-editorial-pass); t3 ch05 deep pass
+    (0 — turtle chapter); t4 ch11 (5 fixes: missing `# NOTE:` demo markers
+    ×5, unused `import os`, stale pre-3.11 `TypeError` transcript); t5 ch13
+    (3: punctuation transcript vs localized pg43.txt, 2 bare-dict
+    annotations); t6 ch19, largest reading 33.9KB/6 scaffolds (6: wrong
+    ch-ref ch13→ch12 for `mean`, ex03 scaffold missing `Deck.shuffle` that
+    its own docstring instructs — the only learner-facing bug found, unit
+    traceback `<string>`→`<stdin>`, 3 annotation tightenings); t7 final
+    consistency pass (0). Conductor committed 4 plan commits
+    (`e84b4d6`, `96b206e`, `fd1bbf4`, `e89630a`); every worker fix was
+    independently spot-verified by the conductor (live Python 3.14
+    wording, `mean` location, pg43.txt byte scan, demos execute).
+    Metrics: **129 worker turns, 108.4 min worker wall (127 min
+    end-to-end incl. conductor review), peak server-reported ctx per task
+    7.6k/37.9k/24.0k/35.8k/42.1k/59.5k/22.5k — all < 96k** (server
+    underreports ~1/5, note 15 — trend only; peaks track reading size).
+    Token totals ≈ 135k in / 95k out / 3.28M cache-read.
+  - **Arm 1 (baseline): single plain pi session, same scope prompt, same
+    model + thinking.** **114 min wall, 44 turns, peak server-reported ctx
+    104k** (vs 59.5k max for any single arm-2 worker), tokens 75k in / 31k
+    out / 2.42M cache-read. Fixed 4 files / ~9 changes: correctly found the
+    same 3 content fixes (ch13 punctuation, ch11 `# NOTE:` markers, ch19
+    `run_doctests` annotation) **but missed all 5 factual/consequential
+    findings arm 2 made** (ch11 `TypeError` transcript + unused import,
+    ch19 ch-ref, ex03 missing `Deck.shuffle`, `<stdin>` transcript). Its two
+    extra annotation calls (ch13 `add_bigram`, ch19 `add`) are stylistic
+    and non-conflicting.
+  - **Success bar (§12): PASS.** Peak ctx < 96k on 7/7 (100% ≥ 80%) tasks
+    (server-reported, trend caveat); quality ≥ baseline on human review —
+    arm 2's findings are a strict superset including the only real bug;
+    recovery drill works end-to-end — verified in M4 part 2 (reference plan
+    `20260820-151117-m4-crash-drill`); the pilot itself ran without
+    crashes/interruptions so no in-pilot drill was needed.
+    Wall time was a WASH (114 vs 108.4+review min) — delegation's win in
+    this pilot is context isolation + finding quality, not speed.
+  - **Deferred to author (8 non-blocking Needs Decision items, consolidated
+    in `~/.pi/plans/20260820-160043-m5-pilot-arm/tasks/t7/report.md`):**
+    confirm 4-chapter selection (ch05/ch11/ch13/ch19); ch03 `File:` refs
+    point at demos not scaffolds (add scaffolds or amend AGENTS.md); AGENTS.md
+    "open with" phrasing for the Attribution section; confirm 3.11+
+    `TypeError` wording preference; plus minor judgment calls from t5/t6
+    (demo 4002-vs-4003 guard, bare `successor_map`, paste/timing-dependent
+    transcript values, demo `mean` int-args, unused demo helpers).
+  - **Pilot observations for iteration:** trivial missions on this repo are
+    near-zero (repo was just editorial-passed) — chapter-scale missions
+    (10–35 min) are the realistic work unit; `maxTurns: 120` was ample
+    (max used: 33); `attachReports` of the prior chapter report helped fix
+    style continuity (CHANGELOG entries matched house style unprompted);
+    context isolation held exactly as designed (each worker restarted at
+    ~8–24k; conductor never saw a chapter body). Arm 3 (pi-conductor)
+    skipped — optional, and the unsloth server constraint made it low-value.
+  - Kept as a **sixth terminal reference plan** (first production pilot).
 - **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
-  see the M4 part 1 / M4 part 2 sections below. M5 (pilot) is next.
+  see the M4 part 1 / M4 part 2 sections below. M5 (pilot) landed 2026-08-20 —
+  see the M5 entry above.
 
 ## Environment facts (verified against pi 0.84.2 — pinned in README)
 
@@ -257,7 +319,10 @@
    without redo — reference for crash-recovery shape), and
    `20260820-132717-m4-verification-pass` (forced `context_budget_exceeded`
    + fresh re-dispatch + `attachReports` — reference for budget-overflow
-   re-dispatch shape).
+   re-dispatch shape), and
+   `20260820-160043-m5-pilot-arm` (the M5 ThinkPython pilot, arm 2: 7-task
+   plan with 4 plan commits on `m5/m2-delegation` — first production pilot;
+   arm 1 baseline session lives in the plan dir under `baseline/session.jsonl`).
 10. **Workers run with `--no-extensions`** (deliberate, in `JsonTransport`): no
     recursion into the delegation extension, no project-trust prompt hangs.
 11. **M3/`ctx.ui.custom` facts** (verified against dist, 0.84.2): the factory
@@ -593,7 +658,7 @@ Spec:
 > whole process group (setsid + kill -9 -- -PGID); the local model is fast
 > (15–30s per trivial task) — make drill missions multi-step.
 
-## M5 kickoff notes (M4 signed off 2026-08-20)
+## M5 kickoff notes (M4 signed off 2026-08-20) — **DONE 2026-08-20, see M5 entry in State** (kept for the record)
 
 M5 = DESIGN.md §12/§15: the **ThinkPython pilot** (repo
 `/home/titus/Documents/Projects/ThinkPython` — clean tree, AGENTS.md present,
