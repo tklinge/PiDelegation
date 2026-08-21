@@ -79,7 +79,9 @@
   - **Notifications pass** (§9.4): confirmed — plan start/complete, task
     failure + cancel warnings (all live-observed in pty runs).
   - **Verification (pty TUI runs, local Qwen, `pi -e …` scratch repo —
-    script `/tmp/m3-verify/m3_tui_test.py`, logs `/tmp/m3-verify/*.log`):**
+    script `/tmp/m3-verify/m3_tui_test.py` — GONE: /tmp was reclaimed by the
+    system on 2026-08-20 (m2/m3 pty scripts are lost; acceptable, M3 is
+    fully verified with the manual-pass transcript on record):**
     every feature observed rendering correctly across runs 3–6: overlay main
     view (tasks+outlook+stale marks), live tail on a running task, tool-row
     live partial AND final result, report pager open+scroll, Esc-cancel →
@@ -163,7 +165,9 @@
   or >30s old. No-LLM tests: four fake-plan scan cases (no-hb → interrupted;
   60s-hb → interrupted; 5s-hb → untouched; done → untouched) +
   changed-list-exact + heartbeat-on-record check in `test/tools.test.mjs`.
-  Extended crash drill (`/tmp/m4-crash-drill/drill.sh` Phase 1b NEGATIVE +
+  Extended crash drill (`test/scripts/m4-crash-drill.sh` (vendored from
+  `/tmp/m4-crash-drill/drill.sh` on 2026-08-20; writes to `$BASE=/tmp/m4-crash-drill`)
+  Phase 1b NEGATIVE +
   grace-window wait in Phase 3): a fresh second pi window (`pi -p` load
   check) started WHILE t1 was live did NOT stamp it (t1 still "running",
   zero Recovery lines), then kill -9 -- -PGID → 15s grace wait → Recovery →
@@ -232,10 +236,14 @@
     context isolation held exactly as designed (each worker restarted at
     ~8–24k; conductor never saw a chapter body). Arm 3 (pi-conductor)
     skipped — optional, and the unsloth server constraint made it low-value.
-  - **Branch disposition (2026-08-20, user decision):** arm 2
-    (`m5/m2-delegation`) merged into `main` as `b02c6de` (no-ff), NOT
-    pushed (origin only tracks `v3`); `m5/m1-baseline` left unmerged for
-    comparison; both `m5/*` branches can be deleted once compared.
+  - **Branch disposition + author decisions (2026-08-20, all user-confirmed):**
+    arm 2 merged into `main` as **`4866fc6`** (user re-did the no-ff merge
+    and excluded `.pi/delegation.json` — pilot machinery stays off `main`;
+    re-add if future delegated work in that repo wants `maxTurns: 120`).
+    NOT pushed (origin only tracks `v3`). Both `m5/*` branches deleted
+    (baseline diff preserved in this plan's `final-report.md` + arm-1
+    session under `baseline/session.jsonl`). Chapter selection
+    (ch05/ch11/ch13/ch19) confirmed fine. **M6 deferred** on user decision.
 - **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
   see the M4 part 1 / M4 part 2 sections below. M5 (pilot) landed 2026-08-20 —
   see the M5 entry above.
@@ -349,7 +357,8 @@
     in the same repaint as a marker you already waited on will be "stale"
     by the time your next wait starts. Capture `len(out)` *before* the
     triggering keypress and check new bytes with an offset window (the
-    `saw(marker, since)` pattern in `/tmp/m3-verify/m3_tui_test.py`), not a
+    `saw(marker, since)` pattern from the lost `/tmp/m3-verify/m3_tui_test.py`
+   — re-derive if needed), not a
     second sequential `wait_for`.
 14. **A plain `kill -9` of the conductor ORPHANS the worker** (M4 crash
     drill, 2026-08-20): the worker is a child of the conductor process; a
@@ -357,7 +366,7 @@
     race the resumed worker. Any crash drill must kill the **whole process
     group**: launch the conductor under `setsid` and kill with
     `kill -9 -- -PGID`, then `pgrep`-check that no worker survived (this is
-    exactly what `/tmp/m4-crash-drill/drill.sh` does).
+    exactly what `test/scripts/m4-crash-drill.sh` does).
 15. **Provider `totalTokens` calibration (unsloth local server):** the server
     reports FAR smaller `usage.totalTokens` than real context — measured
     worker baseline ~2.2k; the assumed 13–15k baseline does NOT hold for this
