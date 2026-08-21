@@ -232,7 +232,10 @@
     context isolation held exactly as designed (each worker restarted at
     ~8–24k; conductor never saw a chapter body). Arm 3 (pi-conductor)
     skipped — optional, and the unsloth server constraint made it low-value.
-  - Kept as a **sixth terminal reference plan** (first production pilot).
+  - **Branch disposition (2026-08-20, user decision):** arm 2
+    (`m5/m2-delegation`) merged into `main` as `b02c6de` (no-ff), NOT
+    pushed (origin only tracks `v3`); `m5/m1-baseline` left unmerged for
+    comparison; both `m5/*` branches can be deleted once compared.
 - **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
   see the M4 part 1 / M4 part 2 sections below. M5 (pilot) landed 2026-08-20 —
   see the M5 entry above.
