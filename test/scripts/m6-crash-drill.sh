@@ -1,0 +1,450 @@
+#!/usr/bin/env bash
+# M6-pre.4 R5 harness-kill drill (RESEARCH.md §8 R5, power-failure acceptance):
+#   session 1 (conductor, plain backgrounded pi, NO setsid/timeout so $! is the
+#     conductor's own pid) -> dispatch a multi-step task -> kill -9 the
+#     CONDUCTOR only -> the worker is ORPHANED and keeps running (R1's whole
+#     point) -> wait for the dead heartbeat to cross the 30s grace window ->
+#   session 2 (fresh pi process, SAME session file) -> startup recovery scan
+#     must KILL the orphan (SIGTERM→5s→SIGKILL), mark t1 interrupted, backfill
+#     partial report (R3) + git state (R4), notify "killed 1 orphan worker
+#     process(es)", then the conductor resumes t1 via resumeTaskId (R2
+#     sanitizes the worker session file first) and completes the plan.
+#
+# Modeled on test/scripts/m4-crash-drill.sh (same BASE/EXT/find_plan_dir
+# scaffolding).
+#
+# Platform realities this drill must respect (verified empirically, Aug 2026):
+#   * A node child whose stdout is a pipe to its parent DIES of EPIPE on its
+#     next stdout write once the parent is gone. pi's worker is such a child,
+#     so an orphaned worker only survives while it is stdout-silent — i.e.
+#     while it is executing a bash tool call. The mission therefore paces each
+#     append with `sleep 45;` (simulates slow work, realistic for a power
+#     failure hitting mid-step), and the conductor is killed exactly while the
+#     worker is inside one of those paced steps.
+#   * pi sets process.title="pi", so /proc/<pid>/cmdline of a worker is just
+#     "pi" — cmdline matching cannot identify the worker. It is identified by
+#     its recorded pid (t1.pid, R1) + comm + cwd(== repo). The /proc fd scan
+#     for "tasks/t1/session.jsonl" is kept as the mission-specified evidence
+#     (the worker holds that fd only transiently, between appends).
+set -u
+BASE=/tmp/m6-crash-drill
+EXT=/home/titus/Documents/Projects/PiDelegation/.pi/extensions/delegation
+REPO=$BASE/repo
+S1=$BASE/s1.jsonl
+PLANS="$HOME/.pi/plans"
+PACE=45   # seconds of pacing sleep inside each paced append step
+t() { date '+%H:%M:%S'; }
+log() { echo "[$(t)] $*"; }
+
+MISSION_COMMON="Create drill.txt in the repo root by appending lines 1..300 using SIX bash commands of 50 lines each via seq: ranges 1-50, 51-100, 101-150, 151-200, 201-250, 251-300. CRITICAL pacing requirement (do not deviate): each of the six append commands must be a single bash command that begins with a pacing sleep, i.e. run exactly: sleep ${PACE}; seq 1 50 >> drill.txt  |  sleep ${PACE}; seq 51 100 >> drill.txt  |  sleep ${PACE}; seq 101 150 >> drill.txt  |  sleep ${PACE}; seq 151 200 >> drill.txt  |  sleep ${PACE}; seq 201 250 >> drill.txt  |  sleep ${PACE}; seq 251 300 >> drill.txt  (the sleep is part of the same command, simulating slow work). After EACH append, run \"wc -l drill.txt\" as a SEPARATE bash command and write a one-line progress note. If some appends were already completed before an interruption, do NOT redo them — continue with the missing ranges only. Acceptance: drill.txt contains exactly lines 1..300 in order, no duplicates."
+
+PROMPT1='Use the delegation tools now. First call start_plan with goal "M6 crash drill", repo "/tmp/m6-crash-drill/repo" and outlook ["Long append drill"]. Then immediately call dispatch_task with title "Long append drill" and this exact mission: '"$MISSION_COMMON"' Do nothing else until the dispatched task finishes.'
+
+PROMPT2='Your session was interrupted mid-plan (the harness crashed). First re-brief with plan_status. Then resume the interrupted task: call dispatch_task with resumeTaskId pointing at it and the SAME mission text: '"$MISSION_COMMON"' After it finishes, call complete_plan with a one-sentence summary.'
+
+find_plan_dir() {
+  python3 - <<'EOF'
+import json, glob, os
+cands = []
+for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
+    pf = d + 'plan.json'
+    if os.path.exists(pf):
+        try:
+            p = json.load(open(pf))
+        except Exception:
+            continue
+        if p.get('goal') == 'M6 crash drill':
+            cands.append((p.get('updatedAt', 0), d))
+if cands:
+    cands.sort()
+    print(cands[-1][1].rstrip('/'))
+EOF
+}
+
+# Pids holding an fd whose readlink ends in "tasks/t1/session.jsonl"
+# (mission-specified scan; transient, the worker opens/closes per append).
+fd_holders() {
+  python3 - <<'EOF'
+import os, glob
+want = "tasks/t1/session.jsonl"
+skip = {str(os.getpid()), str(os.getppid()), os.environ.get("DRILL_PID", "")}
+for f in glob.glob("/proc/[0-9]*/fd/*"):
+    pid = f.split("/")[2]
+    if pid in skip:
+        continue
+    try:
+        if os.readlink(f).endswith(want):
+            print(pid)
+    except OSError:
+        pass
+EOF
+}
+
+# True when pid $1 is alive, is a pi process, and its cwd is the drill repo
+# (the worker's identity: pid from t1.pid (R1) + comm + cwd; cmdline is
+# useless because pi sets process.title="pi").
+worker_pid_is_live() {
+  python3 -c '
+import os, sys
+pid = sys.argv[1]; repo = sys.argv[2]
+try:
+    os.kill(int(pid), 0)
+except Exception:
+    sys.exit(1)
+try:
+    comm = open(f"/proc/{pid}/comm").read().strip()
+    cwd = os.readlink(f"/proc/{pid}/cwd")
+except OSError:
+    sys.exit(1)
+sys.exit(0 if (comm == "pi" and cwd == repo) else 1)
+' "$1" "$REPO"
+}
+
+# True when $1 has a descendant process whose comm is "sleep" (the worker is
+# inside a paced append step and therefore stdout-silent).
+worker_sleeping() {
+  python3 -c '
+import os, sys
+worker = sys.argv[1]
+def ppid_of(pid):
+    try:
+        raw = open(f"/proc/{pid}/stat").read()
+        return raw[raw.rfind(")") + 2:].split()[1]
+    except Exception:
+        return None
+for pid in os.listdir("/proc"):
+    if not pid.isdigit():
+        continue
+    try:
+        if open(f"/proc/{pid}/comm").read().strip() != "sleep":
+            continue
+    except OSError:
+        continue
+    # walk ancestors up to 12 levels
+    cur = pid
+    for _ in range(12):
+        if cur == worker:
+            sys.exit(0)
+        cur = ppid_of(cur)
+        if not cur:
+            break
+sys.exit(1)
+' "$1"
+}
+
+echo "=== M6 R5 harness-kill drill: $(date '+%F %T') ==="
+export DRILL_PID=$$
+
+# --- Phase 0: fresh state so re-runs are clean (idempotent)
+log "Phase 0: cleanup (prior 'M6 crash drill' plans, session file, repo)"
+python3 - <<'EOF'
+import json, glob, os, shutil
+for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
+    pf = d + 'plan.json'
+    if os.path.exists(pf):
+        try: p = json.load(open(pf))
+        except Exception: continue
+        if p.get('goal') == 'M6 crash drill':
+            shutil.rmtree(d); print('removed prior drill plan:', d)
+EOF
+rm -rf "$REPO"
+rm -f "$S1" "$BASE"/s1.log "$BASE"/s2.log "$BASE"/orphan-survived.txt \
+      "$BASE"/plan-after-kill.txt "$BASE"/plan-final.json \
+      "$BASE"/procs-before-kill.txt "$BASE"/procs-after-s2.txt
+mkdir -p "$REPO"
+echo "# M6 crash drill repo" > "$REPO/README.md"
+git -C "$REPO" init -q -b main
+git -C "$REPO" -c user.name=drill -c user.email=drill@local add README.md
+git -C "$REPO" -c user.name=drill -c user.email=drill@local commit -qm init
+log "repo ready (git $(git -C "$REPO" rev-parse --short HEAD))"
+
+# --- Phase 1: session 1 = plain backgrounded pi (NO setsid, NO timeout).
+# $CPID is the conductor's own pid; the worker is its CHILD, so killing only
+# $CPID orphans the worker (R1). Never kill the process group.
+log "Phase 1: launching session 1 (conductor, plain backgrounded pi)"
+cd "$REPO"
+pi -p -e "$EXT" --thinking off --session "$S1" "$PROMPT1" > "$BASE/s1.log" 2>&1 < /dev/null &
+CPID=$!
+log "conductor pid=$CPID"
+
+PLAN_DIR=""
+RUNNING_AT=""
+deadline=$((SECONDS + 240))
+while [ $SECONDS -lt $deadline ]; do
+  PLAN_DIR=$(find_plan_dir)
+  if [ -n "$PLAN_DIR" ] && python3 - "$PLAN_DIR" <<'EOF'
+import json,sys
+p=json.load(open(sys.argv[1]+'/plan.json'))
+sys.exit(0 if any(t['status']=='running' for t in p['tasks']) else 1)
+EOF
+  then
+    RUNNING_AT=$(t)
+    break
+  fi
+  sleep 2
+done
+[ -n "$PLAN_DIR" ] && [ -n "$RUNNING_AT" ] || { log "FATAL: task never reached running"; cat "$BASE/s1.log" 2>/dev/null; exit 1; }
+log "t1 running since $RUNNING_AT"
+
+# --- A1 (early): R1 pid capture worked
+python3 - "$PLAN_DIR" <<'EOF'
+import json,sys
+p=json.load(open(sys.argv[1]+'/plan.json'))
+t1=[t for t in p['tasks'] if t['status']=='running'][0]
+pid=t1.get('pid')
+print(("PASS" if isinstance(pid,int) else "FAIL"), "A1 early: t1.pid =", pid,
+      ("(int, starttime="+str(t1.get('pidStartTime'))+")" if isinstance(pid,int) else "(not an int)"))
+EOF
+
+WORKER_PID=$(python3 -c "import json,sys;p=json.load(open('$PLAN_DIR/plan.json'));print([t for t in p['tasks'] if t['status']=='running'][0].get('pid') or '')")
+[ -n "$WORKER_PID" ] || { log "FATAL: no pid recorded on t1"; exit 1; }
+
+# --- Wait for the kill window: step 1 done (drill.txt has 50 lines, so the
+# worker has real session history) AND the worker is inside its next paced
+# step (a sleep descendant) — that is exactly when it is stdout-silent, so
+# the orphan survives the conductor's death until the sleep finishes.
+log "waiting for the kill window (step 1 done + worker inside a paced step)..."
+KILLED_IN_PACE=""
+deadline=$((SECONDS + 240))
+while [ $SECONDS -lt $deadline ]; do
+  LINES=0
+  [ -f "$REPO/drill.txt" ] && LINES=$(wc -l < "$REPO/drill.txt")
+  if [ "$LINES" -ge 50 ] && worker_sleeping "$WORKER_PID"; then
+    KILLED_IN_PACE=1
+    break
+  fi
+  if [ "$LINES" -ge 250 ]; then
+    log "FATAL: worker raced ahead (drill.txt already $LINES lines) — no safe kill window; killing anyway"
+    break
+  fi
+  sleep 2
+done
+[ -n "$KILLED_IN_PACE" ] || log "WARN: worker not confirmed inside a paced step before the kill"
+
+# Evidence: process tree + worker + fd holders BEFORE the kill
+{ echo "--- ps -eo pid,ppid,pgid,comm (conductor=$CPID worker=$WORKER_PID) ---"
+  ps -eo pid,ppid,pgid,comm | awk -v c="$CPID" -v w="$WORKER_PID" '$1==c || $2==c || $1==w || $2==w'
+  echo "--- procs holding tasks/t1/session.jsonl open (fd scan) ---"
+  H=$(fd_holders)
+  if [ -n "$H" ]; then echo "$H"; else echo "(none at this instant)"; fi
+  echo "--- worker liveness (pid+comm+cwd) ---"
+  worker_pid_is_live "$WORKER_PID" && echo "worker $WORKER_PID live (pi, cwd=$REPO)" || echo "worker $WORKER_PID NOT live"
+} > "$BASE/procs-before-kill.txt" 2>&1
+cat "$BASE/procs-before-kill.txt"
+
+# --- Phase 1b: induce the crash: kill -9 the CONDUCTOR only
+KILL_AT=$(t)
+log "killing conductor pid=$CPID with SIGKILL (worker must be ORPHANED)"
+kill -9 "$CPID" 2>/dev/null
+sleep 1
+
+# --- A2: the orphan worker must still be alive right after the conductor kill
+ORPHAN_ALIVE=0
+ORPHAN_HOW=""
+if [ -n "$(fd_holders)" ]; then
+  ORPHAN_ALIVE=1; ORPHAN_HOW="fd-holder"
+elif worker_pid_is_live "$WORKER_PID"; then
+  ORPHAN_ALIVE=1; ORPHAN_HOW="pid+comm+cwd"
+fi
+# record the orphan's pid for the record (fd holder if seen, else t1.pid)
+ORPHAN_PID=$(fd_holders | head -1)
+[ -n "$ORPHAN_PID" ] || ORPHAN_PID=$WORKER_PID
+echo "$ORPHAN_ALIVE" > "$BASE/orphan-survived.txt"
+if [ "$ORPHAN_ALIVE" = "1" ]; then
+  log "PASS A2: orphan worker pid=$ORPHAN_PID (via $ORPHAN_HOW) survived the conductor kill"
+else
+  log "WARN A2: worker $WORKER_PID not live after kill -9 (ORPHAN_ALIVE=0)"
+fi
+
+# --- Phase 2: disk state immediately after the crash
+log "Phase 2: disk state after kill"
+python3 - "$PLAN_DIR" > "$BASE/plan-after-kill.txt" <<'EOF'
+import json,sys
+p=json.load(open(sys.argv[1]+'/plan.json'))
+print('plan status:', p['status'])
+for t in p['tasks']:
+    print(t['id'], t['status'], 'pid=', t.get('pid'), t.get('sessionPath',''))
+EOF
+cat "$BASE/plan-after-kill.txt"
+grep -q "t1 running" "$BASE/plan-after-kill.txt" || { log "FATAL: t1 not 'running' on disk after kill"; exit 1; }
+WSESS=$(python3 -c "import json,sys;p=json.load(open('$PLAN_DIR/plan.json'));print([t for t in p['tasks'] if t['id']=='t1'][0]['sessionPath'])")
+log "worker session file: $WSESS ($(wc -l < "$WSESS") entries)"
+
+# --- Phase 3: wait for the dead conductor's heartbeat to cross the 30s grace
+# window (spec: ~35s + its age, clamped 0..60), then launch session 2 (fresh
+# pi, SAME session file) whose session_start recovery scan must KILL the
+# orphan. The orphan stays alive this long only while its paced sleep runs —
+# hence the kill window above.
+HB=$(python3 -c "import json;p=json.load(open('$PLAN_DIR/plan.json'));print([t for t in p['tasks'] if t['id']=='t1'][0].get('heartbeatAt',''))")
+if [ -n "$HB" ]; then
+  HBS=$(date -d "$HB" +%s)
+  WAIT=$(( 35 + HBS - $(date +%s) ))
+  [ "$WAIT" -lt 0 ] && WAIT=0
+  [ "$WAIT" -gt 60 ] && WAIT=60
+  log "waiting for the dead heartbeat to cross the 30s grace window (spec wait ${WAIT}s; polling, early exit at 31s age)"
+  wdeadline=$((SECONDS + WAIT + 5))
+  while [ $SECONDS -lt $wdeadline ]; do
+    AGE=$(( $(date +%s) - HBS ))
+    [ "$AGE" -ge 31 ] && break
+    # If the orphan exits on its own (paced step finished -> EPIPE on next
+    # stdout write), R1's kill cannot fire — keep waiting (the scan will still
+    # mark interrupted) but note it loudly.
+    if [ -n "${WORKER_PID:-}" ] && ! kill -0 "$WORKER_PID" 2>/dev/null; then
+      log "WARN: orphan worker $WORKER_PID exited on its own before the recovery scan (pace window too short?)"
+      break
+    fi
+    sleep 2
+  done
+  log "heartbeat age at session-2 launch: $(( $(date +%s) - HBS ))s"
+fi
+
+log "Phase 3: launching session 2 (fresh pi process, same session file)"
+cd "$REPO"
+pi -p -e "$EXT" --thinking off --session "$S1" "$PROMPT2" > "$BASE/s2.log" 2>&1 < /dev/null
+S2_RC=$?
+log "session 2 exited rc=$S2_RC"
+
+deadline=$((SECONDS + 180))
+until python3 -c "import json,sys;sys.exit(0 if json.load(open('$PLAN_DIR/plan.json'))['status']=='complete' else 1)" 2>/dev/null; do
+  [ $SECONDS -lt $deadline ] || break
+  sleep 3
+done
+
+# Evidence: process snapshot AFTER session 2 (worker must be gone)
+{ echo "--- procs holding tasks/t1/session.jsonl open (fd scan) ---"
+  H=$(fd_holders)
+  if [ -n "$H" ]; then echo "$H"; echo "SURVIVOR FOUND"; else echo "(none)"; fi
+  echo "--- pi processes with cwd=$REPO ---"
+  python3 - "$REPO" <<'EOF'
+import os, sys
+repo, me, pp = sys.argv[1], str(os.getpid()), str(os.getppid())
+for pid in os.listdir("/proc"):
+    if not pid.isdigit() or pid in (me, pp, os.environ.get("DRILL_PID", "")):
+        continue
+    try:
+        if open(f"/proc/{pid}/comm").read().strip() == "pi" and os.readlink(f"/proc/{pid}/cwd") == repo:
+            print(pid)
+    except OSError:
+        pass
+EOF
+  echo "(none) [if empty]"
+  echo "--- tail of s2.log ---"
+  tail -5 "$BASE/s2.log" 2>/dev/null
+} > "$BASE/procs-after-s2.txt" 2>&1
+cat "$BASE/procs-after-s2.txt"
+
+# --- Phase 4: final assertions A1–A7
+log "Phase 4: assertions"
+cp "$PLAN_DIR/plan.json" "$BASE/plan-final.json"
+python3 - "$PLAN_DIR" "$REPO/drill.txt" "$BASE/s2.log" "$WSESS" "$BASE/orphan-survived.txt" <<'EOF'
+import json, os, sys, glob
+plan_dir, drill, s2log, wsess, orphan_file = sys.argv[1:6]
+p = json.load(open(plan_dir + '/plan.json'))
+tasks = {t['id']: t for t in p['tasks']}
+t1, t2 = tasks.get('t1'), tasks.get('t2')
+fails = 0
+
+def check(name, ok, detail=""):
+    global fails
+    print(("PASS" if ok else "FAIL"), name, ("— " + detail if detail else ""))
+    if not ok:
+        fails += 1
+
+# A1: R1 pid capture
+pid = t1.get('pid') if t1 else None
+check("A1 pid-captured", isinstance(pid, int), f"t1.pid={pid!r} pidStartTime={t1.get('pidStartTime') if t1 else None!r}")
+
+# A2: orphan survived the conductor kill (boolean captured at the A2 step)
+try:
+    survived = open(orphan_file).read().strip() == "1"
+except Exception:
+    survived = False
+check("A2 orphan-survived-conductor-kill", survived, f"orphan-survived.txt={survived}")
+
+# A3: the orphan is gone after session 2 (no fd holder, no pi in the repo)
+def leftovers():
+    want = "tasks/t1/session.jsonl"
+    repo = os.path.dirname(sys.argv[2])  # drill repo = dir of drill.txt
+    me, pp = str(os.getpid()), str(os.getppid())
+    skip = {me, pp, os.environ.get("DRILL_PID", "")}
+    out = []
+    for f in glob.glob("/proc/[0-9]*/fd/*"):
+        pid = f.split("/")[2]
+        if pid in skip:
+            continue
+        try:
+            if os.readlink(f).endswith(want):
+                out.append(("fd", pid))
+        except OSError:
+            pass
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or pid in skip:
+            continue
+        try:
+            if open(f"/proc/{pid}/comm").read().strip() == "pi" and os.readlink(f"/proc/{pid}/cwd") == repo:
+                out.append(("pi-in-repo", pid))
+        except OSError:
+            pass
+    return out
+left = leftovers()
+check("A3 orphan-killed-by-scan", not left, f"leftovers={left}" if left else "no process references the worker (fd or pi-in-repo)")
+
+# A4: recovery-scan orphan notification in session 2
+try:
+    s2 = open(s2log).read()
+except Exception:
+    s2 = ""
+m = [l for l in s2.splitlines() if "killed 1 orphan worker process(es)" in l]
+check("A4 orphan-notify", bool(m), (m[0].strip() if m else f"NOT FOUND in s2.log ({len(s2)} bytes)"))
+
+# A5: partial-report backfill (R3)
+rp = (t1.get('reportPath') if t1 else None) or os.path.join(plan_dir, "tasks/t1/report.md")
+r5, r5d = False, "t1 missing"
+if t1:
+    rep_ok = os.path.exists(rp) and "recovered on restart" in open(rp).read()
+    dig = (t1.get('digest') or "").strip()
+    r5 = t1['status'] == "interrupted" and rep_ok and bool(dig)
+    r5d = f"status={t1['status']!r} report={rp} exists={os.path.exists(rp)} digest_empty={not dig}"
+check("A5 partial-report-backfill", r5, r5d)
+
+# A6: git-state backfill (R4)
+post_sha = t1.get('postSha') if t1 else None
+dirty = t1.get('dirtyAfter') if t1 else None
+changed = t1.get('changedFiles') if t1 else None
+r6 = isinstance(post_sha, str) and bool(post_sha) and (dirty is True or (isinstance(changed, list) and len(changed) > 0))
+check("A6 git-backfill", r6, f"postSha={post_sha!r} dirtyAfter={dirty!r} changedFiles={changed!r}")
+
+# A7: resume without redo, clean files
+lines = []
+if os.path.exists(drill):
+    lines = open(drill).read().splitlines()
+drill_ok = lines == [str(i) for i in range(1, 301)]
+sess_same = bool(t1 and t2 and t1.get('sessionPath') == t2.get('sessionPath'))
+last_ok, last_d = False, "session file missing"
+if os.path.exists(wsess):
+    nonempty = [l for l in open(wsess).read().splitlines() if l.strip()]
+    if nonempty:
+        try:
+            json.loads(nonempty[-1])
+            last_ok = True
+            last_d = f"{len(nonempty)} entries, last line is JSON"
+        except Exception as e:
+            last_d = f"last line not JSON: {e}: {nonempty[-1][:120]!r}"
+    else:
+        last_d = "session file empty"
+check("A7 resume-no-redo-and-clean",
+      p['status'] == "complete" and sess_same and drill_ok and last_ok,
+      f"plan={p['status']!r} t2_session==t1_session={sess_same} drill_lines={len(lines)} exact_1..300={drill_ok} {last_d}")
+
+sys.exit(1 if fails else 0)
+EOF
+ASSERT_RC=$?
+
+if [ $ASSERT_RC -eq 0 ]; then
+  echo "=== M6 R5 DRILL: ALL PASS ==="
+else
+  echo "=== M6 R5 DRILL FAILED ==="
+  echo "plan dir: $PLAN_DIR ; artifacts under $BASE/"
+  exit 1
+fi
+log "drill finished: $(date '+%F %T') (plan dir: $PLAN_DIR)"
