@@ -30,6 +30,7 @@ import {
 	readLastAssistantText,
 	recoverStalePlans,
 	reportPath,
+	sanitizeSessionFile,
 	sessionPath,
 	setOutlook,
 	updateTask,
@@ -347,6 +348,15 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			model: opts.model,
 			thinking: opts.thinking,
 			signal: opts.signal,
+			onSpawn: (info) => {
+				// M6-pre.4 (R1): record worker pid + starttime so a post-crash recovery
+				// scan can detect + kill an orphan (best-effort; never breaks the run)
+				try {
+					updateTask(plan, task.id, { pid: info.pid, pidStartTime: info.pidStartTime ?? undefined });
+				} catch {
+					/* record best-effort */
+				}
+			},
 			onUpdate: opts.onLine,
 			onStats: opts.onStats,
 		});
@@ -450,22 +460,28 @@ export default function (pi: ExtensionAPI) {
 	piApi = pi;
 
 	// M0: startup recovery scan (DESIGN.md §5.4 step 1)
+	// M6-pre.4 (R1): kill + report orphaned workers after a sudden death
 	pi.on("session_start", (_event, ctx) => {
 		let changed;
+		const orphans: { planId: string; taskId: string; pid: number }[] = [];
 		try {
-			changed = recoverStalePlans();
+			changed = recoverStalePlans(Date.now(), undefined, (info) => orphans.push(info));
 		} catch (err) {
 			console.error(`[delegation] recovery scan failed: ${err}`);
 			return;
 		}
 		if (changed.length > 0) {
-			const summary = changed
+			let summary = changed
 				.map(
 					(p) =>
 						`${p.id} (${p.repo}) — ${p.tasks.filter((t) => t.status === "interrupted").length} interrupted task(s)`,
 				)
 				.join("; ");
-			notifyUser(ctx, `Recovery: marked stale running tasks interrupted — ${summary}`, "info");
+			if (orphans.length > 0) {
+				summary +=
+					`; killed ${orphans.length} orphan worker process(es): ${orphans.map((o) => `${o.taskId}@${o.planId} (pid ${o.pid})`).join(", ")}`;
+			}
+			notifyUser(ctx, `Recovery: marked stale running tasks interrupted — ${summary}`, orphans.length > 0 ? "warning" : "info");
 		}
 		// M2: rebind ownership + widget + plan-tool visibility for this session
 		try {
@@ -721,6 +737,13 @@ function registerTools(pi: ExtensionAPI): void {
 						);
 					}
 					resumedTask = t;
+					// M6-pre.4 (R2): drop a trailing corrupt line left by a power cut
+					// mid-append BEFORE the session is read for the preamble / resumed
+					if (resumedTask.sessionPath) {
+						const r = sanitizeSessionFile(resumedTask.sessionPath);
+						if (r && r.droppedBytes > 0)
+							console.warn(`[delegation] sanitized worker session for ${resumedTask.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
+					}
 					return {
 						resumedTaskId: t.id,
 						resumedTaskStatus: t.status,
@@ -1048,6 +1071,13 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 		if (isBusy(plan.id)) {
 			emit(ctx, `Plan ${plan.id} already has a running task — wait for it to finish (DESIGN.md §4).`);
 			return;
+		}
+		// M6-pre.4 (R2): sanitize the session file before resume (same guard as
+		// dispatch_task's resume branch) so a power-cut truncation never reaches the worker
+		if (task.sessionPath) {
+			const r = sanitizeSessionFile(task.sessionPath);
+			if (r && r.droppedBytes > 0)
+				console.warn(`[delegation] sanitized worker session for ${task.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
 		}
 		runningPlans.add(plan.id);
 		emit(ctx, `▶ ${plan.id} ${task.id}: resuming worker (session ${task.sessionPath})…`);

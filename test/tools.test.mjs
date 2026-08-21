@@ -969,6 +969,153 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	const t0Line = psText.split("\n").find((l) => l.includes(`[${t0.status}] ${t0.title}`)) ?? "";
 	check("plan-status-profile", t0Line.includes(` · coder`), t0Line.slice(0, 120));
 }
+// ---------------------------------------------------------------- M6-pre.4: interruption resilience (R1–R4, no LLM)
+//
+// (a) /proc liveness helpers sanity; (b) R1 REAL orphan kill of a throwaway
+// `sleep 300`; (c) R1 back-compat: no pid (old plan) / dead pid → interrupted,
+// never killed; (d) R2 session-file sanitization; (e) R3+R4 partial-report +
+// git-state backfill in a real scratch git repo. Fake plan dirs are cleaned up
+// as we go so they never leak into other assertions.
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const { isPidAlive, readProcStartTime } = workerMod;
+	const planStore4 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const { recoverStalePlans, sanitizeSessionFile, readLastAssistantText } = planStore4;
+	const { spawn: cpSpawn } = await import("node:child_process");
+
+	const nowMs4 = Date.now();
+	const iso4 = (msAgo) => new Date(nowMs4 - msAgo).toISOString();
+	const mkTask4 = (extra = {}) => ({
+		id: "t1", title: "m6 task", mission: "m", attachedReports: [],
+		status: "running", failureReason: null, ...extra,
+	});
+	const writeFakePlan4 = (id, goal, task, repo) => {
+		const dir = path.join(tmpHome, ".pi", "plans", id);
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(
+			path.join(dir, "plan.json"),
+			JSON.stringify({ id, version: 1, goal, repo, createdAt: iso4(7200_000), updatedAt: iso4(1000), status: "active", outlook: [], tasks: [task] }, null, 2) + "\n",
+		);
+	};
+
+	// (a) /proc helpers sanity: pid 1 is alive with a starttime; a freshly
+	// exited child is a confirmed-dead pid (robust against pid_max quirks)
+	const st1 = readProcStartTime(1);
+	check("r1-proc-starttime-pid1", typeof st1 === "string" && st1.length > 0, String(st1));
+	check("r1-pid1-alive", isPidAlive(1) === true);
+	const deadProc = cpSpawn(process.execPath, ["-e", "setTimeout(()=>{},50)"]);
+	await new Promise((res) => deadProc.on("exit", res));
+	const deadPid = deadProc.pid;
+	check("r1-dead-pid-not-alive", isPidAlive(deadPid) === false, `pid ${deadPid}`);
+
+	// (b) R1 orphan kill (REAL): a live `sleep 300` recorded as the worker pid of
+	// a stale-running task must be killed by the scan + reported via callback
+	const sleepProc = cpSpawn("sleep", ["300"]);
+	await new Promise((res) => setTimeout(res, 200)); // let the child exec so /proc/<pid>/stat exists
+	const sleepPid = sleepProc.pid;
+	const sleepStart = readProcStartTime(sleepPid);
+	writeFakePlan4("m6-kill-test", "m6 orphan kill", mkTask4({ heartbeatAt: iso4(60_000), pid: sleepPid, pidStartTime: sleepStart }), scratchRepo);
+	const killed = [];
+	const changed4 = recoverStalePlans(nowMs4, 30_000, (info) => killed.push(info));
+	const killPlan = readPlan("m6-kill-test");
+	check("r1-orphan-interrupted", killPlan.tasks[0].status === "interrupted" && !!killPlan.tasks[0].endedAt, killPlan.tasks[0].status);
+	// the SIGTERM'd child may linger as a zombie until libuv reaps it — poll briefly
+	let aliveAfter = true;
+	for (let i = 0; i < 40 && (aliveAfter = isPidAlive(sleepPid)); i++) await new Promise((r) => setTimeout(r, 250));
+	check("r1-orphan-killed", !aliveAfter, `pid ${sleepPid} still alive=${aliveAfter}`);
+	check(
+		"r1-orphan-kill-callback",
+		killed.length === 1 && killed[0].pid === sleepPid && killed[0].planId === "m6-kill-test" && killed[0].taskId === "t1",
+		JSON.stringify(killed),
+	);
+	check("r1-changed-list", changed4.map((p) => p.id).sort().join(",") === "m6-kill-test", changed4.map((p) => p.id).join(","));
+	fs.rmSync(path.join(tmpHome, ".pi", "plans", "m6-kill-test"), { recursive: true, force: true });
+
+	// (c) R1 back-compat: (c1) old plan with NO pid field → interrupted, no callback;
+	// (c2) recorded pid already dead → interrupted, NOT killed, no callback
+	writeFakePlan4("m6-kill-nopid", "m6 nopid", mkTask4({ heartbeatAt: iso4(60_000) }), scratchRepo);
+	writeFakePlan4("m6-kill-deadpid", "m6 deadpid", mkTask4({ heartbeatAt: iso4(60_000), pid: deadPid, pidStartTime: "12345" }), scratchRepo);
+	const killed2 = [];
+	const changed5 = recoverStalePlans(nowMs4, 30_000, (info) => killed2.push(info));
+	const c1 = readPlan("m6-kill-nopid");
+	const c2 = readPlan("m6-kill-deadpid");
+	check("r1-nopid-backcompat-interrupted", c1.tasks[0].status === "interrupted", c1.tasks[0].status);
+	check("r1-deadpid-interrupted", c2.tasks[0].status === "interrupted", c2.tasks[0].status);
+	check(
+		"r1-no-kill-callback-fires",
+		killed2.length === 0 && changed5.map((p) => p.id).sort().join(",") === "m6-kill-deadpid,m6-kill-nopid",
+		`killed=${JSON.stringify(killed2)} changed=${changed5.map((p) => p.id).join(",")}`,
+	);
+	for (const id of ["m6-kill-nopid", "m6-kill-deadpid"]) {
+		fs.rmSync(path.join(tmpHome, ".pi", "plans", id), { recursive: true, force: true });
+	}
+
+	// (d) R2 sanitize: 3 valid JSONL lines + a truncated final line
+	const sessCorrupt = path.join(tmpHome, "m6-sess-corrupt.jsonl");
+	const validLines = [
+		JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "do the thing" }] } }),
+		JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "working..." }] } }),
+		JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "sanitized text" }] } }),
+	];
+	fs.writeFileSync(sessCorrupt, validLines.join("\n") + "\n{" + '"type":"message","mess', { encoding: "utf8" });
+	const sRes = sanitizeSessionFile(sessCorrupt);
+	check("r2-sanitize-dropped-bytes", !!sRes && sRes.droppedBytes > 0, JSON.stringify(sRes));
+	const sLines = fs.readFileSync(sessCorrupt, "utf8").split("\n");
+	const sNonEmpty = sLines.filter((l) => l.trim() !== "");
+	const allParse = sNonEmpty.every((l) => { try { JSON.parse(l); return true; } catch { return false; } });
+	check("r2-sanitize-3-valid-lines", sNonEmpty.length === 3 && allParse, `${sNonEmpty.length} non-empty line(s), allParse=${allParse}`);
+	check("r2-sanitize-last-assistant-intact", readLastAssistantText(sessCorrupt) === "sanitized text", readLastAssistantText(sessCorrupt));
+	// clean file → 0 dropped, content untouched
+	const sessClean = path.join(tmpHome, "m6-sess-clean.jsonl");
+	const cleanContent = validLines.join("\n") + "\n";
+	fs.writeFileSync(sessClean, cleanContent, { encoding: "utf8" });
+	const cRes = sanitizeSessionFile(sessClean);
+	check("r2-clean-file-unchanged", !!cRes && cRes.droppedBytes === 0 && fs.readFileSync(sessClean, "utf8") === cleanContent, JSON.stringify(cRes));
+	// missing file → null
+	check("r2-missing-file-null", sanitizeSessionFile(path.join(tmpHome, "nope.jsonl")) === null);
+	fs.rmSync(sessCorrupt, { force: true });
+	fs.rmSync(sessClean, { force: true });
+
+	// (e) R3+R4 backfill: REAL scratch git repo with uncommitted changes
+	const bbRepo = path.join(tmpHome, "m6-backfill-repo");
+	fs.mkdirSync(bbRepo, { recursive: true });
+	{
+		const git = (args) => execSync(`git ${args}`, { cwd: bbRepo, stdio: ["ignore", "pipe", "ignore"] });
+		git("init -b main");
+		git("config user.email test@example.com");
+		git("config user.name Test");
+		fs.writeFileSync(path.join(bbRepo, "a.txt"), "one\n");
+		git("add a.txt");
+		git("commit -m init");
+		fs.writeFileSync(path.join(bbRepo, "a.txt"), "one\ntwo\n"); // tracked, modified
+		fs.writeFileSync(path.join(bbRepo, "b.txt"), "untracked\n"); // new file
+	}
+	const bbHead = execSync(`git rev-parse HEAD`, { cwd: bbRepo, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim();
+	const bbSession = path.join(tmpHome, "m6-backfill-session.jsonl");
+	fs.writeFileSync(bbSession, [
+		JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "do it" }] } }),
+		JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "I got partway done." }] } }),
+	].join("\n") + "\n", { encoding: "utf8" });
+	writeFakePlan4("m6-backfill-test", "m6 backfill", mkTask4({ heartbeatAt: iso4(60_000), sessionPath: bbSession, preSha: bbHead }), bbRepo);
+	const changed6 = recoverStalePlans(nowMs4, 30_000);
+	const eb = readPlan("m6-backfill-test");
+	const t = eb.tasks[0];
+	check("r3r4-interrupted", t.status === "interrupted", t.status);
+	const rp = path.join(tmpHome, ".pi", "plans", "m6-backfill-test", "tasks", "t1", "report.md");
+	const reportOk = fs.existsSync(rp) && fs.readFileSync(rp, "utf8").includes("I got partway done.") && fs.readFileSync(rp, "utf8").includes("recovered on restart");
+	check("r3-partial-report-written", t.reportPath === rp && reportOk, t.reportPath ?? "(no reportPath)");
+	check("r3-digest-set", typeof t.digest === "string" && t.digest.includes("I got partway done."), (t.digest ?? "").slice(0, 60));
+	check("r4-postsha-populated", t.postSha === bbHead && t.dirtyAfter === true, `postSha=${t.postSha} dirtyAfter=${t.dirtyAfter}`);
+	check(
+		"r4-changed-files-populated",
+		Array.isArray(t.changedFiles) && t.changedFiles.includes("a.txt") && t.changedFiles.includes("b.txt"),
+		JSON.stringify(t.changedFiles),
+	);
+	check("r3r4-changed-list", changed6.map((p) => p.id).sort().join(",") === "m6-backfill-test", changed6.map((p) => p.id).join(","));
+	fs.rmSync(path.join(tmpHome, ".pi", "plans", "m6-backfill-test"), { recursive: true, force: true });
+	fs.rmSync(bbSession, { force: true });
+	fs.rmSync(bbRepo, { recursive: true, force: true });
+}
 // ---------------------------------------------------------------- cleanup
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);

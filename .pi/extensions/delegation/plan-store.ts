@@ -14,7 +14,16 @@ import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import type { Plan, Task } from "./types.ts";
 import { IS_TERMINAL_PLAN } from "./types.ts";
-import { runGit } from "./worker.ts";
+import { loadConfig } from "./config.ts";
+import {
+	extractReport,
+	gitChangedSinceSha,
+	isPidAlive,
+	killProcessLadder,
+	readProcStartTime,
+	recordGitState,
+	runGit,
+} from "./worker.ts";
 
 // ---------------------------------------------------------------- paths
 
@@ -204,8 +213,21 @@ export const RECOVERY_GRACE_MS = 30_000;
  * scan within graceMs of a real crash sees a fresh heartbeat and changes
  * nothing; the next session start picks the task up. Returns the plans that
  * were modified.
+ *
+ * M6-pre.4 (R1/R3/R4): before stamping "interrupted" the scan also (R1) kills
+ * an orphaned worker — a task whose recorded pid is alive AND whose /proc
+ * starttime matches the recorded one (a fresh heartbeat already `continue`s
+ * above, so a live same-starttime pid is by definition orphaned; absent pid
+ * or starttime mismatch → no kill, back-compat); (R3) backfills a partial
+ * report + digest from the worker session; (R4) backfills git state so the
+ * next dispatch's WORKING STATE preamble is complete after a power loss.
+ * onOrphanKilled is invoked once per killed orphan (notify the user).
  */
-export function recoverStalePlans(nowMs = Date.now(), graceMs = RECOVERY_GRACE_MS): Plan[] {
+export function recoverStalePlans(
+	nowMs = Date.now(),
+	graceMs = RECOVERY_GRACE_MS,
+	onOrphanKilled?: (info: { planId: string; taskId: string; pid: number }) => void,
+): Plan[] {
 	const changed: Plan[] = [];
 	for (const plan of listRecoverablePlans()) {
 		let dirty = false;
@@ -217,8 +239,25 @@ export function recoverStalePlans(nowMs = Date.now(), graceMs = RECOVERY_GRACE_M
 				stale = !Number.isFinite(age) || age > graceMs;
 			}
 			if (!stale) continue;
+			// M6-pre.4 (R1): orphan-kill — only when we have a recorded pid and its
+			// starttime matches (defeats PID reuse). Fresh heartbeats `continue`
+			// above, so a legitimately live worker (another live window) is never
+			// touched — the M4 cross-session fix is preserved.
+			if (typeof task.pid === "number") {
+				const alive = isPidAlive(task.pid);
+				const curStart = alive ? readProcStartTime(task.pid) : null;
+				const sameProc =
+					alive &&
+					typeof task.pidStartTime === "string" &&
+					curStart !== null &&
+					curStart === task.pidStartTime;
+				if (sameProc && killProcessLadder(task.pid)) {
+					onOrphanKilled?.({ planId: plan.id, taskId: task.id, pid: task.pid });
+				}
+			}
 			task.status = "interrupted";
 			if (!task.endedAt) task.endedAt = new Date().toISOString();
+			backfillInterruptedTask(plan, task);
 			dirty = true;
 		}
 		if (dirty) {
@@ -227,6 +266,80 @@ export function recoverStalePlans(nowMs = Date.now(), graceMs = RECOVERY_GRACE_M
 		}
 	}
 	return changed;
+}
+
+/**
+ * M6-pre.4 (R3 + R4): after stamping a task "interrupted", recover what the
+ * sudden death would otherwise have lost — (R3) the last assistant text from
+ * the worker session becomes a partial report.md + digest, same shape as the
+ * guard-abort partial reports; (R4) a fresh git snapshot (postSha/dirtyAfter/
+ * changedFiles vs preSha) so WORKING STATE preambles are complete. Never throws.
+ */
+function backfillInterruptedTask(plan: Plan, task: Task): void {
+	try {
+		const cfg = loadConfig(plan.repo);
+		// R3: partial-report backfill
+		if (task.sessionPath && fs.existsSync(task.sessionPath)) {
+			const text = readLastAssistantText(task.sessionPath);
+			if (text.trim()) {
+				ensureTaskDir(plan.id, task.id);
+				const rp = reportPath(plan.id, task.id);
+				fs.writeFileSync(rp, text + "\n\n<!-- failure: interrupted (partial, recovered on restart) -->\n", { encoding: "utf8" });
+				const { digest, digestDerived } = extractReport(text, cfg);
+				task.reportPath = rp;
+				task.digest = digest;
+				task.digestDerived = digestDerived || undefined;
+			}
+		}
+		// R4: git-state backfill
+		if (cfg.gitRecord) {
+			const post = recordGitState(plan.repo);
+			if (post.isGit) {
+				task.postSha = post.preSha;
+				task.dirtyAfter = post.dirty;
+				task.changedFiles = task.preSha ? gitChangedSinceSha(plan.repo, task.preSha) : post.changedFiles;
+			}
+		}
+	} catch {
+		/* recovery must never break the scan */
+	}
+}
+
+/**
+ * M6-pre.4 (R2): sanitize a worker session file after an interruption.
+ * Keeps empty lines and lines that parse as JSON; drops trailing corrupt
+ * (non-empty, unparseable) lines left by a power cut mid-append and rewrites
+ * the file atomically. Returns `{ droppedBytes }` (0 when clean), or null
+ * when the file is missing / unreadable. Never throws.
+ */
+export function sanitizeSessionFile(file: string): { droppedBytes: number } | null {
+	let raw: string;
+	try {
+		raw = fs.readFileSync(file, "utf8");
+	} catch {
+		return null;
+	}
+	let droppedBytes = 0;
+	const kept: string[] = [];
+	for (const line of raw.split("\n")) {
+		const ok = line.trim() === "" || (() => {
+			try {
+				JSON.parse(line);
+				return true;
+			} catch {
+				return false;
+			}
+		})();
+		if (ok) {
+			kept.push(line);
+		} else {
+			droppedBytes += Buffer.byteLength(line, "utf8");
+		}
+	}
+	if (droppedBytes > 0) {
+		atomicWrite(file, kept.join("\n") + "\n");
+	}
+	return { droppedBytes };
 }
 
 // ---------------------------------------------------------------- final report (§8.1)

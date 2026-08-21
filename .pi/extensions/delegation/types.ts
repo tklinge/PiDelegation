@@ -59,6 +59,12 @@ export interface Task {
 	profile?: string;
 	model?: string;
 	thinking?: string | null;
+	// M6-pre.4 (R1): worker process identity at spawn, so the startup recovery
+	// scan can detect + kill an orphaned worker after a sudden main-process death
+	// (all optional, back-compat: old plans without these recover as before).
+	pid?: number;
+	/** /proc/<pid>/stat field 22 (starttime) at spawn, to defeat PID reuse. */
+	pidStartTime?: string;
 }
 
 export interface Plan {

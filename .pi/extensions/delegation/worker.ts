@@ -73,6 +73,8 @@ class JsonTransport implements WorkerTransport {
 	private proc: ChildProcess | null = null;
 	private killTimer: NodeJS.Timeout | null = null;
 	private stderr = "";
+	/** Worker child process id, captured right after spawn (M6-pre.4 R1). */
+	pid: number | null = null;
 	running = false;
 
 	constructor(private opts: JsonTransportOpts) {}
@@ -177,6 +179,7 @@ class JsonTransport implements WorkerTransport {
 			shell: false,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
+		this.pid = this.proc.pid ?? null;
 		this.running = true;
 
 		this.proc.stdout?.on("data", (data: Buffer) => {
@@ -303,6 +306,8 @@ export interface RunWorkerOptions {
 	thinking?: string | null;
 	/** User-abort signal (Esc in the conductor). */
 	signal?: AbortSignal;
+	/** M6-pre.4 (R1): fires once with the worker child's pid + /proc starttime right after spawn. */
+	onSpawn?: (info: { pid: number; pidStartTime: string | null }) => void;
 	/** Live tail line (throttled ~1s) + per-event line. */
 	onUpdate?: (line: string) => void;
 	/** Live telemetry (throttled ~1s): current peak context + turn count. */
@@ -478,6 +483,13 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				resolve();
 			},
 		);
+		// M6-pre.4 (R1): spawn happens synchronously inside transport.start, so the
+		// real JsonTransport already has a numeric pid here. Fake transports without
+		// one simply never fire onSpawn.
+		const pid = (transport as unknown as { pid?: number | null }).pid;
+		if (typeof pid === "number") {
+			opts.onSpawn?.({ pid, pidStartTime: readProcStartTime(pid) });
+		}
 	});
 
 	// finalize failure reason (priority: guard > user abort > process error)
@@ -537,6 +549,69 @@ export function extractReport(finalText: string, cfg: DelegationConfig): Extract
 	return { report, reportTruncated, digest, digestDerived };
 }
 
+// ---------------------------------------------------------------- process liveness (M6-pre.4 R1)
+
+/** True when a process with this pid exists and is signalable (Linux). Never throws. */
+export function isPidAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e: any) {
+		return e?.code === "EPERM";
+	}
+}
+
+/**
+ * /proc/<pid>/stat field 22 (starttime). The comm field (field 2) is wrapped in
+ * parentheses and may itself contain spaces/parens, so split on the LAST ")";
+ * the remainder starts at field 3, making starttime (field 22) index 19. Null
+ * on any error / missing (non-Linux, dead pid, races).
+ */
+export function readProcStartTime(pid: number): string | null {
+	try {
+		const raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+		const close = raw.lastIndexOf(")");
+		if (close === -1 || close >= raw.length - 1) return null;
+		const fields = raw.slice(close + 1).split(/\s+/).filter(Boolean);
+		// fields[0] is stat field 3 (state); field 22 => index 22 - 3 = 19
+		const v = fields[19];
+		return v && /^\d+$/.test(v) ? v : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Synchronous sleep (the recovery scan is synchronous). */
+export function syncSleepMs(ms: number): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Best-effort kill ladder: SIGTERM → wait up to ~5s (polling liveness every
+ * ~250ms) → SIGKILL if still alive. Returns true if it attempted a kill,
+ * false if the pid was already gone (ESRCH on the first SIGTERM). Never throws.
+ */
+export function killProcessLadder(pid: number): boolean {
+	try {
+		process.kill(pid, "SIGTERM");
+	} catch (e: any) {
+		if (e?.code === "ESRCH") return false;
+		return false; // unexpected (EPERM etc.) — do not loop on a process we can't signal
+	}
+	const deadline = Date.now() + 5_000;
+	for (;;) {
+		if (!isPidAlive(pid)) return true;
+		if (Date.now() >= deadline) break;
+		syncSleepMs(250);
+	}
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		/* already dead */
+	}
+	return true;
+}
+
 // ---------------------------------------------------------------- git state (DESIGN.md §10)
 
 export interface GitState {
@@ -579,6 +654,29 @@ export function recordGitState(repo: string, maxLines = 50): GitState {
 			.map((l) => (l.length >= 4 ? l.slice(3) : l))
 			.slice(0, 200),
 	};
+}
+
+/**
+ * M6-pre.4 (R4): files changed vs a base sha — tracked `git diff --name-only <sha>`
+ * union untracked `??` paths from `git status --porcelain=v1`, deduplicated,
+ * order-preserving. Returns [] when not a git work tree or the sha is unusable.
+ */
+export function gitChangedSinceSha(repo: string, sha: string): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	const add = (p: string) => {
+		p = p.trim();
+		if (p && !seen.has(p)) {
+			seen.add(p);
+			out.push(p);
+		}
+	};
+	if (runGit(repo, ["rev-parse", "--is-inside-work-tree"]) !== "true\n") return [];
+	for (const line of (runGit(repo, ["diff", "--name-only", sha]) ?? "").split("\n")) add(line);
+	for (const line of (runGit(repo, ["status", "--porcelain=v1"]) ?? "").split("\n")) {
+		if (line.startsWith("?? ")) add(line.slice(3));
+	}
+	return out;
 }
 
 /**
