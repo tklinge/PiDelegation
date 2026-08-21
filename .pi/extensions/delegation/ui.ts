@@ -28,6 +28,7 @@ export interface RunningInfo {
 	startedAt: string; // ISO
 	peakContextTokens: number;
 	turns?: number;
+	profile?: string; // M6-pre.3: resolved profile name (surfaced in the widget line)
 }
 
 // ---------------------------------------------------------------- helpers
@@ -85,7 +86,7 @@ export function taskDurationLabel(t: Task, now = Date.now()): string | null {
 // ---------------------------------------------------------------- widget (§9.1)
 
 /**
- * `⏳ thinkpython-polish · 3 done · 12 planned · t4 running 2m13s · ctx 41k`
+ * `⏳ thinkpython-polish · 3 done · 12 planned · t4 running 2m13s · ctx 41k · coder`
  * Idle with plan: `… · 3 done · 12 planned · idle`.
  */
 export function widgetLines(plan: Plan, running: RunningInfo | null): string[] {
@@ -95,7 +96,8 @@ export function widgetLines(plan: Plan, running: RunningInfo | null): string[] {
 	if (running) {
 		const elapsed = formatDuration(Date.now() - new Date(running.startedAt).getTime());
 		const ctx = running.peakContextTokens > 0 ? ` · ctx ${formatTokensK(running.peakContextTokens)}` : "";
-		return [`⏳ ${base} · ${running.taskId} running ${elapsed}${ctx}`];
+		const profile = running.profile ? ` · ${running.profile}` : ""; // M6-pre.3
+		return [`⏳ ${base} · ${running.taskId} running ${elapsed}${ctx}${profile}`];
 	}
 	return [`⏳ ${base} · idle`];
 }
@@ -199,6 +201,7 @@ export function dispatchRenderCall(args: unknown, theme: Theme) {
 	const a = (args ?? {}) as Record<string, unknown>;
 	let text = paint(theme, "toolTitle", theme.bold ? theme.bold("dispatch_task") : "dispatch_task");
 	if (typeof a.title === "string") text += ` ${paint(theme, "muted", a.title.slice(0, 60))}`;
+	if (typeof a.profile === "string") text += ` ${paint(theme, "muted", a.profile)}`; // M6-pre.3
 	const mission = String(a.mission ?? "").replace(/\s+/g, " ").trim();
 	if (mission) {
 		text += "\n" + paint(theme, "dim", `  ${mission.slice(0, 80)}${mission.length > 80 ? "…" : ""}`);
@@ -238,6 +241,10 @@ export interface DispatchResultDetails {
 	usage?: Usage;
 	reportPath?: string;
 	durationMs?: number;
+	/** M6-pre.3: resolved profile name ("custom" for deviated dispatches). */
+	profile?: string;
+	/** M6-pre.3: resolved thinking level (null/absent → no --thinking flag). */
+	thinking?: string | null;
 	/** "Open Issues / Needs Decision" lines from the task report. */
 	openIssues?: string[];
 }
@@ -287,9 +294,14 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 	if (options.expanded && d.digestDerived) {
 		text += "\n" + paint(theme, "warning", "  ⚠ digest derived (worker omitted `### Digest`)");
 	}
+	// M6-pre.3: resolved model info appended when a profile was in play
+	const modelInfo = d.profile
+		? ` · ${d.profile} · ${d.thinking ? `thinking ${d.thinking}` : "no-thinking"}`
+		: "";
 	const stats = `turns ${d.turns ?? "?"}` +
 		(d.usage ? ` ${formatTokensK(d.usage.input)}↑ ${formatTokensK(d.usage.output)}↓ R${formatTokensK(d.usage.cacheRead)} W${formatTokensK(d.usage.cacheWrite)}` : "") +
 		` · ctx peak ${formatTokensK(d.peakContextTokens ?? 0)} · ${d.changedFiles?.length ?? 0} file(s)` +
+		modelInfo +
 		(d.durationMs != null ? ` · ${formatDuration(d.durationMs)}` : "");
 	text += "\n" + paint(theme, "dim", `  ${stats}`);
 	if (options.expanded && d.openIssues && d.openIssues.length > 0) {
@@ -586,15 +598,16 @@ export class PlanOverlayComponent {
 				const icon = f(iconColor, taskStatusIcon(t.status));
 				const dur = taskDurationLabel(t);
 				const ctx = t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : "";
+				const profileTag = t.profile ?? ""; // M6-pre.3: short profile tag in the meta
 				const hints: string[] = [];
 				if (t.reportPath) hints.push("r:report");
 				if (t.status === "running") hints.push("l:live");
 				if (t.failureReason) hints.push(t.failureReason);
 				// `id · icon · title · peak ctx · duration` (DESIGN.md §9.2); title gets the slack
 				const fixedLen =
-					cursor.length + 1 + icon.length + 1 + t.id.length + 2 + (ctx ? ctx.length + 2 : 0) + (dur ? dur.length + 2 : 0) + (hints.length ? hints.join(" ").length + 2 : 0);
+					cursor.length + 1 + icon.length + 1 + t.id.length + 2 + (ctx ? ctx.length + 2 : 0) + (dur ? dur.length + 2 : 0) + (profileTag ? profileTag.length + 2 : 0) + (hints.length ? hints.join(" ").length + 2 : 0);
 				const title = this.fitTitle(t.title, width, fixedLen);
-				const meta = [ctx, dur, hints.join(" ")].filter(Boolean).join("  ");
+				const meta = [ctx, dur, profileTag, hints.join(" ")].filter(Boolean).join("  ");
 				const plain = `${cursor} ${icon} ${t.id}  ${title}${meta ? "  " + meta : ""}`;
 				lines.push(isSelected ? f("accent", plain) : f("muted", plain));
 				if (title.length < t.title.length) lines.push(f("dim", `      ${t.title}`));

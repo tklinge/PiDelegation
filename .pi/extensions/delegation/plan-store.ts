@@ -288,6 +288,10 @@ export function buildFinalReport(plan: Plan, summary: string): string {
 			t.status,
 			t.failureReason ? `failure: ${t.failureReason}` : null,
 			t.turns != null ? `turns ${t.turns}` : null,
+			// M6-pre.3: which profile/model/thinking ran where (post-hoc analysis)
+			t.profile ? `profile ${t.profile}` : null,
+			t.model ? `model ${t.model}` : null,
+			t.profile ? (t.thinking != null ? `thinking ${t.thinking}` : "no-thinking") : null,
 			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
 			t.changedFiles?.length ? `files: ${t.changedFiles.join(", ")}` : null,
 			durationLabel(t),

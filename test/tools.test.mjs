@@ -882,6 +882,93 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		comp.dispose();
 	}
 }
+// ---------------------------------------------------------------- M6-pre.3: surfacing model/thinking/profile
+{
+	// (a) widget line appends the running task's profile (idle line unchanged)
+	const fakeWidgetPlan = { id: "20260821-000000-widget-test", tasks: [], outlook: [] };
+	const wRunning = { taskId: "t4", startedAt: new Date().toISOString(), peakContextTokens: 41000, turns: 2, profile: "coder" };
+	const wWith = ui.widgetLines(fakeWidgetPlan, wRunning).join(" ");
+	check("widget-running-profile", wWith.includes("coder") && wWith.includes("t4 running"), wWith);
+	const wIdle = ui.widgetLines(fakeWidgetPlan, null).join(" ");
+	check("widget-idle-unchanged", wIdle.endsWith("· idle") && !wIdle.includes("coder"), wIdle);
+	// call row shows the requested profile
+	const callText = ui.dispatchRenderCall({ title: "T", mission: "m", profile: "fast" }, fakeTheme).render(160).join("\n");
+	check("render-call-profile", callText.includes("T") && callText.includes("fast"), callText.slice(0, 80));
+
+	// (b) final result row appends `· <profile> · thinking …|no-thinking` (only when profile present)
+	const dWith = ui.dispatchRenderResult(
+		{
+			content: [],
+			details: {
+				status: "done", taskId: "t1", title: "X", digest: "### Digest\n- a", changedFiles: ["f"],
+				turns: 1, peakContextTokens: 1000, profile: "main", thinking: "medium",
+				usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0 }, reportPath: "/r.md",
+			},
+		},
+		{ expanded: false, isPartial: false },
+		fakeTheme,
+	);
+	const dWithText = dWith.render(160).join("\n");
+	check(
+		"render-row-result-profile", dWithText.includes("main") && dWithText.includes("thinking medium"),
+		dWithText.split("\n").find((l) => l.includes("turns")) ?? "no stats line",
+	);
+	const dCompat = ui.dispatchRenderResult(
+		{
+			content: [],
+			details: { status: "done", taskId: "t1", title: "X", digest: "### Digest\n- a", changedFiles: ["f"], turns: 1, peakContextTokens: 1000, usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0 }, reportPath: "/r.md" },
+		},
+		{ expanded: false, isPartial: false },
+		fakeTheme,
+	);
+	const dCompatText = dCompat.render(160).join("\n");
+	check("render-row-result-backcompat", !dCompatText.includes("no-thinking") && !dCompatText.includes(" · main"), dCompatText.split("\n").find((l) => l.includes("turns")) ?? "");
+
+	// (c) final-report.md per-task index gains profile/model/thinking
+	const planStore = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const now = new Date().toISOString();
+	const finalPlan = {
+		id: "20260821-000000-final-test", version: 1, goal: "g", repo: scratchRepo, createdAt: now, updatedAt: now, status: "complete", outlook: [],
+		tasks: [
+			{
+				id: "t1", title: "T", mission: "m", attachedReports: [], status: "done", failureReason: null, digest: "- d",
+				profile: "coder", model: "Lemonade/Qwen3-Coder-Next-GGUF", thinking: null, turns: 2, peakContextTokens: 1000,
+				startedAt: now, endedAt: now,
+			},
+		],
+	};
+	const finalReport = planStore.buildFinalReport(finalPlan, "summary");
+	check(
+		"final-report-model-info",
+		finalReport.includes("profile coder") && finalReport.includes("model Lemonade/Qwen3-Coder-Next-GGUF") && finalReport.includes("no-thinking"),
+		finalReport.split("\n").find((l) => l.includes("profile coder")) ?? "no profile line",
+	);
+	// back-compat: a task with no profile/model/thinking renders the same meta as before
+	const legacyReport = planStore.buildFinalReport(
+		{ ...finalPlan, tasks: [{ ...finalPlan.tasks[0], profile: undefined, model: undefined, thinking: undefined }] },
+		"summary",
+	);
+	check(
+		"final-report-backcompat",
+		!legacyReport.includes("profile ") && !legacyReport.includes("model ") && !legacyReport.includes("no-thinking"),
+		legacyReport.split("\n").find((l) => l.includes("turns 2")) ?? "no meta line",
+	);
+
+	// (d) plan_status task-log lines include the profile (last check: rebinds fakeCtx to secondPlan)
+	const pj2 = path.join(tmpHome, ".pi", "plans", secondPlanId, "plan.json");
+	const p2 = JSON.parse(fs.readFileSync(pj2, "utf8"));
+	const t0 = p2.tasks[0];
+	t0.status = "done";
+	t0.profile = "coder";
+	t0.model = "Lemonade/Qwen3-Coder-Next-GGUF";
+	t0.thinking = "high";
+	fs.writeFileSync(pj2, JSON.stringify(p2, null, 2));
+	for (const h of eventHandlers.session_start ?? []) await h({}, fakeCtx); // rebind active plan for fakeCtx
+	const psRes = await tools.plan_status.execute("tc-m6pre3", {}, new AbortController().signal, () => {}, fakeCtx);
+	const psText = psRes.content[0].text;
+	const t0Line = psText.split("\n").find((l) => l.includes(`[${t0.status}] ${t0.title}`)) ?? "";
+	check("plan-status-profile", t0Line.includes(` · coder`), t0Line.slice(0, 120));
+}
 // ---------------------------------------------------------------- cleanup
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);

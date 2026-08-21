@@ -766,7 +766,7 @@ function registerTools(pi: ExtensionAPI): void {
 
 			const startedAtMs = Date.now();
 			const budget = params.contextBudgetTokens ?? cfg.contextBudgetTokens;
-			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0 };
+			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile };
 			let lastWidgetUpdate = 0;
 			// M3: expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
 			overlayState.running = running;
@@ -860,6 +860,8 @@ function registerTools(pi: ExtensionAPI): void {
 					reportPath: doneTask.reportPath,
 					durationMs: Date.now() - startedAtMs,
 					openIssues,
+					profile: doneTask.profile, // M6-pre.3: resolved model info surfaced in the result row
+					thinking: doneTask.thinking,
 				};
 				return {
 					content: [{ type: "text", text: formatDispatchResult(plan, doneTask) }],
@@ -965,7 +967,7 @@ function registerTools(pi: ExtensionAPI): void {
 				if (git.isGit) lines.push(`git: HEAD ${git.preSha ?? "?"} · dirty: ${git.dirty ? "yes" : "no"}`);
 				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}`);
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.profile ? ` · ${t.profile}` : ""}`); // M6-pre.3
 					if (t.digest) {
 						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);
