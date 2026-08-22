@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of 2026-08-21 — M0–M5 + M6-pre done; **active scope: M6 = (a) full-chapters editorial pass on ThinkPython (re-scoped M5 re-validation, in prep) + (b) pi-package packaging** — see "M6 kickoff notes" at the bottom)
+## State (as of 2026-08-22 — M0–M5 + M6-pre done; **M6 half done: full-chapters editorial pass COMPLETE (2026-08-22); remaining: pi-package packaging** — see "M6 kickoff notes" at the bottom, marked DONE)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -303,6 +303,39 @@
     long bash command). The drill paces the mission (`sleep 45` between
     appends) so the orphan is alive to be killed. See DESIGN.md §5.4
     (M6-pre.4 subsection) and operational notes 20–21 below.
+- **M6 editorial pass done & verified (2026-08-22) — M6 half COMPLETE** — plan
+  `20260821-184526-m6-one-delegated` (ThinkPython repo, 22/22 tasks done,
+  0 failures, 0 retries; final report at
+  `~/.pi/plans/20260821-184526-m6-one-delegated/final-report.md`). Full 20-chapter
+  delegated editorial pass on `m6/editor-pass-all` from main@4866fc6:
+  conventions audit (fast) → ch01–ch20 deep passes one-task-each (main) →
+  final consistency pass (fast). 11 plan commits, 20 files +261/−35. 11
+  chapters clean, 11 fixed: incl. a **real learner-facing bug** (ch09
+  `check_word2` wrong TOTEM E-position constraint, wrongly accepting BEGEM),
+  stale Python 3.14 error transcripts (ch06/ch12), stale `math.sqrt(5)` repr
+  (ch04), false script-vs-REPL claim (ch03), wrong turtle-coordinate pitfall
+  text (ch17), "Six R's"→"five R's" (ch20), doctest-shape conversion (ch14
+  ex01), `# NOTE:` marker backfill (ch08/10/12), annotation cleanups (ch10/14/
+  17/18); dated CHANGELOG entry per fixed chapter. **Success bar (all PASS):**
+  (1) per-chapter metrics on par with or better than M5 — 3–16 min/chapter,
+  total worker wall **3h35m vs the 8–14h estimate** (M5's 10–35 min/chapter
+  estimate over-predicted ~3×); peak-ctx trend 9k–54k server-reported, all
+  < 96k; (2) completeness — 20/20 terminal; (3) **over-editing check** — all
+  four M5 control chapters (ch05/11/13/19) returned ZERO edits; (4) conductor
+  health — 0 lapses across 22 dispatches, zero worker work by the conductor.
+  Profile usage: `fast` for both repo-wide scans (audit 27 turns/6m52s;
+  consistency 48/8m15s), `main` for all 20 chapter passes; `coder`/`deep`
+  unused (allowed, not forced — conductor found no need). Review gate done
+  independently by the conductor (own py_compile 99/99, own link/File: checker,
+  diff review at every commit boundary, live-Python re-verification of the
+  trickier fixes). **DEFERRED TO AUTHOR (5 non-blocking, in final report):**
+  ch08 instructions while-loop/recursion residue (editorial rewrite); ch14
+  ex02 doctest-vs-program-style preference (+ demo doctest writes to cwd);
+  ch12 ex07 scaffold-vs-demo signature alignment; plus minor leave-as-is
+  candidates (ch01 python/python3, ch19 mean-arg types + unittest transcript,
+  ch20 extra coaching topics, ch13 ex03 program-style). **Branch disposition
+  (merge/discard) pending with the user** — as M5, main is NOT pushed (origin
+  tracks `v3` only). M6 remainder: pi-package packaging (see kickoff notes).
 - **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
   see the M4 part 1 / M4 part 2 sections below. M5 (pilot) landed 2026-08-20 —
   see the M5 entry above.
@@ -492,6 +525,17 @@
     orphan is alive for the recovery scan to kill it (R1). Note this drill
     deliberately kills the conductor *only* (plain `kill -9 <pid>`, no
     process-group kill) — the inverse of note 14 / the M4 drill.
+22. **Extension availability for out-of-repo runs (verified 2026-08-21):** the
+    delegation extension is symlinked into the GLOBAL auto-discovery dir —
+    `~/.pi/agent/extensions/delegation -> ~/Documents/Projects/PiDelegation/.pi/
+    extensions/delegation` — so plain `pi` in ANY repo loads it (no `-e` flag,
+    no project-trust dependency; global extensions load before trust
+    resolution, so the startup recovery scan is always active). Verified with
+    the load check (`pi -p --thinking off "/delegation-test"` in ThinkPython →
+    prints usage). Consequence: source edits in the PiDelegation repo apply to
+    every fresh pi process everywhere (standing rule: new processes only;
+    `/reload` in a live TUI). Remove the symlink when packaging lands (M6) and
+    the package takes over distribution.
 
 ## M2 scope (DESIGN.md §8, §9.1, §15 — "conductor tools") — done
 
@@ -927,7 +971,7 @@ repo, model = Lemonade 27B medium):
 
 ---
 
-## M6 kickoff notes (re-scoped with the user, 2026-08-21) — **IN PREP**
+## M6 kickoff notes (re-scoped with the user, 2026-08-21) — **DONE 2026-08-22 — see "M6 editorial pass done & verified" in State; kept for the record**
 
 DESIGN.md's M6 row says "pi-package packaging/sharing; M5 re-validation as a
 profile-mixed experiment". With the user (2026-08-21), the re-validation half

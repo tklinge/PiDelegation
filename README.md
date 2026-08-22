@@ -9,9 +9,11 @@ inputs, and a structured report. All plan state lives on disk
 - **Design:** [`DESIGN.md`](./DESIGN.md) — the full specification (concepts, state
   format, worker runner, conductor protocol, UI, git policy, experiment plan,
   milestones). Read this first.
-- **Status:** M0–M6-pre implemented and verified (2026-08-21). M5 pilot
-  complete; M6-pre delivered multi-model dispatch (model profiles), framed plan
-  feedback, and power-failure resilience. Active scope: **M6 — packaging /
+- **Status:** M0–M6-pre implemented and verified (2026-08-21). M5 pilot complete;
+  M6-pre delivered multi-model dispatch (model profiles), framed plan feedback,
+  and power-failure resilience. **M6 (2026-08-22):** full 20-chapter
+  profile-mixed editorial pass on ThinkPython complete (22/22 tasks, 0
+  failures — see HANDOFF.md). Remaining scope: **pi-package packaging /
   sharing** (open). Specs live in `DESIGN.md`; the M6-pre research archive is
   [`RESEARCH.md`](./RESEARCH.md).
 - **Handoff:** [`HANDOFF.md`](./HANDOFF.md) — current state, verified environment
