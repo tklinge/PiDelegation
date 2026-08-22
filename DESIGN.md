@@ -575,7 +575,8 @@ pi packages only); `package.json` added only when packaging for sharing.
 | **M4** handoffs & review | git-state recording, recovery drill, final report + review-gate protocol | `kill -9` mid-task → new session → `plan_status` → resume → complete; review checklist exercised |
 | **M5** pilot | ThinkPython 4-chapter pilot (arm 2) + baseline (arm 1) [+ optional arm 3] | **DONE 2026-08-20** — success bar PASS (metrics table vs §12; see HANDOFF.md M5 entry) |
 | **M6-pre** (2026-08-21) | M6-pre.1 model profiles + per-dispatch selection; M6-pre.2 framed plan feedback; M6-pre.3 UI surfacing; M6-pre.4 power-failure resilience R1–R5 | **DONE 2026-08-21** — live 3-task mixed-profile plan spawned correct `--model`/`--thinking` per task; mid-task feedback consumed at the task boundary (conductor updated outlook); R5 harness-kill drill A1–A7 all PASS (`test/scripts/m6-crash-drill.sh`) |
-| **M6** (open) | pi-package packaging/sharing; M5 re-validation — re-scoped 2026-08-21 (user) as a full 20-chapter profile-mixed editorial pass on ThinkPython from main@4866fc6 | **Editorial pass DONE 2026-08-22** (22/22 tasks, 0 failures, all success-bar items PASS; see HANDOFF "M6 editorial pass done & verified"). Packaging remains |
+| **M6** (open) | pi-package packaging/sharing; M5 re-validation — re-scoped 2026-08-21 (user) as a full 20-chapter profile-mixed editorial pass on ThinkPython from main@4866fc6 | **Editorial pass DONE 2026-08-22** (22/22 tasks, 0 failures, all success-bar items PASS; see HANDOFF "M6 editorial pass done & verified"). Packaging remains (deferred behind M7) |
+| **M7** (2026-08-22, in prep) | ThinkPython examples restructure: per-chapter `examples/` dirs of production-style, concept-bounded examples replacing demos; exercise-coverage gap fill (ch03); unittest suites where book-taught (ch19+) | In prep — spec + kickoff prompt in HANDOFF "M7 kickoff notes"; awaiting author go-ahead (one veto-able decision: solution-bank retirement) |
 
 ---
 

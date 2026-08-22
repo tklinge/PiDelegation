@@ -13,9 +13,12 @@ inputs, and a structured report. All plan state lives on disk
   M6-pre delivered multi-model dispatch (model profiles), framed plan feedback,
   and power-failure resilience. **M6 (2026-08-22):** full 20-chapter
   profile-mixed editorial pass on ThinkPython complete (22/22 tasks, 0
-  failures — see HANDOFF.md). Remaining scope: **pi-package packaging /
-  sharing** (open). Specs live in `DESIGN.md`; the M6-pre research archive is
-  [`RESEARCH.md`](./RESEARCH.md).
+  failures — see HANDOFF.md). **M7 (2026-08-22, in prep):** examples
+  restructure pass on ThinkPython (production-style `examples/` dirs
+  replacing demos, ch03 exercise gap, unittest suites where book-taught) —
+  spec + kickoff prompt in HANDOFF.md. Remaining scope: **pi-package
+  packaging / sharing** (open). Specs live in `DESIGN.md`; the M6-pre
+  research archive is [`RESEARCH.md`](./RESEARCH.md).
 - **Handoff:** [`HANDOFF.md`](./HANDOFF.md) — current state, verified environment
   facts, operational gotchas, and the M2 scope/checklist. Read this before
   continuing work.

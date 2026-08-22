@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of 2026-08-22 — M0–M5 + M6-pre done; **M6 half done: full-chapters editorial pass COMPLETE (2026-08-22); remaining: pi-package packaging** — see "M6 kickoff notes" at the bottom, marked DONE)
+## State (as of 2026-08-22 — M0–M5 + M6-pre + M6 editorial pass done; **active scope: M7 (examples restructure, in prep — awaiting author go-ahead) + M6 packaging (open)** — see "M7 kickoff notes" at the bottom)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -1071,4 +1071,128 @@ ThinkPython, model = Lemonade/Qwen3.8-27B-GGUF medium):
 > t<n>: <title>"). Judge on turns/wall-time/quality; server-reported context
 > is trend-only. Final report: per-chapter metrics (turns, wall, peak ctx,
 > profile, findings) + consolidated findings list for human review.
+
+---
+
+## M7 kickoff notes (examples restructure, scoped with the user 2026-08-22) — **IN PREP, awaiting author go-ahead**
+
+User-requested structural pass on ThinkPython (branch
+`m7/examples-restructure` from main@347ad86, created 2026-08-22):
+
+1. **Replace the per-chapter demo scripts with a `chapterNN/examples/`
+   directory** of practical, production-style example programs — "this is
+   what production code would look like in a job" — using **only concepts
+   from chapterNN and earlier chapters** (docstrings, type annotations, small
+   functions, `__main__` guards, error handling within known concepts; at
+   least one example per chapter should combine current + previous-chapter
+   concepts).
+2. **Ensure every chapter whose reading teaches code has practice exercises**
+   where possible.
+3. **Assess `unittest` coverage and use classic unittest suites where the
+   textbook supports it**, rather than doctest alone.
+
+**Pre-research facts (verified 2026-08-22):**
+- Chapter-root code inventory: ch01 `test_setup.py` (env check), ch02
+  `chaos.py`, ch03 `demo_print.py`/`demo_input.py` (**intentional-bug hunt
+  assets for its exercises**, not examples), ch05 `draw_square/snail/shapes.py`,
+  ch06 `countdown.py`/`draw_tree.py`, ch07–ch19 one `demo_*.py` each (ch17 also
+  `draw_shapes.py`), ch20 none. 49 `demo_` mentions across 11 readings +
+  AGENTS.md + README (+CHANGELOG history, untouchable).
+- **Item 2 gap: ch03** (12 code fences, ZERO exercises). ch01/ch02/ch20 have
+  no reading code — presumed out of scope, recon must confirm with
+  justifications.
+- **Item 3 answer: the book DOES cover `unittest`** — ch19 "Debugging"
+  (reading L800–840: `TestCase`, `unittest.main`, a runnable suite).
+  `unittest` is therefore a known concept from ch19 onward.
+- **Key coupling — demos double as the solution bank:** all 20 instruction
+  files carry a "Solution awareness" line naming their demo(s); AGENTS.md has
+  three demo-tied house conventions (layout line, "scaffolds vs demos",
+  `# NOTE:` solution-marker rule). ch03's bug-hunt scripts are exercise
+  assets, not examples.
+
+**Decisions (defaults chosen by the conductor for author veto BEFORE launch —
+the run must not re-litigate these; report deviations as Needs Decision):**
+1. **Solution-bank role RETIRED (the big one).** `examples/` must NOT contain
+   exercise solutions. Anti-spoiler becomes behavioral ("coach with hints, do
+   not paste/write the solution"); the `# NOTE:` marker convention retires
+   with the demo files. Per-chapter "Solution awareness" lines are rewritten
+   accordingly in each chapter's task.
+2. **Layout:** `chapterNN/examples/` (chapter-local, matching the repo's
+   per-chapter layout); **1–3 examples per code chapter, ~20–80 lines each**.
+   Old demo scripts are deleted in the same task that lands their replacement
+   and updates that chapter's reading + instructions refs.
+3. **Exercise assets stay with exercises:** ch03's bug-hunt scripts move to
+   `chapter03/exercises/` (intentional bugs preserved; instructions `File:`
+   refs updated). `test_setup.py` stays at the ch01 root (environment check,
+   not a concept example). `chaos.py` moves to `chapter02/examples/` (it IS a
+   practical example).
+4. **unittest policy (answers item 3):** ch19's examples ship a classic
+   `test_*.py` unittest suite (book-taught, best-practice demonstration);
+   chapters 03–18 examples may use doctests where natural; scaffolds KEEP the
+   house doctest convention (ch04 onward) — unittest does not replace it.
+5. **ch03 gets new practice exercises** (house scaffold shape, doctest specs)
+   in its chapter task; ch01/ch02/ch20 documented as out of scope unless
+   recon finds reading-taught concepts worth exercising.
+6. **Concept-boundary rule is a hard check:** each chapter task verifies its
+   examples use no concept first taught after chapterNN (recon's t1 spec
+   should carry a per-chapter "known concepts" one-liner list).
+
+**Spec for t1 (recon + conventions, profile `deep`):** inventory + reference
+map (every demo mention, incl. cross-chapter imports, e.g. ch17
+draw_shapes), per-chapter known-concepts list, confirm item-2 scope calls,
+then apply the GLOBAL convention changes: AGENTS.md (replace demo/
+`# NOTE:` conventions with examples/ + behavioral anti-spoiler), README
+(layout line), and a dated CHANGELOG entry. Chapters then execute the spec.
+
+**Outlook (~22 tasks, advisory):** t1 recon + global conventions (deep) →
+t2–t21 one task per chapter ch01–ch20 (main; ch20 = confirm no-op + doc
+consistency) → t22 final consistency pass (fast): all refs resolve, repo-wide
+py_compile, all doctest/unittest suites green, AGENTS/README/CHANGELOG
+consistent, no stale demo mentions outside CHANGELOG history.
+
+**Scale/ops:** creative work — expect 15–40 min/chapter, ~8–15 h total,
+spans sessions (same never-a-second-plan rule). `.pi/delegation.json` already
+in the working tree (maxTurns 120, four profiles). Global extension symlink
+(op note 22) makes plain `pi` load the delegation tools. Success bar:
+(1) every code chapter has 1–3 concept-bounded, executed, best-practice
+examples and its old demo deleted with zero stale refs; (2) ch03 exercises
+land, item-2 scope calls justified; (3) ch19 unittest suite runs green and is
+referenced from the reading/instructions; (4) control: ch05/ch11/ch13/ch19
+example rewrites must not regress M5/M6 content fixes (spot-check the known
+fixes survive — e.g. ch11 NOTE: markers' replacement convention, ch13/ch19
+content). Workers never commit; conductor commits "plan <id> t<n>: <title>";
+abort → retry once → record + continue.
+
+**M7 kickoff prompt** (paste as first message in a fresh pi session in
+ThinkPython, model = Lemonade/Qwen3.8-27B-GGUF medium):
+
+> Start PiDelegation M7 (ThinkPython examples restructure). You are in
+> /home/titus/Documents/Projects/ThinkPython on branch
+> m7/examples-restructure (from main@347ad86); .pi/delegation.json is in
+> place (maxTurns 120; profiles main/deep/coder/fast, default main). Read
+> PiDelegation's HANDOFF.md "M7 kickoff notes" (in
+> /home/titus/Documents/Projects/PiDelegation) — the approved spec and
+> decisions live there, do NOT re-litigate them — then this repo's AGENTS.md
+> and README. Goal: per-chapter `chapterNN/examples/` directories of 1–3
+> practical, production-style example programs (docstrings, type
+> annotations, small functions, __main__ guards, error handling within known
+> concepts; ≥1 example combines current + previous-chapter concepts) using
+> ONLY concepts from chapterNN and earlier; old demo scripts deleted in the
+> same task with all reading/instructions refs updated; ch03 bug-hunt
+> scripts move to exercises/ (bugs preserved); ch03 gains new house-shape
+> practice exercises; ch19 examples ship a classic test_*.py unittest suite
+> (unittest is book-taught in ch19 Debugging); doctest stays the scaffold
+> convention. One plan in THIS repo (advisory outlook: recon+global
+> conventions → ch01…ch20 one task each → final consistency pass). Profile
+> policy: recon/spec → deep; chapter tasks → main; final consistency → fast.
+> Per-chapter verification: execute every example (side-effectful ones in a
+> /tmp copy), run its doctests/unittests, grep the chapter for stale demo
+> refs, and check the concept boundary against t1's known-concepts list.
+> This run spans sessions (~8–15 h): on a dead/restarted session re-attach
+> the SAME session file → plan_status → dispatch_task(resumeTaskId=…); NEVER
+> a second plan. Workers never commit (you commit at task boundaries as
+> "plan <id> t<n>: <title>"); abort → retry ONCE with a tighter mission →
+> still failing record failed-with-reason and CONTINUE. Dated CHANGELOG entry
+> per touched chapter. Final report: per-chapter metrics + example inventory
+> + any Needs Decision items for the author.
 
