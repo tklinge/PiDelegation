@@ -337,8 +337,14 @@
   (2026-08-22):** ch12 ex07 — ALIGNED (demo `is_reducible` now takes the
   scaffold's `(word, word_set)` spec, memo kept as optional 3rd arg; 40/40
   demo doctests + 0.17s full-wordlist scan; ThinkPython `cef90e1`). Minor
-  leave-as-is pile — CONFIRMED leave. ch08 + ch14 ex02 — still open with the
-  author. **Branch disposition DONE (2026-08-22):** squash-merged into main as
+  leave-as-is pile — CONFIRMED leave. ch08 + ch14 ex02 — done 2026-08-22
+  directly (conductor discretion: small, precisely-verifiable edits; commit
+  `347ad86` on main): ch08 instructions rewritten to match the adapted
+  reading (zero `while`/recursion residue — note: recursion is ch06, not
+  ch09 as the t9 report claimed); ch14 ex02 converted to house doctest shape
+  (tempfile shelf, 11/11 doctests + capstone claim verified) and the demo's
+  `replace_all` doctest moved to tempfile (19/19). **All M6 editorial-pass
+  items now closed.** **Branch disposition DONE (2026-08-22):** squash-merged into main as
   `085b0d0` ("Editorial pass across all 20 chapters" — public-facing, per-chapter
   bullet list), `.pi/delegation.json` EXCLUDED from the commit (pilot machinery
   stays off main; file remains untracked in the working tree for future
