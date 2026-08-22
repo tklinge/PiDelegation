@@ -1110,13 +1110,22 @@ User-requested structural pass on ThinkPython (branch
   `# NOTE:` solution-marker rule). ch03's bug-hunt scripts are exercise
   assets, not examples.
 
-**Decisions (defaults chosen by the conductor for author veto BEFORE launch —
-the run must not re-litigate these; report deviations as Needs Decision):**
-1. **Solution-bank role RETIRED (the big one).** `examples/` must NOT contain
-   exercise solutions. Anti-spoiler becomes behavioral ("coach with hints, do
-   not paste/write the solution"); the `# NOTE:` marker convention retires
-   with the demo files. Per-chapter "Solution awareness" lines are rewritten
-   accordingly in each chapter's task.
+**Decisions (1 CONFIRMED by the author 2026-08-22; the rest are conductor
+defaults standing as approved — the run must not re-litigate these; report
+deviations as Needs Decision):**
+1. **Solution bank moves OUT of code, INTO the chapter instructions
+   (confirmed by author).** `examples/` must NOT contain exercise solutions.
+   When a demo file is deleted, its exercise-solution functions are EXTRACTED
+   and embedded in the chapter's `.github/instructions/chapterNN.instructions.md`
+   under an agent-only `## Reference Solutions` section — visible to the AI
+   coach (for checking learner work), NEVER to the learner. Each chapter's
+   "Solution awareness" line becomes: reference solutions live in this file —
+   never show or paste them; coach with hints; scaffold doctests are the
+   executable spec; keep reference solutions in sync with the scaffolds.
+   Demos without exercise solutions (worked-example style, e.g. ch04/ch05/
+   ch06/ch07 per t1's map) need no extraction — their solution-awareness note
+   simply states the examples cover the concepts. The `# NOTE:` marker
+   convention retires with the demo files.
 2. **Layout:** `chapterNN/examples/` (chapter-local, matching the repo's
    per-chapter layout); **1–3 examples per code chapter, ~20–80 lines each**.
    Old demo scripts are deleted in the same task that lands their replacement
@@ -1141,8 +1150,9 @@ the run must not re-litigate these; report deviations as Needs Decision):**
 map (every demo mention, incl. cross-chapter imports, e.g. ch17
 draw_shapes), per-chapter known-concepts list, confirm item-2 scope calls,
 then apply the GLOBAL convention changes: AGENTS.md (replace demo/
-`# NOTE:` conventions with examples/ + behavioral anti-spoiler), README
-(layout line), and a dated CHANGELOG entry. Chapters then execute the spec.
+`# NOTE:` conventions with examples/ + the instructions-embedded Reference
+Solutions convention), README (layout line), and a dated CHANGELOG entry.
+Chapters then execute the spec.
 
 **Outlook (~22 tasks, advisory):** t1 recon + global conventions (deep) →
 t2–t21 one task per chapter ch01–ch20 (main; ch20 = confirm no-op + doc
@@ -1182,7 +1192,11 @@ ThinkPython, model = Lemonade/Qwen3.8-27B-GGUF medium):
 > scripts move to exercises/ (bugs preserved); ch03 gains new house-shape
 > practice exercises; ch19 examples ship a classic test_*.py unittest suite
 > (unittest is book-taught in ch19 Debugging); doctest stays the scaffold
-> convention. One plan in THIS repo (advisory outlook: recon+global
+> convention; exercise solutions are NEVER written into examples — when a
+> demo is deleted, extract its solution functions into that chapter's
+> instructions file under an agent-only "## Reference Solutions" section
+> (coach may check against them, never show or paste them; scaffold
+> doctests are the executable spec). One plan in THIS repo (advisory outlook: recon+global
 > conventions → ch01…ch20 one task each → final consistency pass). Profile
 > policy: recon/spec → deep; chapter tasks → main; final consistency → fast.
 > Per-chapter verification: execute every example (side-effectful ones in a
