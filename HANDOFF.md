@@ -333,9 +333,18 @@
   ex02 doctest-vs-program-style preference (+ demo doctest writes to cwd);
   ch12 ex07 scaffold-vs-demo signature alignment; plus minor leave-as-is
   candidates (ch01 python/python3, ch19 mean-arg types + unittest transcript,
-  ch20 extra coaching topics, ch13 ex03 program-style). **Branch disposition
-  (merge/discard) pending with the user** — as M5, main is NOT pushed (origin
-  tracks `v3` only). M6 remainder: pi-package packaging (see kickoff notes).
+  ch20 extra coaching topics, ch13 ex03 program-style). **Author decisions
+  (2026-08-22):** ch12 ex07 — ALIGNED (demo `is_reducible` now takes the
+  scaffold's `(word, word_set)` spec, memo kept as optional 3rd arg; 40/40
+  demo doctests + 0.17s full-wordlist scan; ThinkPython `cef90e1`). Minor
+  leave-as-is pile — CONFIRMED leave. ch08 + ch14 ex02 — still open with the
+  author. **Branch disposition DONE (2026-08-22):** squash-merged into main as
+  `085b0d0` ("Editorial pass across all 20 chapters" — public-facing, per-chapter
+  bullet list), `.pi/delegation.json` EXCLUDED from the commit (pilot machinery
+  stays off main; file remains untracked in the working tree for future
+  delegated work in that repo); `m6/editor-pass-all` deleted; main NOT pushed
+  (origin tracks `v3` only, as M5). M6 remainder: pi-package packaging (see
+  kickoff notes).
 - **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
   see the M4 part 1 / M4 part 2 sections below. M5 (pilot) landed 2026-08-20 —
   see the M5 entry above.
