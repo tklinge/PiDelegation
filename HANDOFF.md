@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of 2026-08-22 — M0–M5 + M6-pre + M6 editorial pass done; **active scope: M7 (examples restructure, in prep — awaiting author go-ahead) + M6 packaging (open)** — see "M7 kickoff notes" at the bottom)
+## State (as of 2026-08-22 — M0–M5 + M6-pre + M6 editorial pass done, **M7 (examples restructure) DONE & merged**; **active scope: M6 packaging (open)** — see "M7 kickoff notes" at the bottom for the M7 spec + result)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -1074,7 +1074,24 @@ ThinkPython, model = Lemonade/Qwen3.8-27B-GGUF medium):
 
 ---
 
-## M7 kickoff notes (examples restructure, scoped with the user 2026-08-22) — **IN PREP, awaiting author go-ahead**
+## M7 kickoff notes (examples restructure, scoped with the user 2026-08-22) — **DONE 2026-08-22, merged to ThinkPython main**
+
+**Result (2026-08-22):** Executed as a single delegation plan
+(`20260822-071348-m7-examples-restructure`, 24 tasks, zero task failures,
+~single session run). All decisions held; no deviations. Every code chapter
+(ch02–ch19) has `chapterNN/examples/` with 1–3 concept-bounded,
+production-style examples (verified: 128 `.py` compile, 21 example-doctest
+files green, ch19 unittest suite 18/18, zero stale demo refs, all README/
+File: links resolve). ch03 bug-hunt scripts in `exercises/` (bugs preserved)
++ 3 new house-shape exercises + 1 example; ch01/ch20 no-op as scoped; all 12
+solution-bearing chapters (ch08–ch19) carry agent-only `## Reference
+Solutions` sections, each verified green against scaffold doctests. M5/M6
+control chapters (ch05/ch11/ch13/ch19) checked — prior fixes survived. Author
+follow-ups applied: CHANGELOG "What This Adaptation Changes" reworded from
+demo-script wording (commit 07bee77); ch16 reading's inline `add_time`/
+`__add__` teaching content left as-is (author: fine). Branch
+`m7/examples-restructure` squashed to one commit and merged into ThinkPython
+`main` as **bfc808c** (2026-08-22); local branch retained.
 
 User-requested structural pass on ThinkPython (branch
 `m7/examples-restructure` from main@347ad86, created 2026-08-22):
