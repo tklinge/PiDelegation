@@ -67,6 +67,18 @@ export interface Task {
 	pidStartTime?: string;
 }
 
+/** Advisory planned task (M8 t4: "Epic sub-task" shape; strings stay back-compat). */
+export interface OutlookItem {
+	/** Short line: what the task is. */
+	title: string;
+	/** Intended model profile name. */
+	profile?: string;
+	/** 1–3 sentences: what this task will do and why. */
+	detail?: string;
+	/** Optional pre-drafted full mission text (advisory — the conductor adapts it at dispatch). */
+	mission?: string;
+}
+
 export interface Plan {
 	/** <YYYYMMDD-HHMMSS>-<goal slug, ≤3 words> */
 	id: string;
@@ -77,8 +89,8 @@ export interface Plan {
 	createdAt: string;
 	updatedAt: string;
 	status: PlanStatus;
-	/** Advisory ordered list of intended-but-undispatched task titles. */
-	outlook: string[];
+	/** Advisory ordered list of intended-but-undispatched tasks (M8 t4: string back-compat | OutlookItem). */
+	outlook: Array<string | OutlookItem>;
 	/** pi session file that owns this plan (one-active-plan-per-session, §6.4; recovered from disk). */
 	ownerSession?: string;
 	tasks: Task[];

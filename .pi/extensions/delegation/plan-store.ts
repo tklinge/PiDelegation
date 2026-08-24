@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import type { Plan, Task } from "./types.ts";
+import type { Plan, Task, OutlookItem } from "./types.ts";
 import { IS_TERMINAL_PLAN } from "./types.ts";
 import { loadConfig } from "./config.ts";
 import {
@@ -142,7 +142,7 @@ export function listRecoverablePlans(): Plan[] {
 
 // ---------------------------------------------------------------- mutations
 
-export function createPlan(goal: string, repo: string, outlook: string[], planId?: string, ownerSession?: string): Plan {
+export function createPlan(goal: string, repo: string, outlook: Array<string | OutlookItem>, planId?: string, ownerSession?: string): Plan {
 	// second-granular ids can collide on rapid successive plans → suffix -2, -3, ...
 	let id = planId ?? newPlanId(goal);
 	if (planId) {
@@ -186,7 +186,7 @@ export function updatePlan(plan: Plan, patch: Partial<Plan>): Plan {
 	return plan;
 }
 
-export function setOutlook(plan: Plan, titles: string[]): Plan {
+export function setOutlook(plan: Plan, titles: Array<string | OutlookItem>): Plan {
 	return updatePlan(plan, { outlook: [...titles] });
 }
 

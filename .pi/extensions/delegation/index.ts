@@ -50,6 +50,7 @@ import {
 	formatTokensK,
 	notifyUser,
 	planSummaryText,
+	renderOutlookItem,
 	setPlanWidget,
 	usageString,
 	PlanOverlayComponent,
@@ -588,6 +589,26 @@ export default function (pi: ExtensionAPI) {
 // dispatch_task/set_outlook/complete_plan is the runtime check in their
 // execute functions, not tool hiding.
 
+// M8 t4: outlook item = back-compat bare string OR "Epic sub-task" object
+// {title, profile?, detail?, mission?} (types.ts OutlookItem).
+const OUTLOOK_ITEM_SCHEMA = Type.Union(
+	[
+		Type.String({ description: "Short task title" }),
+		Type.Object({
+			title: Type.String({ description: "Short task title (one line)" }),
+			profile: Type.Optional(Type.String({ description: "Intended model profile name" })),
+			detail: Type.Optional(Type.String({ description: "1-3 sentences: what this task will do and why" })),
+			mission: Type.Optional(
+				Type.String({ description: "Optional pre-drafted full mission text (advisory — the conductor adapts it at dispatch)" }),
+			),
+		}),
+	],
+	{
+		description:
+			"A planned task: a short title string, or an object with title, intended profile, a 1-3 sentence detail and an optional pre-drafted mission",
+	},
+);
+
 function registerTools(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "start_plan",
@@ -604,8 +625,9 @@ function registerTools(pi: ExtensionAPI): void {
 				Type.String({ description: "Absolute path of the target repo (default: current working directory)" }),
 			),
 			outlook: Type.Optional(
-				Type.Array(Type.String(), {
-					description: "Advisory ordered list of intended task titles (~5-20 short titles); not a contract",
+				Type.Array(OUTLOOK_ITEM_SCHEMA, {
+					description:
+						"Advisory ordered list of intended tasks (~5-20 items, each a short title or an object {title, profile?, detail?, mission?}); not a contract",
 				}),
 			),
 		}),
@@ -637,7 +659,7 @@ function registerTools(pi: ExtensionAPI): void {
 					{
 						type: "text",
 						text: `Plan ${plan.id} created (repo: ${repo}).\n` +
-							`outlook (${plan.outlook.length}): ${plan.outlook.join(" · ") || "(none)"}\n` +
+							`outlook (${plan.outlook.length}): ${plan.outlook.map(renderOutlookItem).join(" · ") || "(none)"}\n` +
 							`Now dispatch the first task: dispatch_task(mission=...) — the mission must name exact file paths and acceptance criteria. One task at a time (serial).`,
 					},
 				],
@@ -895,7 +917,10 @@ function registerTools(pi: ExtensionAPI): void {
 			"Use set_outlook when reality diverges from the plan's intended task list (add, drop, reorder, rename).",
 		],
 		parameters: Type.Object({
-			titles: Type.Array(Type.String(), { description: "New ordered list of intended task titles (replaces the outlook)" }),
+			titles: Type.Array(OUTLOOK_ITEM_SCHEMA, {
+				description:
+					"New ordered list of intended tasks (replaces the outlook); each a short title string or an object {title, profile?, detail?, mission?}",
+			}),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const plan = getActivePlan();
@@ -906,7 +931,7 @@ function registerTools(pi: ExtensionAPI): void {
 				content: [
 					{
 						type: "text",
-						text: `Outlook replaced with ${params.titles.length} item(s): ${params.titles.join(" · ") || "(none)"}\n${nextStepNudge(plan)}`,
+						text: `Outlook replaced with ${params.titles.length} item(s): ${params.titles.map(renderOutlookItem).join(" · ") || "(none)"}\n${nextStepNudge(plan)}`,
 					},
 				],
 				details: { outlook: params.titles },
@@ -981,7 +1006,7 @@ function registerTools(pi: ExtensionAPI): void {
 						if (firstBullet) lines.push(`      ${firstBullet}`);
 					}
 				}
-				lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.join(" · ") || "none"}`);
+				lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.map(renderOutlookItem).join(" · ") || "none"}`);
 				lines.push(nextStepNudge(plan));
 			} else {
 				lines.push("No active plan in this session (start one with start_plan).");

@@ -1182,6 +1182,120 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	workerMod.runWorker = realRunWorker;
 }
 
+// ---------------------------------------------------------------- M8 t4: outlook enrichment (string | OutlookItem)
+//
+// (a) compact rendering of mixed string/object outlooks; (b) an OLD plan.json
+// with string-only outlooks loads + renders byte-identical to pre-M8 output;
+// (c) start_plan/set_outlook with object items store losslessly (mission? 
+// round-trips through plan.json); (d) staleOutlookMarkers matches an object 
+// item by its `title`; (e) planSummaryText + plan_status carry the compact form.
+{
+	const mixed = [
+		"Plain string item",
+		{ title: "Structured task", profile: "coder", detail: "What this does and why." },
+		{ title: "No profile here" },
+	];
+	// (a) compact render: strings unchanged (no brackets); objects [profile] title / title
+	check("t4-render-item-string", ui.renderOutlookItem("Plain string item") === "Plain string item");
+	check("t4-render-item-profile", ui.renderOutlookItem({ title: "Structured task", profile: "coder" }) === "[coder] Structured task");
+	check("t4-render-item-noprofile", ui.renderOutlookItem({ title: "No profile here" }) === "No profile here");
+	check(
+		"t4-render-mixed-join",
+		mixed.map((i) => ui.renderOutlookItem(i)).join(" · ") === "Plain string item · [coder] Structured task · No profile here",
+		mixed.map((i) => ui.renderOutlookItem(i)).join(" | "),
+	);
+
+	// (b) OLD plan.json (string-only outlook) — loadPlan never rewrites the file
+	// and the compact join is byte-identical to the pre-M8 `outlook.join(" · ")`
+	{
+		const dir = path.join(tmpHome, ".pi", "plans", "old-string-outlook");
+		fs.mkdirSync(dir, { recursive: true });
+		const raw = JSON.stringify({
+			id: "old-string-outlook", version: 1, goal: "legacy plan", repo: scratchRepo,
+			createdAt: "2026-08-19T00:00:00.000Z", updatedAt: "2026-08-19T01:00:00.000Z",
+			status: "complete", outlook: ["Alpha work", "Beta work"], tasks: [],
+		}, null, 2) + "\n";
+		fs.writeFileSync(path.join(dir, "plan.json"), raw);
+		const planStoreT4 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+		const oldPlan = planStoreT4.loadPlan("old-string-outlook");
+		check(
+			"t4-old-plan-loads-strings",
+			!!oldPlan && JSON.stringify(oldPlan.outlook) === JSON.stringify(["Alpha work", "Beta work"]),
+			JSON.stringify(oldPlan?.outlook),
+		);
+		const oldSum = oldPlan ? ui.planSummaryText(oldPlan) : "";
+		check(
+			"t4-old-plan-summary-identical",
+			oldSum.includes("outlook (2): Alpha work · Beta work") && !oldSum.includes("["),
+			oldSum.split("\n").find((l) => l.startsWith("outlook")) ?? "no outlook line",
+		);
+		check("t4-old-plan-file-untouched", fs.readFileSync(path.join(dir, "plan.json"), "utf8") === raw);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+
+	// (c) start_plan with a MIXED outlook stores losslessly + compact result text;
+	// then set_outlook with object items (mission?) round-trips through plan.json
+	const t4Ctx = {
+		...fakeCtx,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", "t4-session.jsonl"),
+			buildContextEntries: () => [],
+		},
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, t4Ctx);
+	const t4Start = await tools.start_plan.execute("t4s", { goal: "Outlook enrichment", outlook: mixed }, new AbortController().signal, () => {}, t4Ctx);
+	const t4PlanId = t4Start.details.planId;
+	check("t4-start-plan-mixed-lossless", JSON.stringify(readPlan(t4PlanId).outlook) === JSON.stringify(mixed), JSON.stringify(readPlan(t4PlanId).outlook));
+	check(
+		"t4-start-plan-text-compact",
+		t4Start.content[0].text.includes("outlook (3): Plain string item · [coder] Structured task · No profile here"),
+		t4Start.content[0].text.split("\n").find((l) => l.startsWith("outlook")) ?? "no outlook line",
+	);
+	const t4NewOutlook = [
+		{ title: "Draft mission task", profile: "deep", detail: "Why this matters.", mission: "Full pre-drafted mission text." },
+		"Back to a string",
+	];
+	const t4Set = await tools.set_outlook.execute("t4o", { titles: t4NewOutlook }, new AbortController().signal, () => {}, t4Ctx);
+	check("t4-set-outlook-lossless", JSON.stringify(readPlan(t4PlanId).outlook) === JSON.stringify(t4NewOutlook), JSON.stringify(readPlan(t4PlanId).outlook));
+	check("t4-mission-round-trip", readPlan(t4PlanId).outlook[0].mission === "Full pre-drafted mission text.");
+	check(
+		"t4-set-outlook-text-compact",
+		t4Set.content[0].text.includes("[deep] Draft mission task · Back to a string"),
+		t4Set.content[0].text.split("\n")[0] ?? "",
+	);
+
+	// (d) staleOutlookMarkers matches an OBJECT item by its title (same heuristic as strings)
+	{
+		const markerPlan = {
+			id: "20260823-000000-marker-test", goal: "g", repo: scratchRepo, status: "active",
+			outlook: [{ title: "Polish ch03" }, "Other thing"],
+			tasks: [{ id: "t1", title: "Polish ch03 (reading)", status: "done" }],
+		};
+		const m = ui.staleOutlookMarkers(markerPlan);
+		check("t4-stale-markers-object-by-title", m.get(0) === "t1" && !m.has(1), JSON.stringify([...m.entries()]));
+	}
+
+	// (e) planSummaryText + plan_status carry the compact rendering
+	{
+		const sum = ui.planSummaryText(readPlan(t4PlanId));
+		check(
+			"t4-summary-text-compact",
+			sum.includes("outlook (2): [deep] Draft mission task · Back to a string"),
+			sum.split("\n").find((l) => l.startsWith("outlook")) ?? "no outlook line",
+		);
+		const ps = await tools.plan_status.execute("t4p", {}, new AbortController().signal, () => {}, t4Ctx);
+		check(
+			"t4-plan-status-compact",
+		ps.content[0].text.includes("outlook (2): [deep] Draft mission task · Back to a string"),
+			ps.content[0].text.split("\n").find((l) => l.startsWith("outlook")) ?? "no outlook line",
+		);
+	}
+
+	// release the session's plan so no t4 plan leaks into later assertions
+	await tools.complete_plan.execute("t4c", { summary: "t4 done" }, new AbortController().signal, () => {}, t4Ctx);
+	fs.rmSync(path.join(tmpHome, ".pi", "plans", t4PlanId), { recursive: true, force: true });
+}
+
 // ---------------------------------------------------------------- cleanup
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);

@@ -27,6 +27,7 @@ Loop (one decision at a time):
 3. Never do worker work yourself: you may read files and run checks only to VERIFY results.
 4. Weigh every user message at each decision point and fold it into the next mission.
 - [Plan feedback] messages are plan-level direction: before your next dispatch_task, act on them (update set_outlook, re-scope the mission, or state why you are not changing course). Never silently ignore them.
+- Outlook duty: keep outlook items substantive — each with a profile and a 1-3 sentence detail; pre-draft mission for non-trivial items so the user can read the intended plan in the /plan view. At dispatch, REUSE/ADAPT the item's pre-drafted mission rather than silently diverging from what the user read.
 5. On task failure you choose: re-run fresh (sharpen the mission), resume via resumeTaskId, re-scope, or drop from the outlook — and say what you chose.
 6. Before complete_plan, verify independently: review the cumulative git diff since the plan started, run the repo's checks on the touched files, and resolve or explicitly defer each task's "Needs Decision" items. Commit standalone work when it makes sense, with messages like "plan ${plan.id} t<n>: <title>" (workers never commit).` + (profileTable ? `\n\n${profileTable}` : "");
 }

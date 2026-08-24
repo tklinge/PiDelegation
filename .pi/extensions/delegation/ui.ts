@@ -11,7 +11,7 @@
 
 import * as fs from "node:fs";
 import { Text, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
-import type { Plan, Task, Usage } from "./types.ts";
+import type { Plan, Task, Usage, OutlookItem } from "./types.ts";
 
 // Minimal structural ctx type: satisfied by both event ctx and tool ctx.
 export interface DelegationUi {
@@ -134,13 +134,25 @@ export function notifyUser(ctx: UiCtx, text: string, level: "info" | "warning" |
 	}
 }
 
-// ---------------------------------------------------------------- outlook staleness (§9.2)
+// ---------------------------------------------------------------- outlook rendering + staleness (§9.2)
 
 const normalizeTitle = (s: string): string => s.toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
+ * M8 t4: the ONE compact renderer for outlook items (used by the outlook pane,
+ * planSummaryText, staleOutlookMarkers, plan_status and start_plan/set_outlook
+ * results). Bare strings render exactly as before (no brackets); objects render
+ * `[profile] title` — brackets only when a profile is set.
+ */
+export function renderOutlookItem(item: string | OutlookItem): string {
+	if (typeof item === "string") return item;
+	return item.profile ? `[${item.profile}] ${item.title}` : item.title;
+}
+
+/**
  * Advisory-outlook staleness heuristic (DESIGN.md §9.2, "keep it simple"):
- * for each outlook title, find the first already-run task (any terminal
+ * for each outlook item's title (objects match on `title`; strings on the raw
+ * value), find the first already-run task (any terminal
  * status) whose title is equal or a substring match in either direction.
  * Returns a map from outlook index → task id (stale-marked).
  */
@@ -148,7 +160,8 @@ export function staleOutlookMarkers(plan: Plan): Map<number, string> {
 	const markers = new Map<number, string>();
 	const ran = plan.tasks.filter((t) => t.status !== "running");
 	for (let i = 0; i < plan.outlook.length; i++) {
-		const o = normalizeTitle(plan.outlook[i]);
+		const item = plan.outlook[i];
+		const o = normalizeTitle(typeof item === "string" ? item : item.title);
 		if (o.length < 4) continue; // too short to match reliably
 		for (const t of ran) {
 			const tt = normalizeTitle(t.title);
@@ -188,7 +201,7 @@ export function planSummaryText(plan: Plan): string {
 			.join(" · ");
 		lines.push(`  ${taskStatusIcon(t.status)} ${t.id} [${t.status}${t.failureReason ? `: ${t.failureReason}` : ""}] ${t.title}${extra ? `  (${extra})` : ""}`);
 	}
-	lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.join(" · ") || "none"}`);
+	lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.map(renderOutlookItem).join(" · ") || "none"}`);
 	return lines.join("\n");
 }
 
@@ -621,8 +634,8 @@ export class PlanOverlayComponent {
 			for (let i = 0; i < Math.min(plan.outlook.length, maxOutlook); i++) {
 				const staleAs = stale.get(i);
 				const line = staleAs
-					? f("dim", `  ${i + 1}. ${plan.outlook[i]}  ‹ran as ${staleAs}›`)
-					: f("muted", `  ${i + 1}. ${plan.outlook[i]}`);
+					? f("dim", `  ${i + 1}. ${renderOutlookItem(plan.outlook[i])}  ‹ran as ${staleAs}›`)
+					: f("muted", `  ${i + 1}. ${renderOutlookItem(plan.outlook[i])}`);
 				lines.push(line);
 			}
 			if (plan.outlook.length > maxOutlook) lines.push(f("dim", `  … ${plan.outlook.length - maxOutlook} more`));
