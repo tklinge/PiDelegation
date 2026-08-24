@@ -321,5 +321,73 @@ const check = (name, cond, extra = "") => {
 	for (const dir of repos) fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// 11. thinking stream (M8 t3): thinking_delta events stream the ACTUAL thinking
+// text into the live tail with a `◆ ` prefix (mirroring the text-delta path);
+// the old `… thinking` placeholder must be gone on this path; text deltas
+// keep working alongside. The ~1s emit throttle is real-time, so events are
+// pushed with short sleeps in between.
+{
+	const lines = [];
+	class SlowTransport {
+		running = true;
+		onEventCb = null;
+		onExitCb = null;
+		start(onEvent, onExit) {
+			this.onEventCb = onEvent;
+			this.onExitCb = onExit;
+		}
+		push(ev) {
+			this.onEventCb(ev);
+		}
+		abort() {
+			this.finish();
+		}
+		finish() {
+			if (!this.running) return;
+			this.running = false;
+			this.onExitCb({ code: 0, stderr: "" });
+		}
+	}
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+	const t = new SlowTransport();
+	const p = runWorker({ ...base, transport: t, onUpdate: (l) => lines.push(l) });
+	// First thinking delta: first emit of the run always passes the throttle.
+	t.push({ type: "thinking_delta", text: "I will " });
+	// More deltas: accumulate across the throttle window (suppressed until the
+	// next event after the window) — one containing a newline to check the
+	// " ⏎ " joining.
+	t.push({ type: "thinking_delta", text: "first analyze the codebase\nstep two" });
+	await sleep(1050);
+	t.push({ type: "thinking_delta", text: "" }); // flush: emits the full accumulated line
+	// Text delta in the same turn: emitted WITHOUT the `◆ ` prefix.
+	await sleep(1050);
+	t.push({ type: "text_delta", text: "Now doing the work" });
+	// Turn boundary: resets both accumulations.
+	t.push({ type: "turn", turns: 1, finalText: "Now doing the work" });
+	// New thinking segment after the text turn: fresh `◆ …` line from its start.
+	await sleep(1050);
+	t.push({ type: "thinking_delta", text: "second segment thinking" });
+	t.finish();
+	const r = await p;
+	check(
+		"thinking-stream-prefix",
+		lines.includes("◆ I will") &&
+			lines.includes("◆ I will first analyze the codebase ⏎ step two"),
+		JSON.stringify(lines.filter((l) => l.startsWith("◆ "))),
+	);
+	check(
+		"thinking-stream-fresh-segment",
+		lines.includes("◆ second segment thinking"),
+		JSON.stringify(lines.filter((l) => l.startsWith("◆ "))),
+	);
+	check("thinking-stream-no-placeholder", !lines.some((l) => l.includes("… thinking")), "");
+	check(
+		"thinking-stream-text-alongside",
+		lines.includes("Now doing the work") && lines.indexOf("Now doing the work") < lines.indexOf("◆ second segment thinking"),
+		JSON.stringify(lines),
+	);
+	check("thinking-stream-clean", r.failureReason === null && r.turns === 1, `reason=${r.failureReason}`);
+}
+
 console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

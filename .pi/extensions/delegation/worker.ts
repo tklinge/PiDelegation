@@ -364,6 +364,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	let guardReason: Exclude<FailureReason, null> | null = null;
 	let userAborted = false;
 	let tailText = ""; // current assistant message text (live)
+	let tailThinking = ""; // current assistant message thinking (live, M8 t3)
 	let lastAssistantText = "";
 	let loopSig: string | null = null;
 	let loopCount = 0;
@@ -433,7 +434,15 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				emit(tailText.slice(-200).replace(/\n+/g, " ⏎ ").trimEnd());
 				break;
 			case "thinking_delta":
-				emit(`… thinking`);
+				// M8 t3: stream the ACTUAL thinking text into the live tail (replaces
+				// the old "… thinking" placeholder). Exact line format: `◆ ` + the
+				// trailing 200 chars of the accumulated thinking for the CURRENT
+				// assistant message, with newlines joined as " ⏎ " (mirroring the text-
+				// delta path) and trailing whitespace trimmed. Accumulation resets on
+				// each turn, so a new thinking segment after a text turn starts a
+				// fresh `◆ …` line from its beginning. Same ~1s throttle as text.
+				tailThinking += ev.text ?? "";
+				emit(`◆ ${tailThinking.slice(-200).replace(/\n+/g, " ⏎ ").trimEnd()}`);
 				break;
 			case "tool_start": {
 				emit(ev.text ?? `→ ${ev.toolName}`);
@@ -465,6 +474,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 					result.usage.cacheWrite += ev.usage.cacheWrite;
 				}
 				tailText = "";
+				tailThinking = "";
 				emitStats();
 				if (result.turns > cfg.maxTurns) {
 					abortFor("max_turns");
