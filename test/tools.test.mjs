@@ -10,6 +10,9 @@
  * M3 adds: /plan command registration + non-TUI text summary, outlook
  * staleness heuristic, plan summary text, dispatch_task tool-row renderers
  * (live partial + expanded result), and a headless /plan overlay pass.
+ * M8 adds: KV-stable always-active tools — all five tools stay active for the
+ * whole session and setActiveTools is never called across a full
+ * start_plan → dispatch → complete_plan lifecycle.
  *
  * NOTE: dispatch_task is NOT run end-to-end here (it spawns a real worker);
  * its live behavior is covered by the M2/M3 verification plans + guards.test.mjs.
@@ -97,9 +100,11 @@ const commands = {};
 const eventHandlers = {};
 const sentMessages = [];
 const sentUserMessages = [];
-// pi makes freshly registered tools active by default; session_start's
-// refreshPlanTools must trim the plan-driving ones while no plan is active
+// M8: pi makes freshly registered tools active by default and the extension
+// never trims them — all five delegation tools stay active for the session
+// (KV-stable: setActiveTools must never be called)
 let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"];
+const setActiveCalls = [];
 const widgetCalls = [];
 const notifications = [];
 
@@ -115,6 +120,7 @@ const fakePi = {
 	},
 	getActiveTools: () => [...activeTools],
 	setActiveTools: (names) => {
+		setActiveCalls.push([...names]);
 		activeTools = [...names];
 	},
 	sendMessage: (msg, _opts) => {
@@ -165,10 +171,10 @@ check(
 	Object.keys(tools).join(","),
 );
 
-// plan-driving tools inactive without a plan
+// M8: all five tools active right after load (no plan), setActiveTools never called
 check(
-	"tools-hidden-when-idle",
-	!activeTools.includes("dispatch_task") && !activeTools.includes("complete_plan") && activeTools.includes("start_plan"),
+	"tools-always-active-idle",
+	["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0,
 	activeTools.join(","),
 );
 
@@ -184,7 +190,7 @@ let planId;
 		JSON.stringify({ status: plan.status, outlook: plan.outlook, ownerSession: plan.ownerSession }),
 	);
 	check("start-plan-protocol-sent", sentMessages.some((m) => m.customType === "delegation-protocol"), `${sentMessages.length} message(s)`);
-	check("plan-tools-activated", activeTools.includes("dispatch_task") && activeTools.includes("set_outlook") && activeTools.includes("complete_plan"), activeTools.join(","));
+	check("plan-tools-still-active", activeTools.includes("dispatch_task") && activeTools.includes("set_outlook") && activeTools.includes("complete_plan") && setActiveCalls.length === 0, `active=${activeTools.length} · setActiveTools calls: ${setActiveCalls.length}`);
 	check("widget-set", widgetCalls.some(([, l]) => Array.isArray(l) && l[0].includes("idle")), JSON.stringify(widgetCalls.at(-1)));
 }
 
@@ -295,7 +301,7 @@ let planId;
 			reportText.includes("## Open Issues / Needs Decision") && reportText.includes("## Plan commits"),
 		reportText.slice(0, 60).replace(/\n/g, " "),
 	);
-	check("plan-tools-deactivated", !activeTools.includes("dispatch_task") && !activeTools.includes("complete_plan"), activeTools.join(","));
+	check("plan-tools-still-active-after-complete", ["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
 	check("widget-cleared", widgetCalls.at(-1)?.[1] === undefined, JSON.stringify(widgetCalls.at(-1)));
 	check("notification", notifications.some(([t, l]) => t.includes("completed") && l === "info"), JSON.stringify(notifications.at(-1)));
 
@@ -1116,6 +1122,66 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	fs.rmSync(bbSession, { force: true });
 	fs.rmSync(bbRepo, { recursive: true, force: true });
 }
+// ---------------------------------------------------------------- M8: KV-stable always-active tools (full lifecycle)
+//
+// In its own session (fresh session file): start_plan → dispatch (stubbed
+// worker) → complete_plan. The extension must NEVER call setActiveTools
+// (tool schemas ride the request prefix; any change invalidates the KV cache),
+// and all five tools must stay active throughout. The runtime "no plan" guard
+// must still fire once the plan is gone.
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realRunWorker = workerMod.runWorker;
+	workerMod.runWorker = async () => ({
+		exitCode: 0,
+		finalText: "### Digest\n- m8 ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+		turns: 1,
+		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+		peakContextTokens: 100,
+		failureReason: null,
+		stderrTail: "",
+	});
+
+	const m8Ctx = {
+		...fakeCtx,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", "m8-session.jsonl"),
+			buildContextEntries: () => [],
+		},
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, m8Ctx);
+	const allFive = () => ["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n));
+	check("m8-active-after-load", allFive() && setActiveCalls.length === 0, activeTools.join(","));
+
+	const m8Start = await tools.start_plan.execute("tm8a", { goal: "M8 lifecycle", outlook: ["t"] }, new AbortController().signal, () => {}, m8Ctx);
+	check("m8-active-after-start", allFive() && setActiveCalls.length === 0, `plan ${m8Start.details.planId} · setActiveTools calls: ${setActiveCalls.length}`);
+
+	await tools.dispatch_task.execute("tm8b", { mission: "m8 trivial task", title: "m8 trivial" }, new AbortController().signal, () => {}, m8Ctx);
+	check("m8-active-after-dispatch", allFive() && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
+
+	await tools.complete_plan.execute("tm8c", { summary: "m8 done" }, new AbortController().signal, () => {}, m8Ctx);
+	check("m8-active-after-complete", allFive() && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
+
+	// with no active plan the plan-driving tools refuse at RUNTIME (M8: guard is
+	// the execute-time check, not tool hiding) — exact message must be unchanged
+	let noPlanErr = null;
+	try {
+		await tools.set_outlook.execute("tm8d", { titles: ["x"] }, new AbortController().signal, () => {}, m8Ctx);
+	} catch (e) {
+		noPlanErr = e.message;
+	}
+	check("m8-no-plan-guard-set-outlook", noPlanErr === "No active plan in this session — call start_plan first.", noPlanErr ?? "no throw");
+	let noPlanErr2 = null;
+	try {
+		await tools.dispatch_task.execute("tm8e", { mission: "m" }, new AbortController().signal, () => {}, m8Ctx);
+	} catch (e) {
+		noPlanErr2 = e.message;
+	}
+	check("m8-no-plan-guard-dispatch", noPlanErr2 === "No active plan in this session — call start_plan first.", noPlanErr2 ?? "no throw");
+
+	workerMod.runWorker = realRunWorker;
+}
+
 // ---------------------------------------------------------------- cleanup
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);

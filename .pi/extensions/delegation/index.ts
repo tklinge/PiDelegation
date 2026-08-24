@@ -5,6 +5,9 @@
  * M1: worker runner + hidden /delegation-test command (kept for dev use).
  * M2: conductor tools (start_plan, dispatch_task, set_outlook, complete_plan,
  *     plan_status) + conductor protocol injection (§8.2) + widget (§9.1).
+ * M8: all five tools are registered always-active — setActiveTools is never
+ *     called mid-session, because tool schemas ride the request prefix and any
+ *     change to them would invalidate the KV cache (full re-prefill).
  */
 
 import * as fs from "node:fs";
@@ -93,26 +96,6 @@ function sessionFileOf(ctx: ExtensionContext | ExtensionCommandContext | undefin
 function refreshOwnership(ctx: ExtensionContext): void {
 	const sf = sessionFileOf(ctx);
 	activePlanId = sf ? (listRecoverablePlans().find((p) => p.ownerSession === sf)?.id ?? null) : null;
-}
-
-/**
- * Keep the plan-driving tools active only while this session owns an active
- * plan (DESIGN.md §8.2: no plan → minimal footprint). start_plan and
- * plan_status stay active at all times (bootstrap + recovery affordance).
- */
-function refreshPlanTools(): void {
-	if (!piApi) return;
-	try {
-		const names = new Set(piApi.getActiveTools());
-		const hasPlan = !!getActivePlan();
-		for (const tool of ["dispatch_task", "set_outlook", "complete_plan"]) {
-			if (hasPlan) names.add(tool);
-			else names.delete(tool);
-		}
-		piApi.setActiveTools([...names]);
-	} catch (err) {
-		console.error(`[delegation] refreshPlanTools failed: ${err}`);
-	}
 }
 
 function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Plan): void {
@@ -482,13 +465,13 @@ export default function (pi: ExtensionAPI) {
 			}
 			notifyUser(ctx, `Recovery: marked stale running tasks interrupted — ${summary}`, orphans.length > 0 ? "warning" : "info");
 		}
-		// M2: rebind ownership + widget + plan-tool visibility for this session
+		// M2: rebind ownership + widget for this session (M8: the delegation
+		// tools are always active — no setActiveTools on rebind, KV-stable)
 		try {
 			refreshOwnership(ctx);
 			const plan = getActivePlan();
 			if (plan) setPlanWidget(ctx, plan, null);
 			else clearPlanWidget(ctx);
-			refreshPlanTools();
 		} catch (err) {
 			console.error(`[delegation] session_start setup failed: ${err}`);
 		}
@@ -599,6 +582,11 @@ export default function (pi: ExtensionAPI) {
 }
 
 // ---------------------------------------------------------------- tools (§8.1)
+//
+// M8: all five tools are registered always-active (KV-stable: no setActiveTools
+// ever, so the request prefix stays cacheable). The "no plan" guard for
+// dispatch_task/set_outlook/complete_plan is the runtime check in their
+// execute functions, not tool hiding.
 
 function registerTools(pi: ExtensionAPI): void {
 	pi.registerTool({
@@ -641,7 +629,6 @@ function registerTools(pi: ExtensionAPI): void {
 			}
 			const plan = createPlan(params.goal, repo, params.outlook ?? [], undefined, sf ?? undefined);
 			activePlanId = plan.id;
-			refreshPlanTools();
 			setPlanWidget(ctx, plan, null);
 			injectProtocolMessage(pi, ctx, plan);
 			notifyUser(ctx, `Plan ${plan.id} started (${plan.outlook.length} outlook items, repo ${repo})`, "info");
@@ -947,7 +934,6 @@ function registerTools(pi: ExtensionAPI): void {
 			if (isBusy(plan.id)) throw new Error("A task is still running — wait for it to finish before completing the plan.");
 			const finalReport = completePlan(plan, params.summary);
 			activePlanId = null;
-			refreshPlanTools();
 			clearPlanWidget(ctx);
 			notifyUser(ctx, `Plan ${plan.id} completed — ${finalReport}`, "info");
 			const notDone = plan.tasks.filter((t) => t.status !== "done").length;
