@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of 2026-08-22 — M0–M5 + M6-pre + M6 editorial pass done, **M7 (examples restructure) DONE & merged**; **active scope: M6 packaging (open)** — see "M7 kickoff notes" at the bottom for the M7 spec + result)
+## State (as of 2026-08-23 — M0–M5 + M6-pre + M6 editorial pass + M7 (examples restructure) all done; **active scope: M8 (conductor KV stability + plan visibility)** — see "M8 kickoff notes" at the bottom for the M8 spec + decisions; **M6 packaging remains (open)** and starts after M8)
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -1227,3 +1227,229 @@ ThinkPython, model = Lemonade/Qwen3.8-27B-GGUF medium):
 > per touched chapter. Final report: per-chapter metrics + example inventory
 > + any Needs Decision items for the author.
 
+---
+
+## M8 kickoff notes (2026-08-23) — in progress
+
+**Background (user observations from the 2026-08-22 production runs — M6
+editorial pass / M7 — now being fixed):**
+- Plan start AND plan end each caused a **KV-cache invalidation (full
+  re-prefill) of the conductor session** — very expensive when the conductor
+  context is large.
+- **No invalidation happens BETWEEN dispatched tasks** (tool results append at
+  the tail) — that part is correct and must be preserved.
+- **The worker's actual thinking is discarded:** `worker.ts` (~L435) does
+  `case "thinking_delta": emit("… thinking")` — the delta content is parsed
+  (L147–148) then thrown away, so the `/plan` live tail and the tool row only
+  ever show the placeholder `… thinking`.
+- The user wants to read a **substantive, detailed plan of action** from the
+  `/plan` overlay — "an Epic in a Jira ticket with sub-tasks that will
+  eventually be given to agents, and even those sub-tasks having some details
+  (maybe even the planned mission for each agent)" — so they can inspect and
+  steer before/during execution. Steer = ordinary chat messages to the
+  conductor (no new feedback channel).
+- A per-task **"mission" reader key `m` already exists** from M6-pre.2
+  (ui.ts `view = "mission"`, ~L475) — the user confirmed it is helpful; make
+  it discoverable, do not rebuild it.
+
+**Decisions (with the user, 2026-08-23 — do NOT relitigate; report deviations
+as Needs Decision):**
+
+1. **KV-stable tool registration (the KV fix).** Root cause: `refreshPlanTools()`
+   (index.ts L103) calls `piApi.setActiveTools()` when a plan starts (adds
+   dispatch_task/set_outlook/complete_plan) and when it completes (removes
+   them) — tool schemas ride in the LLM request PREFIX, so both transitions
+   force a full re-prefill. Fix: **ALL FIVE delegation tools (start_plan,
+   dispatch_task, set_outlook, complete_plan, plan_status) are registered
+   ALWAYS-ACTIVE**; `setActiveTools` is never called mid-session; the
+   "no plan" guard becomes purely the existing runtime check in
+   dispatch_task/set_outlook/complete_plan ("No active plan in this session —
+   call start_plan first"). **Accepted cost (user-approved):** ~1KB of tool
+   descriptions ride in every pi session's requests even with no plan
+   (one-time; the prefix stays cached). **NO config knob.** Conductor-protocol
+   message injection stays as-is (append-only custom message = tail =
+   cache-safe). **Worker recursion is ALREADY prevented** — workers spawn with
+   `--no-extensions` (JsonTransport, worker.ts L89; op note 10) — so the
+   delegation tools never exist inside a worker; this needs no change, only a
+   verification check in t2. Docs claims that tools are "dynamically
+   deactivated via setActiveTools" (DESIGN.md §8, the HANDOFF M2 entry, the
+   README) must be updated by the docs task (t8).
+2. **NO plan-approval enforcement and NO new feedback channel** (user
+   explicitly declined code-enforcement). Do not add `approve_plan`, no
+   `/planok`, do not touch `/planfb` or the overlay `f` key. The
+   approval/steering story is: a readable detailed plan (decision 5) +
+   ordinary steering messages.
+3. **ROLES (named persistent role sessions, e.g. architect/reviewer
+   back-and-forth loops): DEFERRED to a future planning round.** Do not design
+   or stub them in M8; this section records the deferral (also goes into
+   DESIGN.md §13 via t8).
+4. **THINKING VISIBILITY:** stream the worker's ACTUAL thinking text into the
+   live tail and the `/plan` overlay live view (replacing the placeholder).
+   The worker session name/path already appears in tool results — that covers
+   "attach to a named session"; no terminal-attach work. **Keep the
+   print-mode console fallback quiet:** do not spam thinking lines in
+   print/json mode — rule: only →/✗/⚠ lines stream to the console, as today.
+5. **PLAN STRUCTURE (upgraded outlook):** outlook items become `string`
+   (back-compat) OR an object `{title, profile?, detail?, mission?}` — the
+   "Epic sub-task" shape: `title` (short line), `profile?` (intended model
+   profile), `detail?` (1–3 sentences: what this task will do and why),
+   `mission?` (optional PRE-DRAFTED full mission text the conductor intends
+   to dispatch). Pre-drafted missions are **ADVISORY**: the conductor still
+   writes the real mission at dispatch time (reactive planning, DESIGN.md
+   §1/§3 — after seeing prior reports), but the conductor protocol must
+   require it to **reuse/adapt the pre-drafted mission** rather than silently
+   diverging from what the user read and approved. **Compact renderings**
+   (outlook pane, `plan_status`, start_plan/set_outlook results, widget):
+   `[<profile>] <title>` (brackets only when profile set; bare strings render
+   exactly as today). **Full renderings** (new `/plan` overlay `p` view — see
+   t5): the Epic document — goal, repo, then each planned item with
+   title/profile/detail/mission, then the executed task log. **State format is
+   additive-only:** existing plans with string outlooks render unchanged.
+
+**Per-task spec** (shape: file(s) + symbols, what to do, acceptance criteria):
+
+- **t2 — KV-stable tools.** `index.ts` — retire `refreshPlanTools()` (L103)
+  and all three of its call sites (session_start rebind ~L491, start_plan
+  ~L644, complete_plan ~L950) so the five tools are permanently active at
+  registration and NO `setActiveTools` call happens on session_start rebind,
+  start_plan, or complete_plan; keep start_plan/plan_status behavior
+  (they are always active today); verify `--no-extensions` is still passed by
+  JsonTransport (worker.ts L89) — **report it, change nothing**. Acceptance:
+  no `setActiveTools` call remains reachable in index.ts; the "no active
+  plan" errors still fire (dispatch_task ~L694, set_outlook ~L915,
+  complete_plan ~L946); a no-LLM test (extend `test/tools.test.mjs`) asserts
+  all five tools are active right after load AND still active after a full
+  start→dispatch→complete lifecycle.
+- **t3 — thinking stream.** `worker.ts` — replace the `thinking_delta`
+  placeholder (`case "thinking_delta": emit("… thinking")`, ~L435; deltas
+  already arrive at L147–148) with the streamed thinking content: accumulate
+  deltas per assistant message, emit with a distinguishable prefix (spec
+  choice: `◆ ` + the trailing line fragment, newline-joined like text deltas;
+  t3 must document the exact line format in its report), respecting the
+  existing ~1s throttle (L376) and `LIVE_TAIL_CAP` (index.ts L78); the ui.ts
+  live view + the tool-row live line must render it without breaking existing
+  rows; the print-mode console fallback must NOT emit thinking lines (only
+  →/✗/⚠, as today). Acceptance: a fake-transport unit test in
+  `test/guards.test.mjs` feeding `thinking_delta` events asserts the new
+  lines appear and the `… thinking` placeholder is gone on that path; all
+  existing guard tests pass.
+- **t4 — plan structure (outlook enrichment).** `types.ts` (L81
+  `outlook: string[]` → union `Array<string | OutlookItem>` with
+  `OutlookItem = {title: string; profile?: string; detail?: string;
+  mission?: string}`); `plan-store.ts` (`createPlan` L145 / `setOutlook`
+  ~L190 — **spec pick: pass-through normalization** — items are stored exactly
+  as given (strings stay strings), so old plans stay byte-identical and
+  mixed outlooks round-trip losslessly; all rendering goes through ONE
+  compact/full render helper so strings and objects are handled in one place);
+  `index.ts` (start_plan ~L618 + set_outlook TypeBox schemas accepting
+  `string | {title, profile?, detail?, mission?}`; `plan_status` compact
+  rendering); `conductor.ts` (protocol text updated to instruct: write
+  substantive outlook items — `profile` + 1–3 sentence `detail`; pre-draft
+  `mission` for non-trivial tasks — and to reuse/adapt the pre-drafted
+  mission at dispatch instead of silently diverging from it); `ui.ts`
+  (compact `[profile] title` rendering in the outlook pane L618–628,
+  `planSummaryText` L168/191, `staleOutlookMarkers` ~L145 must match on the
+  item's `title`, and dispatchRenderCall/result wherever outlook is shown).
+  Acceptance: no-LLM tests for shaping/normalization + compact rendering
+  (mixed string/object outlooks; an old plan.json with string outlooks
+  renders unchanged; `set_outlook` with objects; `mission?` round-trips into
+  plan.json); both test files green.
+- **t5 — /plan overlay plan view.** `ui.ts` `PlanOverlayComponent` — add a
+  `p` key → a read-only PAGER of the plan-overview "Epic" text (plan id,
+  goal, repo, created/updated, every planned outlook item with
+  title/profile/detail/mission using the t4 rendering, then the per-task
+  log: id/status/title/profile/ctx/duration + digest), built by reusing the
+  existing report-pager mechanics (the `view = "report"` pattern);
+  update the hint line to advertise r (report), m (mission), l (live), p
+  (plan), f (feedback); keep the existing `m` mission view (~L475) as-is —
+  its discoverability comes from the hint line only. Acceptance: a headless
+  overlay test in `test/tools.test.mjs` extended for the p view (opens,
+  content contains the goal + rendered outlook items incl. a detail and a
+  mission, Esc back then closes); existing overlay tests pass.
+- **t6 — test + load pass.** Run `node test/guards.test.mjs`,
+  `node test/tools.test.mjs`, and the load check `pi -p --no-extensions -e
+  .pi/extensions/delegation --thinking off "/delegation-test"` (prints
+  usage); fix anything broken. Acceptance: all three green, report exact
+  commands + results.
+- **t7 — live TUI verification.** In a SCRATCH repo (e.g. `/tmp/m8-verify`,
+  launched with `pi -e /home/titus/Documents/Projects/PiDelegation/.pi/
+  extensions/delegation`): start a small 2-task plan where the CONDUCTOR is
+  instructed (in the test prompt) to give `start_plan` structured outlook
+  items (at least one with `profile` + `detail` + a pre-drafted `mission`);
+  shape the missions per op note 12 (multi-step, e.g. the 400-line seq-append
+  drill) and use the DEFAULT conductor model so thinking is ON. Verify live:
+  (a) overlay `p` view renders the Epic text (goal + structured outlook incl.
+  the mission); (b) overlay `m` view shows the dispatched mission; (c) overlay
+  `l` live view shows REAL thinking text (not `… thinking`); (d)
+  `dispatch_task` is callable immediately after `start_plan` in the SAME
+  session (the t2 property — no tool-activation round-trip needed); (e) after
+  `complete_plan` the widget clears and `plan_status` still works; (f) report
+  whether tool availability changed across the plan lifecycle (it must not —
+  t2). Reminder: extension edits only apply to FRESH pi processes; delete the
+  scratch plan dir afterwards (keep reference plans). Acceptance: report lists
+  each check (a)–(f) with observed evidence.
+- **t8 — docs + sign-off.** `DESIGN.md` (§3 concepts table — outlook;
+  §6.1 outlook shape; §8.1/§8.2 — always-active tools + the protocol's
+  outlook-authoring duty; §9.2 overlay keys incl. `p`; §9.3 thinking in the
+  live tail; §13 roadmap — M8 row + the roles deferral note), `README.md`
+  (wherever it describes the outlook / profiles), `HANDOFF.md` State entry
+  "M8 done & verified" with metrics. Historical record mentions of
+  `setActiveTools` (the M2 State entry, op note 7) get a "(M8: tools now
+  always-active)" superseded note rather than a rewrite. The conductor
+  commits as `plan <id> t<n>: <title>` (not the kickoff author). Acceptance:
+  no stale "setActiveTools / dynamically deactivated" claims remain in the
+  docs; the State line is consistent with the section above.
+
+**Pre-flight checklist (all green before changing anything):**
+
+```bash
+node test/guards.test.mjs
+node test/tools.test.mjs
+pi -p --no-extensions -e .pi/extensions/delegation --thinking off "/delegation-test"   # prints usage
+```
+
+**Standard reminders:** workers never commit (the conductor commits as
+`plan <id> t<n>: <title>`); extension edits apply to **FRESH pi processes**
+only; the local model is fast (15–30s per trivial task) — shape drill
+missions multi-step (op note 12); crash drills, if used, must kill the whole
+process group (`setsid` + `kill -9 -- -PGID`, op note 14).
+
+**M8 kickoff prompt** (paste as first message in a fresh pi session in this
+repo, model = Lemonade/Qwen3.8-27B-GGUF medium):
+
+> Start PiDelegation M8 (conductor KV stability + plan visibility). Read
+> DESIGN.md → HANDOFF.md ("M8 kickoff notes" — the approved spec + decisions
+> live there, do NOT relitigate them — plus State + operational notes, esp.
+> 10, 12, 14, 20) → the code in .pi/extensions/delegation/ top to bottom
+> (types → config → plan-store → prompts → worker → conductor → ui → index).
+> Pre-flight: node test/guards.test.mjs, node test/tools.test.mjs, and the
+> /delegation-test load check — all must be green. Track the work with
+> start_plan in THIS repo (self-delegation, as prior milestones); the
+> per-task spec in the M8 kickoff notes is the outlook: t2 KV-stable tools
+> (retire refreshPlanTools — all five delegation tools always-active, zero
+> setActiveTools mid-session, runtime "no active plan" guards stay, verify +
+> report --no-extensions in JsonTransport); t3 thinking stream (replace the
+> "… thinking" placeholder in worker.ts with real streamed thinking text,
+> ◆-prefixed, ~1s throttle + LIVE_TAIL_CAP, quiet in print mode); t4 outlook
+> enrichment (outlook items = string | {title, profile?, detail?,
+> mission?}; pass-through normalization; compact render "[profile] title";
+> conductor protocol requires substantive outlook items + reuse/adapt of
+> pre-drafted missions at dispatch); t5 /plan overlay p view (read-only Epic
+> pager: goal, repo, structured outlook incl. detail+mission, task log; hint
+> line advertises r/m/l/p/f; existing m view untouched); t6 test + load pass
+> (both suites + load check green); t7 live TUI verification in a scratch
+> repo (structured outlook with a pre-drafted mission, real thinking in the
+> l view, p view renders the Epic, dispatch right after start_plan in the
+> same session, widget clears after complete_plan, tool availability
+> unchanged across the lifecycle); t8 docs + sign-off (DESIGN.md §3/§6.1/
+> §8.1/§8.2/§9.2/§9.3/§13 incl. roles deferral, README outlook/profiles,
+> HANDOFF State "M8 done & verified"). Honor the five 2026-08-23 decisions:
+> always-active tools (accepted ~1KB cost, NO config knob), NO plan-approval
+> enforcement and NO new feedback channel, roles DEFERRED (do not design or
+> stub), thinking visible in TUI live views only (print mode stays
+> →/✗/⚠-only), additive-only state format (string outlooks render
+> unchanged). Reminders: workers never commit (you commit at task boundaries
+> as "plan <id> t<n>: <title>"); extension edits only apply to FRESH pi
+> processes; the local model is fast — make drill missions multi-step
+> (400-line seq-append shape); delete scratch plan dirs afterwards (keep
+> reference plans).
