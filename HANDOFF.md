@@ -5,7 +5,7 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 
-## State (as of 2026-08-23 — M0–M5 + M6-pre + M6 editorial pass + M7 (examples restructure) all done; **active scope: M8 (conductor KV stability + plan visibility)** — see "M8 kickoff notes" at the bottom for the M8 spec + decisions; **M6 packaging remains (open)** and starts after M8)
+## State (as of 2026-08-24 — M0–M5 + M6-pre + M6 editorial pass + M7 (examples restructure) + M8 (conductor KV stability + plan visibility) all done; **remaining open scope: M6 packaging** (pi-package packaging/sharing) — see "M8 done & verified" below; M8 spec + decisions in "M8 kickoff notes" at the bottom (kept for the record))
 
 - **M0 done & verified:** scaffold, types, config (global/repo layers), plan store
   with atomic tmp+rename writes, startup recovery scan (stale `running` →
@@ -27,7 +27,9 @@
   (`customType: "delegation-protocol"`, display off): injected via
   `pi.sendMessage(deliverAs: "steer")` at plan start AND re-injected in
   `before_agent_start` if compaction removed it; no plan → zero footprint
-  (plan-driving tools also dynamically deactivated via `setActiveTools`).
+  (plan-driving tools also dynamically deactivated via `setActiveTools` —
+  **SUPERSEDED by M8: all five tools are now always-active; `setActiveTools` is
+  never called; see the M8 entry below**).
   Widget (§9.1): `⏳ <slug> · n done · m planned · [tN running 2m13s · ctx 41k | idle]`,
   live-updated (throttled 2s via new `runWorker` `onStats` callback), cleared on
   complete. Notifications: plan start/complete, task failure (warning).
@@ -351,6 +353,67 @@
   delegated work in that repo); `m6/editor-pass-all` deleted; main NOT pushed
   (origin tracks `v3` only, as M5). M6 remainder: pi-package packaging (see
   kickoff notes).
+- **M8 done & verified (2026-08-23/24)** — plan
+  `20260823-204621-fix-the-conductor` (t1–t8; commits in the standing style
+  `plan <id> t<n>: <title>` — t1–t7: aade209, c3a9c02, 7b4d16a, ab254b3,
+  75a5a50, 8e5048e; t8 lands with the sign-off commit; spec + 5 decisions in the "M8 kickoff notes" section below, marked
+  done and kept for the record). Shipped per task:
+  - **t2 — KV-stable always-active tools:** `refreshPlanTools()` + all three
+    `setActiveTools` call sites retired — all five delegation tools are
+    registered always-active and `setActiveTools` is never called mid-session
+    (tool schemas ride the LLM request prefix; pre-M8 plan start/complete
+    forced a full KV re-prefill). The "no active plan" runtime checks are the
+    only guard; accepted cost ~1KB tool descriptions per session, no config
+    knob; worker recursion still prevented by the `--no-extensions` spawn.
+  - **t3 — thinking stream:** the worker's `thinking_delta` placeholder
+    (`… thinking`) is gone — real thinking text streams as `◆ `-prefixed lines
+    into the live tail and tool-row live line (~1s throttle, 200-char tail,
+    reset per assistant message); print-mode console stays →/✗/⚠-only.
+  - **t4 — outlook enrichment:** outlook items = `string` (back-compat) OR
+    `{title, profile?, detail?, mission?}` (pass-through normalization; old
+    plans byte-identical); ONE compact renderer `[profile] title` everywhere
+    (outlook pane, planSummaryText, plan_status, tool results); conductor
+    protocol gains the outlook-authoring duty (substantive items, pre-drafted
+    missions advisory — reuse/adapt at dispatch).
+  - **t5 — overlay plan/goal views:** `p` = read-only plan "Epic" pager (id,
+    full goal, repo, timestamps, every outlook item w/ `detail:`/`mission:`
+    continuations, executed task log w/ profile/ctx/duration/digest); `g` =
+    full-goal pager; tasks pane retains the profile tag preferentially on
+    overflow (drop order hints → duration → ctx); hint line now `r report · m
+    mission · l live · p plan · g goal · f feedback`.
+  - **t6 — all-green pass;** **t7 — live TUI verification** (pty TUI, Lemonade
+    27B @ xhigh, scratch repo): checks **(b)–(f) PASS** (mission view; real
+    `◆ ` thinking in the live tail with zero placeholders; dispatch_task
+    immediately callable after start_plan in the same session; widget clears
+    + plan_status still works after complete_plan; tool availability
+    unchanged across the full lifecycle); check **(a) PARTIAL** — the `p`
+    view rendered the goal/outlook/`[profile]` tag/detail lines correctly, but
+    the pre-drafted *mission* block was never live-observable because the local
+    model failed structured-outlook compliance twice (run 1 silently dropped
+    item-1's `detail`/`mission`, self-reported; run 2 mangled the JSON);
+    the UI rendered exactly what was stored, and the mission-render path is
+    covered by t5's headless overlay test — no product bug found in the
+    TUI/overlay.
+  - **t8 — docs + sign-off:** DESIGN.md/README.md updated to match the code;
+    start_plan/set_outlook results now **echo back the stored outlook shape**
+    (one line per item: compact form + field-presence suffix, e.g. `[main]
+    Append drill one (detail, mission)` vs `Append drill two (title only)`; full
+    detail/mission text deliberately NOT echoed — context bloat) so the
+    conductor can self-correct against what actually landed (t7 Needs
+    Decision item 1, conductor-approved option ii). t7 issue (2) disposition:
+    `plan_status` printing "No active plan in this session" after
+    `complete_plan` is **INTENDED pre-existing behavior** (terminal plans
+    leave the active set; `final-report.md` is the durable record) — not a
+    bug; documented in the M8 kickoff notes section.
+  - **Tests (fresh run 2026-08-24):** `node test/guards.test.mjs` — 29
+    checks, ALL GUARD TESTS PASSED; `node test/tools.test.mjs` — 162 checks,
+    ALL TOOLS TESTS PASSED (incl. 8 new t8 echo checks: mixed
+    string/object outlook, exact suffixes `(detail)`/`(detail, mission)`/
+    `(mission)`/`(title only)`, no detail/mission body leakage, empty
+    fallback); load check `pi -p --no-extensions -e
+    .pi/extensions/delegation --thinking off "/delegation-test"` prints usage.
+  - New operational gotcha recorded: `pi -e <path>` conflicts with the
+    global extension symlink — see op note 23.
 - **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
   see the M4 part 1 / M4 part 2 sections below. M5 (pilot) landed 2026-08-20 —
   see the M5 entry above.
@@ -414,7 +477,9 @@
    text is NOT re-rendered mid-run (stale snippets are cosmetic; tool schemas +
    descriptions are live). `pi.sendMessage({deliverAs:"steer"})` from inside a
    tool's `execute` works and lands as a `custom_message` entry before the next
-   LLM call.
+   LLM call. (M8 note: the extension no longer relies on this — all five
+   delegation tools are registered always-active and `setActiveTools` is never
+   called; the internals above remain true as documented.)
 8. **Standalone jiti tests needing `typebox`/`pi-tui`** (see
    `test/tools.test.mjs`): alias `typebox` →
    `…/pi-coding-agent/node_modules/typebox/build/index.mjs`,
@@ -551,6 +616,17 @@
     every fresh pi process everywhere (standing rule: new processes only;
     `/reload` in a live TUI). Remove the symlink when packaging lands (M6) and
     the package takes over distribution.
+23. **`pi -e <path>` CONFLICTS with the global extension symlink** (2026-08-23,
+    M8 t7): launching `pi -e .pi/extensions/delegation` (or its absolute path)
+    while the extension is ALSO loaded via the global symlink
+    `~/.pi/agent/extensions/delegation` (op note 22) fails with a tool-name
+    conflict (`Tool "start_plan" conflicts with …`) — the tools get registered
+    twice. In-repo runs during development must move the global symlink aside
+    first (t7 did exactly this, then restored it) or rely on project discovery
+    without `-e`; out-of-repo runs use the symlink alone (no `-e`). Note the
+    quick load check `pi -p --no-extensions -e .pi/extensions/delegation`
+    (op note 1) is conflict-free because `--no-extensions` suppresses the
+    global load.
 
 ## M2 scope (DESIGN.md §8, §9.1, §15 — "conductor tools") — done
 
@@ -1229,7 +1305,7 @@ ThinkPython, model = Lemonade/Qwen3.8-27B-GGUF medium):
 
 ---
 
-## M8 kickoff notes (2026-08-23) — in progress
+## M8 kickoff notes (2026-08-23) — **DONE 2026-08-23/24 — see "M8 done & verified" in State; kept for the record**
 
 **Background (user observations from the 2026-08-22 production runs — M6
 editorial pass / M7 — now being fixed):**
@@ -1407,6 +1483,28 @@ node test/guards.test.mjs
 node test/tools.test.mjs
 pi -p --no-extensions -e .pi/extensions/delegation --thinking off "/delegation-test"   # prints usage
 ```
+
+**t7 evidence note (appended by t8, 2026-08-24):**
+
+- **Check (a) mission block unobservable — model, not product.**
+  Qwen3.8-27B@xhigh failed structured-outlook compliance in BOTH live runs:
+  run 1 silently dropped item 1's `detail`/`mission` (the conductor
+  self-reported: "in my start_plan call I only sent the title"); run 2
+  mangled the JSON (prompt tail stuffed into `profile`, item 2 lost; an
+  announced `set_outlook` repair never landed in plan.json). The `p` view UI
+  itself was verified correct: it rendered exactly what was stored (plan
+  id/goal/repo/timestamps, `[main]` compact tag, `detail:` line, TASKS log,
+  pager footer) and the mission-render path is covered by t5's headless
+  overlay test (`overlay-plan-outlook-mission`). Disposition: accepted with
+  the headless coverage, PLUS the t8 start_plan/set_outlook result echo so
+  the conductor can self-correct against the stored shape (Needs Decision
+  item 1, option ii).
+- **`plan_status` after `complete_plan` shows "No active plan" — INTENDED
+  pre-existing behavior (since M2; unchanged by M8), confirmed 2026-08-24:**
+  `getActivePlan()` requires `status === "active"`, so a terminal plan leaves
+  the active set (and is not in the recoverable list either); the
+  `final-report.md` + plan.json in `~/.pi/plans/<id>/` are the durable record.
+  Not a bug (t7 Needs Decision item 2).
 
 **Standard reminders:** workers never commit (the conductor commits as
 `plan <id> t<n>: <title>`); extension edits apply to **FRESH pi processes**

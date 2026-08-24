@@ -1248,8 +1248,8 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	check("t4-start-plan-mixed-lossless", JSON.stringify(readPlan(t4PlanId).outlook) === JSON.stringify(mixed), JSON.stringify(readPlan(t4PlanId).outlook));
 	check(
 		"t4-start-plan-text-compact",
-		t4Start.content[0].text.includes("outlook (3): Plain string item · [coder] Structured task · No profile here"),
-		t4Start.content[0].text.split("\n").find((l) => l.startsWith("outlook")) ?? "no outlook line",
+		t4Start.content[0].text.includes("  1. Plain string item\n  2. [coder] Structured task (detail)\n  3. No profile here (title only)"),
+		t4Start.content[0].text.split("\n").filter((l) => /^\s+\d+\. /.test(l)).join(" | ") ?? "no echo lines",
 	);
 	const t4NewOutlook = [
 		{ title: "Draft mission task", profile: "deep", detail: "Why this matters.", mission: "Full pre-drafted mission text." },
@@ -1260,8 +1260,8 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	check("t4-mission-round-trip", readPlan(t4PlanId).outlook[0].mission === "Full pre-drafted mission text.");
 	check(
 		"t4-set-outlook-text-compact",
-		t4Set.content[0].text.includes("[deep] Draft mission task · Back to a string"),
-		t4Set.content[0].text.split("\n")[0] ?? "",
+		t4Set.content[0].text.includes("  1. [deep] Draft mission task (detail, mission)\n  2. Back to a string"),
+		t4Set.content[0].text.split("\n").filter((l) => /^\s+\d+\. /.test(l)).join(" | ") ?? "no echo lines",
 	);
 
 	// (d) staleOutlookMarkers matches an OBJECT item by its title (same heuristic as strings)
@@ -1404,6 +1404,81 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		check("overlay-narrow-ctx-retained", t1line.includes("ctx 41k"), t1line);
 		comp3.dispose();
 	}
+}
+
+// ---------------------------------------------------------------- M8 t8: start_plan / set_outlook result echo (self-correction affordance)
+//
+// t7 Needs Decision item 1, option (ii): the tool results echo back the
+// STORED outlook shape — one line per item, compact form + a field-presence
+// suffix for object items — so the conductor can check what actually landed.
+// Mixed string/object outlook; suffixes must be exact; and the FULL
+// detail/mission text must NOT be echoed (context bloat).
+{
+	const t8Ctx = {
+		...fakeCtx,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", "t8-session.jsonl"),
+			buildContextEntries: () => [],
+		},
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, t8Ctx);
+	const t8Outlook = [
+		"Bare string item",
+		{ title: "Detail only", profile: "main", detail: "What it does — long detail text that must not be echoed." },
+		{ title: "Full epic item", profile: "deep", detail: "Why it matters.", mission: "Step one… long pre-drafted mission that must not be echoed." },
+		{ title: "Title only" },
+		{ title: "Mission only", profile: "fast", mission: "Another pre-drafted mission." },
+	];
+	const t8Start = await tools.start_plan.execute("t8s", { goal: "Outlook echo", outlook: t8Outlook }, new AbortController().signal, () => {}, t8Ctx);
+	const t8StartText = t8Start.content[0].text;
+	check(
+		"t8-start-plan-echo-lines",
+		t8StartText.includes(
+			"outlook (5):\n"
+				+ "  1. Bare string item\n"
+				+ "  2. [main] Detail only (detail)\n"
+				+ "  3. [deep] Full epic item (detail, mission)\n"
+				+ "  4. Title only (title only)\n"
+				+ "  5. [fast] Mission only (mission)",
+		),
+		t8StartText.split("\n").filter((l) => /^\s*\d+\. |^outlook/.test(l)).join(" | "),
+	);
+	check(
+		"t8-start-plan-echo-no-bloat",
+		!t8StartText.includes("long detail text that must not be echoed") &&
+			!t8StartText.includes("long pre-drafted mission that must not be echoed") &&
+			!t8StartText.includes("Step one…"),
+		"detail/mission bodies leaked into the result",
+	);
+
+	const t8Set = await tools.set_outlook.execute("t8o", { titles: t8Outlook }, new AbortController().signal, () => {}, t8Ctx);
+	const t8SetText = t8Set.content[0].text;
+	check(
+		"t8-set-outlook-echo-lines",
+		t8SetText.includes(
+			"Outlook replaced with 5 item(s):\n"
+				+ "  1. Bare string item\n"
+				+ "  2. [main] Detail only (detail)\n"
+				+ "  3. [deep] Full epic item (detail, mission)\n"
+				+ "  4. Title only (title only)\n"
+				+ "  5. [fast] Mission only (mission)",
+		),
+		t8SetText.split("\n").filter((l) => /^\s*\d+\./.test(l)).join(" | "),
+	);
+	check(
+		"t8-set-outlook-echo-no-bloat",
+		!t8SetText.includes("long detail text that must not be echoed") && !t8SetText.includes("Step one…"),
+		"detail/mission bodies leaked into the result",
+	);
+	check("t8-set-outlook-stored-lossless", JSON.stringify(readPlan(t8Start.details.planId).outlook) === JSON.stringify(t8Outlook));
+
+	// empty outlook → the pre-existing one-line "(none)" fallback stays
+	const t8Empty = await tools.set_outlook.execute("t8e", { titles: [] }, new AbortController().signal, () => {}, t8Ctx);
+	check("t8-set-outlook-empty-none", t8Empty.content[0].text.includes("Outlook replaced with 0 item(s):\n(none)"), t8Empty.content[0].text.split("\n")[0]);
+
+	// release the session's plan so no t8 plan leaks into later assertions
+	await tools.complete_plan.execute("t8c", { summary: "t8 done" }, new AbortController().signal, () => {}, t8Ctx);
+	fs.rmSync(path.join(tmpHome, ".pi", "plans", t8Start.details.planId), { recursive: true, force: true });
 }
 
 // ---------------------------------------------------------------- cleanup

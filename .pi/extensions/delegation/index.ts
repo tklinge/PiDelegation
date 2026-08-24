@@ -18,7 +18,7 @@ import type {
 	ExtensionCommandContext,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { DelegationConfig, Plan, Task } from "./types.ts";
+import type { DelegationConfig, OutlookItem, Plan, Task } from "./types.ts";
 import { IS_RESUMABLE_TASK } from "./types.ts";
 import { loadConfig, renderProfileTable } from "./config.ts";
 import {
@@ -609,6 +609,22 @@ const OUTLOOK_ITEM_SCHEMA = Type.Union(
 	},
 );
 
+// M8 t8 (from t7 Needs Decision item 1, option ii): echo back the STORED
+// outlook shape in start_plan/set_outlook results so the conductor can
+// self-correct against what actually landed (the local model has been observed
+// silently dropping structured fields). One line per item: compact form via
+// renderOutlookItem + a field-presence suffix for object items — NEVER the
+// full detail/mission text (context bloat). Bare strings render exactly as given.
+function outlookEchoLine(item: string | OutlookItem, index: number): string {
+	if (typeof item === "string") return `  ${index + 1}. ${item}`;
+	const present = [item.detail ? "detail" : null, item.mission ? "mission" : null].filter(Boolean).join(", ");
+	return `  ${index + 1}. ${renderOutlookItem(item)} (${present || "title only"})`;
+}
+
+function outlookEchoLines(items: Array<string | OutlookItem>): string {
+	return items.map((item, i) => outlookEchoLine(item, i)).join("\n");
+}
+
 function registerTools(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "start_plan",
@@ -659,7 +675,9 @@ function registerTools(pi: ExtensionAPI): void {
 					{
 						type: "text",
 						text: `Plan ${plan.id} created (repo: ${repo}).\n` +
-							`outlook (${plan.outlook.length}): ${plan.outlook.map(renderOutlookItem).join(" · ") || "(none)"}\n` +
+							(plan.outlook.length
+								? `outlook (${plan.outlook.length}):\n${outlookEchoLines(plan.outlook)}\n`
+								: "outlook (0): (none)\n") +
 							`Now dispatch the first task: dispatch_task(mission=...) — the mission must name exact file paths and acceptance criteria. One task at a time (serial).`,
 					},
 				],
@@ -931,7 +949,7 @@ function registerTools(pi: ExtensionAPI): void {
 				content: [
 					{
 						type: "text",
-						text: `Outlook replaced with ${params.titles.length} item(s): ${params.titles.map(renderOutlookItem).join(" · ") || "(none)"}\n${nextStepNudge(plan)}`,
+						text: `Outlook replaced with ${params.titles.length} item(s):\n${params.titles.length ? outlookEchoLines(params.titles) : "(none)"}\n${nextStepNudge(plan)}`,
 					},
 				],
 				details: { outlook: params.titles },

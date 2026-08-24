@@ -62,7 +62,7 @@ packages, ~16 candidates) reinforced these choices and motivated M6-pre — see
 | **Task** | One dispatched worker run: `running → done | failed | cancelled | interrupted`. Each task keeps a report file, its worker session file, and git-state bookkeeping. |
 | **Report** | Worker's final structured message (cap 8KB), saved to disk. Injected (in full) into tasks the conductor explicitly attaches it to. |
 | **Digest** | ≤1.5KB section of the report (`### Digest`). The only per-task content that enters conductor context. |
-| **Outlook** | Advisory ordered list of intended-but-undispatched task titles. Drives the progress UI and re-briefing; freely editable; not a contract. |
+| **Outlook** | Advisory ordered list of intended-but-undispatched tasks. Items are bare strings (back-compat) OR objects `{title, profile?, detail?, mission?}` — the "Epic sub-task" shape (M8): `profile` = intended model profile, `detail` = 1–3 sentences of what/why, `mission` = optional pre-drafted mission, which is **advisory** — the conductor reuses/adapts it at dispatch (§8.2). Drives the progress UI and re-briefing; freely editable; not a contract. |
 
 ## 4. Architecture
 
@@ -188,7 +188,14 @@ above assumes the pi harness itself is alive. After a *sudden death of the main 
   "repo": "/home/titus/Documents/Projects/ThinkPython",
   "createdAt": "...", "updatedAt": "...",
   "status": "active",                            // active | complete | aborted
-  "outlook": ["Polish chapter03", "Polish chapter04", "..."],
+  // M8: items are bare strings (back-compat) OR "Epic sub-task" objects
+  // {title, profile?, detail?, mission?} — pre-drafted missions are ADVISORY
+  // (the conductor reuses/adapts them at dispatch, §8.2). Stored pass-through
+  // (as given); rendering is compact (`[profile] title`) or full (the /plan
+  // overlay `p` view, §9.2).
+  "outlook": ["Polish chapter03",
+              { "title": "Polish chapter04", "profile": "main",
+                "detail": "Deep pass over chapter04: …", "mission": "…" }],
   "tasks": [
     {
       "id": "t1",                                // sequential per plan
@@ -327,11 +334,22 @@ expectation (run the repo's own checklist on touched files where feasible), repo
 
 ### 8.1 Tools (all extension-registered; v1 set)
 
+**All five tools are ALWAYS-ACTIVE (M8, KV-stable).** Tool schemas ride in the LLM
+request PREFIX: activating/deactivating them (pre-M8 `setActiveTools` on plan
+start/complete) forced a full KV re-prefill of the conductor session at both
+transitions. The five tools are now registered permanently active and
+`setActiveTools` is never called mid-session. Accepted cost: ~1KB of tool
+descriptions ride in every pi session's requests even with no plan (one-time;
+the prefix stays cached). No config knob. The "no plan" guard is purely the
+runtime check in `dispatch_task` / `set_outlook` / `complete_plan` ("No active
+plan in this session — call start_plan first"). Worker recursion is still
+prevented by the workers' `--no-extensions` spawn (unchanged).
+
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
-| `start_plan` | `goal: string`, `repo?: string` (default cwd), `outlook?: string[]` | Creates `~/.pi/plans/<id>/plan.json`, injects/refreshes the conductor-protocol message, returns plan id + state summary. Fails if session already owns an active plan. |
+| `start_plan` | `goal: string`, `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>` (M8) | Creates `~/.pi/plans/<id>/plan.json`, injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed (M8). Fails if session already owns an active plan. |
 | `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number`, `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` (M6-pre.1) | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends the live profile table (§11). Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: m outlook items, 0 running — dispatch next, update outlook, or complete."). |
-| `set_outlook` | `titles: string[]` | Replaces the advisory outlook. |
+| `set_outlook` | `titles: Array<string \| {title, profile?, detail?, mission?}>` (M8) | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance, M8). |
 | `complete_plan` | `summary: string` | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits), sets status `complete`, clears widget. Protocol requires independent verification first (§8.3). |
 | `plan_status` | — | Read-only: active plan state (goal, repo, task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). |
 
@@ -354,6 +372,15 @@ tokens):
 - **`[Plan feedback]` messages are plan-level direction** (M6-pre.2): before the next
   `dispatch_task`, act on them — update `set_outlook`, re-scope the mission, or state
   why you're not changing course. Never silently ignore them.
+- **Author the outlook substantively (M8):** each item is an object with a `profile`
+  and a 1–3 sentence `detail`; pre-draft a `mission` for non-trivial items so the user
+  can read the intended plan in the /plan overlay (`p` view). Pre-drafted missions are
+  **advisory** — at dispatch, **reuse/adapt** the item's pre-drafted mission rather than
+  silently diverging from what the user read.
+- **`start_plan` / `set_outlook` results echo the stored outlook shape** (compact line
+  + field-presence suffix per item, M8) — check it against what you intended and
+  self-correct with `set_outlook` if fields were dropped or mangled (observed
+  local-model failure mode).
 - Never perform worker work yourself (you may read files and run checks to *verify*).
 - Weigh user messages at every decision point; fold their feedback into missions.
 - Missions must name exact paths and acceptance criteria; attach prior reports when their
@@ -385,12 +412,25 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 
 ### 9.2 `/plan` overlay (custom TUI, read-only; `ctx.ui.custom`, TUI mode only)
 
-- **Tasks pane:** `id · status icon (✓ ✗ ⏳ ↷⌀) · title · peak ctx · duration`
-- **Outlook pane:** planned titles (stale-marked if the task already ran under a different title)
+- **Tasks pane:** `id · status icon (✓ ✗ ⏳ ↷⌀) · title · peak ctx · duration · profile
+  tag`; when a line overflows the width, meta fields are dropped in the order
+  hints → duration → ctx — the **profile tag is retained preferentially** (M8).
+- **Outlook pane:** planned tasks — bare strings render as-is, object items render
+  compact as `[profile] title` (brackets only when a profile is set); stale-marked if
+  the task already ran under a different title (matched on the item's `title`).
 - **Report browser:** select task → `r` → read-only pager of `report.md` (and partials);
   `m` → read-only pager of the task's *mission* text (what it was actually told to do —
   M6-pre.2)
-- **Live tail:** `l` while a task runs → streaming worker tail (text/thinking + tool lines)
+- **Plan "Epic" view (M8):** `p` → read-only pager of the whole plan: id, full goal
+  (wrapped, never truncated), repo, created/updated, every outlook item (compact line
+  + `detail:`/`mission:` continuations for object items), then the executed task log
+  (status, profile, ctx, duration, digest first bullet).
+- **Goal view (M8):** `g` → read-only pager of the full goal text, never truncated.
+- **Live tail:** `l` while a task runs → streaming worker tail (text tail, the worker's
+  real thinking with a `◆ ` prefix — the `… thinking` placeholder is gone (M8) — + tool
+  lines)
+- **Hint line:** `↑/↓ select · r report · m mission · l live · p plan · g goal ·
+  f feedback · esc close`.
 - **Framed feedback (M6-pre.2):** `f` opens a single-line input; Enter sends
   `[Plan feedback] <text>` as a **real user message** via `pi.sendUserMessage` — it
   appears in the transcript exactly like user input (no hidden channel); Esc cancels the
@@ -407,7 +447,9 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 
 - `dispatch_task` call: title, mission preview, attached report ids; `profile` shown
   when given (M6-pre.3).
-- Live (streaming): last tool line + text/thinking tail + `ctx NNk/96k · turn n`.
+- Live (streaming): last tool line + text tail + `◆ `-prefixed worker thinking (M8: the
+  real streamed thinking text replaces the `… thinking` placeholder) + `ctx NNk/96k · turn n`.
+  The print-mode console fallback stays quiet: only →/✗/⚠ lines stream to the console.
 - Result: status icon, digest, changed-file count, `turns ↑ ↓ R W · ctx peak · duration`,
   report path; **`· <profile> · <thinking|no-thinking>`** appended when a profile was in
   play (M6-pre.3); expand (Ctrl+O) → full digest + open-issues list.
@@ -511,6 +553,17 @@ tasks, quality ≥ baseline on human review, and the recovery drill works end-to
 §11/§8.1), framed plan feedback (§9.2/§8.2), UI surfacing (§9.3), and power-failure
 resilience R1–R5 (§5.4) — done and verified after the M5 pilot.
 
+**M8 (delivered 2026-08-23/24):** conductor KV stability — all five tools
+always-active, no `setActiveTools` mid-session (§8.1); worker thinking visibility —
+`◆ `-prefixed real thinking in the TUI live views (§9.2/§9.3); plan-structure upgrade —
+outlook items `string | {title, profile?, detail?, mission?}` with the protocol's
+outlook-authoring duty and the start_plan/set_outlook result echo
+(§3/§6.1/§8.1/§8.2); overlay `p` (plan "Epic") and `g` (full goal) views +
+tasks-pane profile retention (§9.2). **ROLES — named persistent role sessions
+(e.g. architect/reviewer back-and-forth loops): DEFERRED to a future planning round**
+(M8 decision, 2026-08-23): `resumeTaskId` covers task continuity, but there is no
+cross-mission role memory; M8 neither designs nor stubs them.
+
 **v1 (this design):** as specified. JSON-mode workers. Conductor steering only.
 
 Model-switch efficiency note (2026-08-21): switching conductor sessions across
@@ -576,7 +629,8 @@ pi packages only); `package.json` added only when packaging for sharing.
 | **M5** pilot | ThinkPython 4-chapter pilot (arm 2) + baseline (arm 1) [+ optional arm 3] | **DONE 2026-08-20** — success bar PASS (metrics table vs §12; see HANDOFF.md M5 entry) |
 | **M6-pre** (2026-08-21) | M6-pre.1 model profiles + per-dispatch selection; M6-pre.2 framed plan feedback; M6-pre.3 UI surfacing; M6-pre.4 power-failure resilience R1–R5 | **DONE 2026-08-21** — live 3-task mixed-profile plan spawned correct `--model`/`--thinking` per task; mid-task feedback consumed at the task boundary (conductor updated outlook); R5 harness-kill drill A1–A7 all PASS (`test/scripts/m6-crash-drill.sh`) |
 | **M6** (open) | pi-package packaging/sharing; M5 re-validation — re-scoped 2026-08-21 (user) as a full 20-chapter profile-mixed editorial pass on ThinkPython from main@4866fc6 | **Editorial pass DONE 2026-08-22** (22/22 tasks, 0 failures, all success-bar items PASS; see HANDOFF "M6 editorial pass done & verified"). Packaging remains (deferred behind M7) |
-| **M7** (2026-08-22, in prep) | ThinkPython examples restructure: per-chapter `examples/` dirs of production-style, concept-bounded examples replacing demos; exercise-coverage gap fill (ch03); unittest suites where book-taught (ch19+) | In prep — spec + kickoff prompt in HANDOFF "M7 kickoff notes"; awaiting author go-ahead (one veto-able decision: solution-bank retirement) |
+| **M7** (2026-08-22) | ThinkPython examples restructure: per-chapter `examples/` dirs of production-style, concept-bounded examples replacing demos; exercise-coverage gap fill (ch03); unittest suites where book-taught (ch19+) | **DONE 2026-08-22** — 24-task plan, zero task failures; merged to ThinkPython `main` as bfc808c (see HANDOFF "M7 kickoff notes") |
+| **M8** (2026-08-23/24) | Conductor KV stability (all five tools always-active), worker thinking stream (`◆ ` lines in TUI live views), plan-structure upgrade (outlook items w/ profile/detail/pre-drafted mission) + overlay `p` (plan "Epic") / `g` (goal) views | **DONE 2026-08-23/24** — t7 live TUI verification: b–f PASS, a PARTIAL (model structured-output compliance, not a UI defect — mission rendering covered by the headless t5 test); see HANDOFF "M8 done & verified" |
 
 ---
 

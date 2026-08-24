@@ -9,16 +9,7 @@ inputs, and a structured report. All plan state lives on disk
 - **Design:** [`DESIGN.md`](./DESIGN.md) — the full specification (concepts, state
   format, worker runner, conductor protocol, UI, git policy, experiment plan,
   milestones). Read this first.
-- **Status:** M0–M6-pre implemented and verified (2026-08-21). M5 pilot complete;
-  M6-pre delivered multi-model dispatch (model profiles), framed plan feedback,
-  and power-failure resilience. **M6 (2026-08-22):** full 20-chapter
-  profile-mixed editorial pass on ThinkPython complete (22/22 tasks, 0
-  failures — see HANDOFF.md). **M7 (2026-08-22, in prep):** examples
-  restructure pass on ThinkPython (production-style `examples/` dirs
-  replacing demos, ch03 exercise gap, unittest suites where book-taught) —
-  spec + kickoff prompt in HANDOFF.md. Remaining scope: **pi-package
-  packaging / sharing** (open). Specs live in `DESIGN.md`; the M6-pre
-  research archive is [`RESEARCH.md`](./RESEARCH.md).
+- **Status:** M0–M8 implemented and verified (2026-08-21 – 2026-08-24). M5 pilot complete; M6-pre delivered multi-model dispatch (model profiles), framed plan feedback, and power-failure resilience. **M6 (2026-08-22):** full 20-chapter profile-mixed editorial pass on ThinkPython complete (22/22 tasks, 0 failures — see HANDOFF.md). **M7 (2026-08-22):** examples restructure pass on ThinkPython complete (merged to ThinkPython `main` as bfc808c). **M8 (2026-08-23/24):** conductor KV stability (all five delegation tools always-active), worker thinking visible in the `/plan` live views, and the upgraded plan outlook (items can carry `profile` / `detail` / a pre-drafted `mission`) with overlay `p` (plan "Epic") and `g` (goal) views. Remaining scope: **pi-package packaging / sharing** (open). Specs live in `DESIGN.md`; the M6-pre research archive is [`RESEARCH.md`](./RESEARCH.md).
 - **Handoff:** [`HANDOFF.md`](./HANDOFF.md) — current state, verified environment
   facts, operational gotchas, and the M2 scope/checklist. Read this before
   continuing work.
@@ -85,3 +76,13 @@ model or an unsupported thinking level is rejected with an actionable error).
 `/planfb <text>` command send framed `[Plan feedback]` messages to the
 conductor, which must act on them before the next dispatch — review is
 read-only, with no human editing of the plan.
+
+**Plan outlook (M8):** outlook items are bare strings (back-compat) or objects
+`{title, profile?, detail?, mission?}` — intended profile, 1–3 sentence
+what/why, and an optional pre-drafted mission, which is *advisory*: the
+conductor reuses/adapts it at dispatch. Compact renderings (outlook pane,
+`plan_status`, tool results) show `[profile] title` (brackets only when a
+profile is set). The `/plan` overlay's `p` key opens the full plan "Epic"
+(goal, repo, every item's detail/mission, executed task log) and `g` the full
+goal; `start_plan`/`set_outlook` results echo back the stored items (compact
+line + field-presence suffix) so the conductor can self-correct.
