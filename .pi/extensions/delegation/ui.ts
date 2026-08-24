@@ -10,7 +10,7 @@
  */
 
 import * as fs from "node:fs";
-import { Text, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { Text, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Plan, Task, Usage, OutlookItem } from "./types.ts";
 
 // Minimal structural ctx type: satisfied by both event ctx and tool ctx.
@@ -351,7 +351,7 @@ export interface PlanOverlayTheme {
 	bold(text: string): string;
 }
 
-type OverlayView = "main" | "report" | "live" | "mission";
+type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
 
 /**
  * The `/plan` overlay (DESIGN.md §9.2): read-only custom TUI.
@@ -360,9 +360,14 @@ type OverlayView = "main" | "report" | "live" | "mission";
  *   main   — plan header, tasks pane (selectable), outlook pane (stale-marked)
  *   report — read-only pager over the selected task's report.md (`r`)
  *   live   — streaming worker tail while a task runs (`l`)
+ *   plan   — read-only pager over the plan "Epic" text: full goal, repo, every
+ *            planned outlook item (title/profile/detail/mission) + task log (`p`)
+ *   goal   — read-only pager over the full (wrapped, never truncated) goal (`g`)
  *
- * Keys (main): ↑/↓ or j/k select · r report · l live tail · esc/q close.
- * Keys (report/live): ↑/↓ scroll · pgup/pgdn page · home/end · esc/q back (esc in main closes).
+ * Keys (main): ↑/↓ or j/k select · r report · m mission · l live · p plan ·
+ *              g goal · f feedback · esc/q close.
+ * Keys (report/plan/goal/mission pagers): ↑/↓ scroll · pgup/pgdn page ·
+ *              home/end · esc/q back (esc in main closes).
  *
  * The overlay never blocks the agent loop: it refreshes on a 500ms interval
  * by re-reading plan state through getSnapshot() and requesting a re-render.
@@ -388,6 +393,10 @@ export class PlanOverlayComponent {
 	private missionLines: string[] = [];
 	private missionOffset = 0;
 	private missionTitle = "";
+	// M8 t5: plan (Epic) + goal pagers — content is rebuilt from the live
+	// snapshot on every render; only the scroll offset is kept
+	private planOffset = 0;
+	private goalOffset = 0;
 	private flashMsg = "";
 	private flashUntil = 0;
 	private timer: ReturnType<typeof setInterval> | null = null;
@@ -494,6 +503,19 @@ export class PlanOverlayComponent {
 				this.view = "mission";
 				return;
 			}
+			// M8 t5: `p` → plan "Epic" pager, `g` → full goal pager
+			if (key === "p") {
+				if (!snap.plan) return this.setFlash("no active plan");
+				this.planOffset = 0;
+				this.view = "plan";
+				return;
+			}
+			if (key === "g") {
+				if (!snap.plan) return this.setFlash("no active plan");
+				this.goalOffset = 0;
+				this.view = "goal";
+				return;
+			}
 			return;
 		}
 		if (this.view === "report") {
@@ -516,6 +538,18 @@ export class PlanOverlayComponent {
 			else if (key === "pageDown") this.missionOffset = Math.min(Math.max(0, this.missionLines.length - 1), this.missionOffset + page);
 			else if (key === "home") this.missionOffset = 0;
 			else if (key === "end") this.missionOffset = Math.max(0, this.missionLines.length - 1);
+			return;
+		}
+		if (this.view === "plan") {
+			if (key === "escape" || key === "q") return (this.view = "main");
+			const total = snap.plan ? this.buildEpicLines(snap.plan, this.opts.tui.terminal.columns).length : 0;
+			this.planOffset = this.scrollPager(this.planOffset, total, key);
+			return;
+		}
+		if (this.view === "goal") {
+			if (key === "escape" || key === "q") return (this.view = "main");
+			const total = snap.plan ? this.wrapText(snap.plan.goal, this.opts.tui.terminal.columns).length : 0;
+			this.goalOffset = this.scrollPager(this.goalOffset, total, key);
 			return;
 		}
 		// live
@@ -545,6 +579,57 @@ export class PlanOverlayComponent {
 		return Math.max(4, Math.min(40, rows - 8));
 	}
 
+	/** M8 t5: shared pager scroll (same key vocabulary as the report/mission pagers). */
+	private scrollPager(offset: number, total: number, key: string): number {
+		const page = this.pageHeight();
+		const maxOffset = Math.max(0, total - 1);
+		if (key === "up" || key === "k") return Math.max(0, offset - 1);
+		if (key === "down" || key === "j") return Math.min(maxOffset, offset + 1);
+		if (key === "pageUp") return Math.max(0, offset - page);
+		if (key === "pageDown") return Math.min(maxOffset, offset + page);
+		if (key === "home") return 0;
+		if (key === "end") return maxOffset;
+		return offset;
+	}
+
+	/** M8 t5: plain-text word wrap (long tokens are hard-split) — wraps, never clips. */
+	private wrapText(text: string, width: number, indent = ""): string[] {
+		const lines: string[] = [];
+		const max = Math.max(4, width - indent.length);
+		for (const raw of text.split("\n")) {
+			const t = raw.replace(/\s+/g, " ").trim();
+			if (!t) {
+				lines.push("");
+				continue;
+			}
+			let cur = "";
+			const push = (w: string) => {
+				if (!cur) cur = w;
+				else if (visibleWidth(cur) + 1 + visibleWidth(w) <= max) cur += ` ${w}`;
+				else {
+					lines.push(indent + cur);
+					cur = w;
+				}
+			};
+			for (const word of t.split(" ")) {
+				while (word.length > max) {
+					push(word.slice(0, max));
+					word = word.slice(max);
+				}
+				push(word);
+			}
+			if (cur) lines.push(indent + cur);
+		}
+		return lines;
+	}
+
+	/** M8 t5: first substantive digest line — prefers a `-`/`*` bullet, skips heading lines. */
+	private digestFirstBullet(digest: string | undefined): string {
+		const lines = (digest ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+		const bullet = lines.find((l) => /^[-*][ \t]/.test(l)) ?? lines.find((l) => !l.startsWith("#"));
+		return (bullet ?? "").replace(/^[-*][ \t]*/, "").trim();
+	}
+
 	private setFlash(msg: string): void {
 		this.flashMsg = msg;
 		this.flashUntil = Date.now() + 2500;
@@ -569,6 +654,8 @@ export class PlanOverlayComponent {
 		if (this.view === "report") lines = this.renderReport(width);
 		else if (this.view === "live") lines = this.renderLive(snap, width);
 		else if (this.view === "mission") lines = this.renderMission(width);
+		else if (this.view === "plan") lines = this.renderPlan(snap, width);
+		else if (this.view === "goal") lines = this.renderGoal(snap, width);
 		else lines = this.renderMain(snap, width);
 		return lines.map((l) => truncateToWidth(l, width));
 	}
@@ -616,12 +703,32 @@ export class PlanOverlayComponent {
 				if (t.reportPath) hints.push("r:report");
 				if (t.status === "running") hints.push("l:live");
 				if (t.failureReason) hints.push(t.failureReason);
-				// `id · icon · title · peak ctx · duration` (DESIGN.md §9.2); title gets the slack
-				const fixedLen =
-					cursor.length + 1 + icon.length + 1 + t.id.length + 2 + (ctx ? ctx.length + 2 : 0) + (dur ? dur.length + 2 : 0) + (profileTag ? profileTag.length + 2 : 0) + (hints.length ? hints.join(" ").length + 2 : 0);
-				const title = this.fitTitle(t.title, width, fixedLen);
-				const meta = [ctx, dur, profileTag, hints.join(" ")].filter(Boolean).join("  ");
-				const plain = `${cursor} ${icon} ${t.id}  ${title}${meta ? "  " + meta : ""}`;
+				const hintsStr = hints.join(" ");
+				// `id · icon · title · meta` (DESIGN.md §9.2); the title gets the slack.
+				// M8 t5 (R1): the profile tag is the most important meta field —
+				// when the line overflows the width it is RETAINED; fields are
+				// dropped in the order hints → duration → ctx, and the profile
+				// only drops if the line is impossible.
+				const prefix = `${cursor} ${icon} ${t.id}  `;
+				const active = new Set([ctx, dur ?? "", profileTag, hintsStr].filter(Boolean));
+				const metaFields = () => [ctx, dur ?? "", profileTag, hintsStr].filter((x) => x !== "" && active.has(x));
+				// visible cell width (icons like ⏳/✓ can be 2 cells — pi-tui's truncateToWidth agrees)
+				const metaLen = () => {
+					const mf = metaFields();
+					return mf.length ? mf.reduce((n, x) => n + visibleWidth(x), 0) + 2 * (mf.length - 1) + 2 : 0;
+				};
+				const prefixLen = visibleWidth(prefix);
+				const dropOrder = [hintsStr, dur ?? "", ctx, profileTag]; // profile last
+				let title = "";
+				let plain = prefix;
+				for (let pass = 0; pass <= dropOrder.length; pass++) {
+					title = this.fitTitle(t.title, width, prefixLen + metaLen());
+					const mf = metaFields();
+					plain = prefix + title + (mf.length ? "  " + mf.join("  ") : "");
+					if (visibleWidth(plain) <= width) break;
+					const victim = dropOrder[pass];
+					if (victim) active.delete(victim);
+				}
 				lines.push(isSelected ? f("accent", plain) : f("muted", plain));
 				if (title.length < t.title.length) lines.push(f("dim", `      ${t.title}`));
 			}
@@ -663,18 +770,26 @@ export class PlanOverlayComponent {
 				"dim",
 				this.feedbackInput !== null
 					? "  enter send · esc cancel"
-					: "  ↑/↓ select · m mission · r report · l live · f feedback · esc close",
+					: "  ↑/↓ select · r report · m mission · l live · p plan · g goal · f feedback · esc close",
 			),
 		);
 		return lines;
 	}
 
-	/** Fit a title into the remaining width; returns the (possibly truncated) title. */
+	/** Fit a title into the remaining width (visible cells); returns the (possibly truncated) title. */
 	private fitTitle(title: string, width: number, used: number): string {
 		const room = Math.max(4, width - used);
 		const plain = title.replace(/\s+/g, " ");
-		if (plain.length <= room) return plain;
-		return plain.slice(0, room - 1) + "…";
+		if (visibleWidth(plain) <= room) return plain;
+		let out = "";
+		let vw = 0;
+		for (const ch of plain) {
+			const cw = visibleWidth(ch);
+			if (vw + cw > room - 1) break;
+				out += ch;
+				vw += cw;
+			}
+		return out + "…";
 	}
 
 	// -- report pager -------------------------------------------------------
@@ -713,6 +828,92 @@ export class PlanOverlayComponent {
 		}
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
+		return lines;
+	}
+
+	// -- plan "Epic" pager (M8 t5, `p`) -------------------------------------
+
+	/**
+	 * M8 t5: the plan-overview "Epic" text, built from the live plan snapshot:
+	 * plan id; FULL goal (wrapped, never truncated); repo; created/updated;
+	 * OUTLOOK (n) — every planned item (compact line via renderOutlookItem +
+	 * indented `detail`/`mission` continuations for object items);
+	 * TASKS (n) — per-task log lines (id, status, title, profile, ctx, duration,
+	 * digest first bullet; ≤3 wrapped lines per task).
+	 */
+	private buildEpicLines(plan: Plan, width: number): string[] {
+		const wrap = (t: string, ind: string) => this.wrapText(t, width, ind);
+		const lines: string[] = [];
+		lines.push(`id: ${plan.id}`);
+		lines.push("goal:");
+		lines.push(...wrap(plan.goal, "  "));
+		lines.push(`repo: ${plan.repo}`);
+		lines.push(`created: ${plan.createdAt}`);
+		lines.push(`updated: ${plan.updatedAt}`);
+		lines.push("");
+		lines.push(`OUTLOOK (${plan.outlook.length}):`);
+		if (plan.outlook.length === 0) lines.push("  (empty)");
+		plan.outlook.forEach((item, i) => {
+			const o = typeof item === "string" ? null : item;
+			lines.push(`  ${i + 1}. ${renderOutlookItem(item)}`);
+			if (o?.detail) lines.push(...wrap(`detail: ${o.detail}`, "     "));
+			if (o?.mission) {
+				lines.push("     mission:");
+				lines.push(...wrap(o.mission, "       "));
+			}
+		});
+		lines.push("");
+		lines.push(`TASKS (${plan.tasks.length}):`);
+		if (plan.tasks.length === 0) lines.push("  (none dispatched yet)");
+		for (const t of plan.tasks) {
+			const meta = [t.profile ? `profile ${t.profile}` : null, t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null, taskDurationLabel(t)].filter(Boolean).join(" · ");
+			lines.push(`  ${taskStatusIcon(t.status)} ${t.id} ${t.title}${meta ? ` · ${meta}` : ""}`);
+			const firstBullet = this.digestFirstBullet(t.digest);
+			if (firstBullet) lines.push(...wrap(`digest: ${firstBullet}`, "     ").slice(0, 2));
+		}
+		return lines;
+	}
+
+	private renderPlan(snap: PlanSnapshot, width: number): string[] {
+		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
+		const lines: string[] = [];
+		const plan = snap.plan;
+		if (!plan) {
+			lines.push(f("accent", this.opts.theme.bold("PLAN — none active in this session")));
+			lines.push(f("dim", "  esc/q back"));
+			return lines;
+		}
+		lines.push(f("accent", this.opts.theme.bold(`PLAN — ${plan.id} (${plan.status})`)));
+		const body = this.buildEpicLines(plan, width);
+		const page = this.pageHeight();
+		const total = body.length;
+		const offset = Math.min(this.planOffset, Math.max(0, total - 1));
+		const end = Math.min(total, offset + page);
+		for (let i = offset; i < end; i++) lines.push(f("muted", body[i]));
+		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
+		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
+		return lines;
+	}
+
+	// -- goal pager (M8 t5 R2, `g`) ------------------------------------------
+
+	private renderGoal(snap: PlanSnapshot, width: number): string[] {
+		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
+		const lines: string[] = [];
+		const plan = snap.plan;
+		if (!plan) {
+			lines.push(f("accent", this.opts.theme.bold("GOAL — none active in this session")));
+			lines.push(f("dim", "  esc/q back"));
+			return lines;
+		}
+		lines.push(f("accent", this.opts.theme.bold(`goal: ${plan.id}`)));
+		const body = this.wrapText(plan.goal, width);
+		const page = this.pageHeight();
+		const total = body.length;
+		const offset = Math.min(this.goalOffset, Math.max(0, total - 1));
+		const end = Math.min(total, offset + page);
+		for (let i = offset; i < end; i++) lines.push(f("muted", body[i]));
+		lines.push(f("dim", `  ${total} line(s) · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
 		return lines;
 	}
 

@@ -1296,6 +1296,116 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	fs.rmSync(path.join(tmpHome, ".pi", "plans", t4PlanId), { recursive: true, force: true });
 }
 
+// ---------------------------------------------------------------- M8 t5: /plan overlay — `p` (plan Epic) / `g` (goal) pagers + tasks-pane profile retention
+{
+	const t5Now = Date.now();
+	const iso5 = (msAgo) => new Date(t5Now - msAgo).toISOString();
+	const longGoal =
+		"Ship a delegation conductor that keeps the KV cache stable across the whole plan lifecycle and gives the user a first-class, readable picture of the entire plan: every planned task with its intended profile, what it will do, and the pre-drafted mission, plus an executed task log with digests.";
+	const t5Plan = {
+		id: "20260823-204621-overlay-t5",
+		goal: longGoal,
+		repo: scratchRepo,
+		createdAt: iso5(3600_000),
+		updatedAt: iso5(60_000),
+		status: "active",
+		outlook: [
+			{
+				title: "Draft mission task",
+				profile: "deep",
+				detail: "Write the mission body with the four mandated headings and verify the report lands on disk.",
+				mission: "Step one: read HANDOFF.md. Step two: implement the change. Step three: run the tests and report back with the mandatory headings.",
+			},
+			"Back to a string",
+		],
+		tasks: [
+			{ id: "t1", title: "Draft mission task", mission: "m", status: "done", profile: "deep", peakContextTokens: 41234, digest: "### Digest\n- implemented the mission body\n- verified report", startedAt: iso5(600_000), endedAt: iso5(480_000) },
+			{ id: "t2", title: "Running task", mission: "m", status: "running", profile: "coder", startedAt: iso5(30_000) },
+		],
+	};
+	let t5Closed = false;
+	const t5Tui = { requestRender: () => {}, terminal: { columns: 100, rows: 40 } };
+	const comp = new ui.PlanOverlayComponent({
+		tui: t5Tui,
+		theme: fakeTheme,
+		done: () => {
+			t5Closed = true;
+		},
+		getSnapshot: () => ({ plan: t5Plan, recoverable: [], running: { taskId: "t2", startedAt: iso5(30_000), peakContextTokens: 5000, turns: 1, profile: "coder" }, liveLines: [] }),
+	});
+
+	// (a) `p` opens the plan Epic pager: full goal + outlook detail/mission + task log w/ profile
+	comp.handleInput("p");
+	let out = comp.render(100).join("\n");
+	check("overlay-plan-pager-opens", out.startsWith("PLAN — 20260823-204621-overlay-t5 (active)"), out.split("\n")[0]);
+	check(
+		"overlay-plan-goal-full",
+		out.includes("Ship a delegation conductor") && out.includes("executed task log") && out.includes("digests."),
+		out.split("\n").slice(2, 7).join(" ").slice(0, 120),
+	);
+	check("overlay-plan-outlook-compact", out.includes("1. [deep] Draft mission task") && out.includes("2. Back to a string"));
+	check("overlay-plan-outlook-detail", out.includes("detail: Write the mission body"));
+	check("overlay-plan-outlook-mission", out.includes("Step one: read HANDOFF.md") && out.includes("mandatory headings."));
+	check(
+		"overlay-plan-task-log",
+		out.includes("✓ t1 Draft mission task") && out.includes("profile deep") && out.includes("ctx 41k") && out.includes("digest: implemented the mission body"),
+		out.split("\n").filter((l) => l.includes("t1 ")).join(" | ").slice(0, 140),
+	);
+	check("overlay-plan-task-running", out.includes("⏳ t2 Running task") && out.includes("profile coder"), out.split("\n").find((l) => l.includes("t2 Running")) ?? "no line");
+	check("overlay-plan-no-clip", comp.render(100).every((l) => [...l].length <= 100), `widest=${Math.max(...comp.render(100).map((l) => [...l].length))}`);
+	comp.handleInput("\x1b");
+	check("overlay-plan-esc-to-main", comp.render(100).join("\n").includes("TASKS"));
+
+	// (b) `g` opens the full-goal pager — multi-line goal at width 100 wraps, never truncates
+	comp.handleInput("g");
+	out = comp.render(100).join("\n");
+	check("overlay-goal-opens", out.startsWith("goal: 20260823-204621-overlay-t5"), out.split("\n")[0]);
+	const t5Body = comp.render(100).slice(1, -1);
+	check("overlay-goal-multiline", t5Body.length > 2, `${t5Body.length} body line(s)`);
+	check(
+		"overlay-goal-full-text",
+		t5Body.join(" ").replace(/\s+/g, " ").trim() === longGoal.replace(/\s+/g, " ").trim(),
+		t5Body.join(" ").slice(0, 100),
+	);
+	comp.handleInput("\x1b");
+	check("overlay-goal-esc-to-main", comp.render(100).join("\n").includes("TASKS"));
+
+	// (d) second Esc closes the overlay
+	comp.handleInput("\x1b");
+	check("overlay-esc-closes", t5Closed === true);
+	comp.dispose();
+
+	// (c) tasks-pane profile retention at a narrow width: hints drop first, then duration;
+	// the profile tag (most important meta) is retained — for both done AND running (⏳) rows
+	{
+		const narrowPlan = {
+			id: "20260823-204621-narrow",
+			goal: "Narrow width test",
+			repo: scratchRepo,
+			status: "active",
+			outlook: [],
+			tasks: [
+				{ id: "t1", title: "A fairly long task title for width tests", status: "done", profile: "coder", peakContextTokens: 41234, reportPath: "/tmp/r.md", startedAt: iso5(150_000), endedAt: iso5(30_000) },
+				{ id: "t2", title: "Running one", status: "running", profile: "fast", startedAt: iso5(10_000) },
+			],
+		};
+		const comp3 = new ui.PlanOverlayComponent({
+			tui: { requestRender: () => {}, terminal: { columns: 28, rows: 40 } },
+			theme: fakeTheme,
+			done: () => {},
+			getSnapshot: () => ({ plan: narrowPlan, recoverable: [], running: { taskId: "t2", startedAt: iso5(10_000), peakContextTokens: 0 }, liveLines: [] }),
+		});
+		const narrow = comp3.render(28).join("\n");
+		const t1line = narrow.split("\n").find((l) => l.includes("t1")) ?? "";
+		const t2line = narrow.split("\n").find((l) => l.includes("t2")) ?? "";
+		check("overlay-narrow-profile-retained", t1line.includes("coder") && t2line.includes("fast"), JSON.stringify({ t1line, t2line }));
+		check("overlay-narrow-hints-dropped-first", !t1line.includes("r:report") && !t2line.includes("l:live"), t1line + " | " + t2line);
+		check("overlay-narrow-duration-dropped", !t1line.includes("2m0s"), t1line);
+		check("overlay-narrow-ctx-retained", t1line.includes("ctx 41k"), t1line);
+		comp3.dispose();
+	}
+}
+
 // ---------------------------------------------------------------- cleanup
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);
