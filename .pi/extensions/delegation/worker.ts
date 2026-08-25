@@ -1,12 +1,13 @@
 /**
  * PiDelegation — worker runner (DESIGN.md §7).
  *
- * Spawns one `pi -p --mode json --session <file>` per task (cwd = plan repo),
- * parses the JSONL event stream defensively, enforces the context watchdog,
- * turn cap and loop detector, and extracts the mandated report.
+ * Spawns one `pi --mode rpc --session <file>` per task (cwd = plan repo),
+ * parses the JSONL event stream defensively, enforces the two-tier context
+ * watchdog (soft warn nudge / hard-ceiling graceful abort), the turn cap and
+ * loop detector, and extracts the mandated report.
  *
- * The transport is behind an interface (JsonTransport today) so v1.1 can swap
- * in an `--mode rpc` transport without touching the rest of the extension.
+ * The transport is behind an interface (RpcTransport today); tests inject
+ * fakes via RunWorkerOptions.transport.
  */
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
@@ -50,16 +51,37 @@ export interface WorkerEvent {
 }
 
 /**
- * Transport interface (DESIGN.md §7.1). v1.1 replaces JsonTransport with an
- * RPC transport for mid-task steering + graceful abort.
+ * Transport interface (DESIGN.md §7.1). RpcTransport delivers the mission as a
+ * `prompt` command and supports mid-task steering + graceful abort.
  */
 export interface WorkerTransport {
 	start(onEvent: (ev: WorkerEvent) => void, onExit: (info: { code: number | null; stderr: string }) => void): void;
 	abort(): void;
+	/**
+	 * Optional: queue a mid-task steering message (rpc.md `steer`). Returns
+	 * true when the message was written to a live worker; false when there is
+	 * no channel or the worker is gone/settled. Must never throw.
+	 */
+	steer?(message: string): boolean;
 	readonly running: boolean;
 }
 
-interface JsonTransportOpts {
+/** One-shot nudge at the soft (warn) threshold. */
+export function nudgeMessage(warnTokens: number): string {
+	return (
+		`Your context usage has exceeded the suggested budget of ~${Math.round(warnTokens / 1000)}k tokens; past this point cost, caching and performance degrade. ` +
+		"Please wrap up now: finish what you are mid-way through and write your final report in the mandated format (status, what is done, what remains), and do not start any new large file reads. " +
+		"If the work genuinely cannot be finished this way, say so explicitly in your report."
+	);
+}
+
+export const NUDGE_MESSAGE = nudgeMessage(96_000);
+
+/** Final instruction at the hard ceiling, sent just before the graceful abort. */
+export const BUDGET_STOP_MESSAGE =
+	"Stop working now. Write your final report immediately in the mandated report format: status, what is done, what remains. Do not start any new reads, edits, or tool calls.";
+
+interface WorkerTransportOpts {
 	cwd: string;
 	sessionPath: string;
 	name: string;
@@ -69,23 +91,23 @@ interface JsonTransportOpts {
 	missionPrompt: string;
 }
 
-class JsonTransport implements WorkerTransport {
+class RpcTransport implements WorkerTransport {
 	private proc: ChildProcess | null = null;
 	private killTimer: NodeJS.Timeout | null = null;
 	private stderr = "";
+	private settled = false;
 	/** Worker child process id, captured right after spawn (M6-pre.4 R1). */
 	pid: number | null = null;
 	running = false;
 
-	constructor(private opts: JsonTransportOpts) {}
+	constructor(private opts: WorkerTransportOpts) {}
 
 	start(onEvent: (ev: WorkerEvent) => void, onExit: (info: { code: number | null; stderr: string }) => void): void {
 		const o = this.opts;
 
 		const args: string[] = [
 			"--mode",
-			"json",
-			"-p",
+			"rpc",
 			"--no-extensions", // workers never load extensions (no recursion, no trust prompts)
 			"--session",
 			o.sessionPath,
@@ -104,7 +126,8 @@ class JsonTransport implements WorkerTransport {
 			fs.writeFileSync(tmpSystemFile, o.systemAppend, { encoding: "utf8", mode: 0o600 });
 			args.push("--append-system-prompt", tmpSystemFile);
 		}
-		args.push(o.missionPrompt);
+		// No `-p`, no positional mission: RPC mode is command-driven — the
+		// mission is delivered as a `prompt` command on stdin (rpc.md).
 
 		const invocation = getPiInvocation(args);
 		let buffer = "";
@@ -118,6 +141,39 @@ class JsonTransport implements WorkerTransport {
 			onExit({ code, stderr: this.stderr.slice(-4000) });
 		};
 
+		const settle = () => {
+			if (this.settled || exited) return;
+			this.settled = true;
+			const proc = this.proc;
+			this.running = false;
+			// end the stdin channel so pi can exit
+			try {
+				proc?.stdin?.end();
+			} catch {
+				/* already closed */
+			}
+			exited = true;
+			if (tmpSystemFile) fs.rmSync(path.dirname(tmpSystemFile), { recursive: true, force: true });
+			onExit({ code: 0, stderr: this.stderr.slice(-4000) });
+			// reap backstop: if pi lingers after settling, SIGTERM at +5s, SIGKILL at +10s
+			const term = setTimeout(() => {
+				try {
+					if (proc && proc.exitCode === null) proc.kill("SIGTERM");
+				} catch {
+					/* gone */
+				}
+			}, 5000);
+			term.unref?.();
+			const kill = setTimeout(() => {
+				try {
+					if (proc && proc.exitCode === null) proc.kill("SIGKILL");
+				} catch {
+					/* gone */
+				}
+			}, 10000);
+			kill.unref?.();
+		};
+
 		const processLine = (line: string) => {
 			if (!line.trim()) return;
 			let ev: any;
@@ -126,62 +182,29 @@ class JsonTransport implements WorkerTransport {
 			} catch {
 				return; // defensive: ignore non-JSON lines (e.g. stray warnings)
 			}
-			switch (ev?.type) {
-				case "session":
-					onEvent({ type: "session", sessionId: ev.id });
-					break;
-				case "message_update": {
-					const inner = ev.assistantMessageEvent;
-					const usage: Usage & { totalTokens: number } | undefined =
-						ev.usage && typeof ev.usage.totalTokens === "number"
-							? {
-									input: ev.usage.input ?? 0,
-									output: ev.usage.output ?? 0,
-									cacheRead: ev.usage.cacheRead ?? 0,
-									cacheWrite: ev.usage.cacheWrite ?? 0,
-									totalTokens: ev.usage.totalTokens,
-								}
-							: undefined;
-					if (inner?.type === "text_delta" && typeof inner.delta === "string") {
-						onEvent({ type: "text_delta", text: inner.delta, usage });
-					} else if (inner?.type === "thinking_delta" && typeof inner.delta === "string") {
-						onEvent({ type: "thinking_delta", text: inner.delta, usage });
-					}
-					break;
-				}
-				case "message_end": {
-					const turn = parseMessageEnd(ev);
-					if (turn) onEvent(turn);
-					break;
-				}
-				case "tool_execution_start":
-					onEvent({
-						type: "tool_start",
-						toolName: ev.toolName,
-						toolArgs: ev.args,
-						text: summarizeToolCall(ev.toolName, ev.args),
-					});
-					break;
-				case "tool_execution_end":
-					onEvent({
-						type: "tool_end",
-						toolName: ev.toolName,
-						toolIsError: !!ev.isError,
-						text: `→ ${ev.toolName} ${ev.isError ? "(error)" : "(ok)"}`,
-					});
-					break;
-				// all other event types: ignored by design (defensive parsing)
+			if (ev?.type === "agent_settled") {
+				// rpc.md: full session-level run settled — no retry, compaction
+				// retry, or queued follow-up will continue automatically. This is
+				// the completion signal in RPC mode.
+				settle();
+				return;
 			}
+			mapEventLine(line, onEvent);
 		};
 
 		this.proc = spawn(invocation.command, invocation.args, {
 			cwd: o.cwd,
 			shell: false,
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: ["pipe", "pipe", "pipe"],
 		});
 		this.pid = this.proc.pid ?? null;
 		this.running = true;
+		// Mission as the first RPC command (rpc.md: JSON objects on stdin, one per line).
+		this.send({ type: "prompt", message: o.missionPrompt });
 
+		this.proc.stdin.on("error", () => {
+			/* EPIPE/ECONNRESET when the worker dies before we close the pipe — never throw */
+		});
 		this.proc.stdout?.on("data", (data: Buffer) => {
 			buffer += data.toString();
 			const lines = buffer.split("\n");
@@ -197,26 +220,116 @@ class JsonTransport implements WorkerTransport {
 		});
 		this.proc.on("close", (code) => {
 			if (buffer.trim()) processLine(buffer);
-			finish(code);
+			finish(code); // fallback: crash before any agent_settled, or the kill timers
 		});
+	}
+
+	/** Write one JSONL command to the worker's stdin; false when there is no live channel. */
+	private send(obj: unknown): boolean {
+		const stdin = this.proc?.stdin;
+		if (!stdin) return false;
+		try {
+			stdin.write(JSON.stringify(obj) + "\n");
+			return true;
+		} catch {
+			return false; // EPIPE etc. — worker gone; callers fall back to kill
+		}
+	}
+
+	/** Queue a mid-task steering message (rpc.md `steer`). Never throws. */
+	steer(message: string): boolean {
+		if (!this.running || this.settled) return false;
+		return this.send({ type: "steer", message });
 	}
 
 	abort(): void {
 		const proc = this.proc;
-		if (!proc || !this.running) return;
-		try {
-			proc.kill("SIGTERM");
-		} catch {
-			/* already dead */
+		if (!proc || (this.killTimer && !this.running)) return;
+		if (this.running) {
+			// 1) graceful: rpc.md "abort" — let the worker finish its final
+			//    output and emit agent_settled (settle() resolves the run)
+			this.send({ type: "abort" });
 		}
+		// 2) fallback: SIGTERM at +10s, SIGKILL at +15s (only if still alive)
 		this.killTimer = setTimeout(() => {
 			try {
-				if (this.running) proc.kill("SIGKILL");
+				if (this.running) proc.kill("SIGTERM");
 			} catch {
 				/* already dead */
 			}
-		}, 5000);
+		}, 10_000);
 		this.killTimer.unref?.();
+		const killTimer2 = setTimeout(() => {
+			try {
+				proc.kill("SIGKILL");
+			} catch {
+				/* already dead */
+			}
+		}, 15_000);
+		killTimer2.unref?.();
+	}
+}
+
+/**
+ * Map one worker JSONL line (rpc.md event stream) to WorkerEvents; unknown
+ * types (incl. `response`, `agent_settled`, `agent_start`, `agent_end`,
+ * `turn_*`, …) are ignored by design (defensive parsing). Exported so tests
+ * can unit-test the RPC-specific lines.
+ */
+export function mapEventLine(line: string, onEvent: (ev: WorkerEvent) => void): void {
+	line = line.replace(/\r$/, ""); // rpc.md: accept CRLF input by stripping a trailing \r
+	if (!line.trim()) return;
+	let ev: any;
+	try {
+		ev = JSON.parse(line);
+	} catch {
+		return; // defensive: ignore non-JSON lines (e.g. stray warnings)
+	}
+	switch (ev?.type) {
+		case "session":
+			onEvent({ type: "session", sessionId: ev.id });
+			break;
+		case "message_update": {
+			const inner = ev.assistantMessageEvent;
+			const usage: Usage & { totalTokens: number } | undefined =
+				ev.usage && typeof ev.usage.totalTokens === "number"
+					? {
+							input: ev.usage.input ?? 0,
+							output: ev.usage.output ?? 0,
+							cacheRead: ev.usage.cacheRead ?? 0,
+							cacheWrite: ev.usage.cacheWrite ?? 0,
+							totalTokens: ev.usage.totalTokens,
+						}
+					: undefined;
+			if (inner?.type === "text_delta" && typeof inner.delta === "string") {
+				onEvent({ type: "text_delta", text: inner.delta, usage });
+			} else if (inner?.type === "thinking_delta" && typeof inner.delta === "string") {
+				onEvent({ type: "thinking_delta", text: inner.delta, usage });
+			}
+			break;
+		}
+		case "message_end": {
+			const turn = parseMessageEnd(ev);
+			if (turn) onEvent(turn);
+			break;
+		}
+		case "tool_execution_start":
+			onEvent({
+				type: "tool_start",
+				toolName: ev.toolName,
+				toolArgs: ev.args,
+				text: summarizeToolCall(ev.toolName, ev.args),
+			});
+			break;
+		case "tool_execution_end":
+			onEvent({
+				type: "tool_end",
+				toolName: ev.toolName,
+				toolIsError: !!ev.isError,
+				text: `→ ${ev.toolName} ${ev.isError ? "(error)" : "(ok)"}`,
+			});
+			break;
+		// all other event types: ignored by design (defensive parsing)
 	}
 }
 
@@ -312,7 +425,7 @@ export interface RunWorkerOptions {
 	onUpdate?: (line: string) => void;
 	/** Live telemetry (throttled ~1s): current peak context + turn count. */
 	onStats?: (stats: { peakContextTokens: number; turns: number }) => void;
-	/** Optional transport override (tests / future RPC). */
+	/** Optional transport override (tests / fakes). */
 	transport?: WorkerTransport;
 }
 
@@ -341,7 +454,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 
 	const transport: WorkerTransport =
 		opts.transport ??
-		new JsonTransport({
+		new RpcTransport({
 			cwd: opts.cwd,
 			sessionPath: opts.sessionPath,
 			name: opts.name,
@@ -362,6 +475,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	};
 
 	let guardReason: Exclude<FailureReason, null> | null = null;
+	let ctxWarned = false; // one-shot soft-tier latch (Option C)
 	let userAborted = false;
 	let tailText = ""; // current assistant message text (live)
 	let tailThinking = ""; // current assistant message thinking (live, M8 t3)
@@ -374,7 +488,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 
 	const emit = (line: string) => {
 		const now = Date.now();
-		if (now - lastUpdate >= 1000 || line.startsWith("→")) {
+		if (now - lastUpdate >= 1000 || line.startsWith("→") || line.startsWith("✗") || line.startsWith("⚠")) {
 			lastUpdate = now;
 			try {
 				opts.onUpdate?.(line);
@@ -402,6 +516,26 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 		transport.abort();
 	};
 
+	// Never throws into the event loop (same convention as emit/emitStats).
+	const safeSteer = (message: string): boolean => {
+		try {
+			return transport.steer?.(message) ?? false;
+		} catch {
+			return false; // UI/transport must never kill the run
+		}
+	};
+
+	// Hard-ceiling stop: steer for the final report first, then abort (Rpc
+	// Transport: RPC abort + 10s SIGTERM / 15s SIGKILL; fakes: kill/finish).
+	const abortForBudget = (peak: number) => {
+		if (guardReason) return;
+		guardReason = "context_budget_exceeded";
+		emit(`✗ context budget ${cfg.contextBudgetTokens} exceeded (peak ${peak}) — graceful stop: final report requested`);
+		const steered = safeSteer(BUDGET_STOP_MESSAGE);
+		if (!steered) emit(`⚠ steering unavailable — hard abort fallback`);
+		transport.abort();
+	};
+
 	const onSignal = () => {
 		if (userAborted || guardReason) return;
 		userAborted = true;
@@ -423,9 +557,15 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				result.peakContextTokens = ev.usage.totalTokens;
 			}
 			emitStats();
-			// context watchdog
-			if (ev.usage.totalTokens > cfg.contextBudgetTokens) {
-				abortFor("context_budget_exceeded");
+			// context watchdog — soft tier: one-shot warn + steering nudge
+			if (!ctxWarned && !guardReason && ev.usage.totalTokens > cfg.contextWarnTokens) {
+				ctxWarned = true;
+				emit(`⚠ context ${ev.usage.totalTokens}k-class over warn budget ${cfg.contextWarnTokens} — nudging worker to wrap up`);
+				safeSteer(nudgeMessage(cfg.contextWarnTokens));
+			}
+			// context watchdog — hard ceiling: graceful abort (final report first)
+			if (!guardReason && ev.usage.totalTokens > cfg.contextBudgetTokens) {
+				abortForBudget(ev.usage.totalTokens);
 			}
 		}
 		switch (ev.type) {
@@ -494,7 +634,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 			},
 		);
 		// M6-pre.4 (R1): spawn happens synchronously inside transport.start, so the
-		// real JsonTransport already has a numeric pid here. Fake transports without
+		// real RpcTransport already has a numeric pid here. Fake transports without
 		// one simply never fire onSpawn.
 		const pid = (transport as unknown as { pid?: number | null }).pid;
 		if (typeof pid === "number") {

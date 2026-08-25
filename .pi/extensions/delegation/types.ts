@@ -34,6 +34,8 @@ export interface Task {
 	attachedReports: string[];
 	status: TaskStatus;
 	failureReason: FailureReason;
+	/** Option C: done at/over the hard context ceiling but with a valid final report. */
+	overBudget?: boolean;
 	/** ≤ digestCapBytes. From report `### Digest` (or derived — see digestDerived). */
 	digest?: string;
 	/** True when the executor had to fall back (worker omitted `### Digest`). */
@@ -104,7 +106,9 @@ export interface Profile {
 }
 
 export interface DelegationConfig {
-	/** Context watchdog abort threshold per worker (usage.totalTokens). */
+	/** Context watchdog SOFT threshold (usage.totalTokens): one-shot live ⚠ + steering nudge to wrap up. */
+	contextWarnTokens: number;
+	/** Context watchdog HARD ceiling (usage.totalTokens): graceful abort asking for the final report. */
 	contextBudgetTokens: number;
 	/** Worker report cap (instructed in mission + enforced by truncate-and-flag). */
 	reportCapBytes: number;
@@ -131,7 +135,8 @@ export interface DelegationConfig {
 }
 
 export const DEFAULT_CONFIG: DelegationConfig = {
-	contextBudgetTokens: 96_000,
+	contextWarnTokens: 96_000,
+	contextBudgetTokens: 128_000,
 	reportCapBytes: 8_192,
 	digestCapBytes: 1_536,
 	maxAttachedReportBytes: 32_768,
@@ -149,4 +154,4 @@ export const IS_TERMINAL_PLAN = (p: Plan) => p.status === "complete" || p.status
 
 /** Tasks that can be re-run fresh or resumed via dispatch_task(resumeTaskId). */
 export const IS_RESUMABLE_TASK = (t: Task) =>
-	t.status === "failed" || t.status === "interrupted" || t.status === "cancelled";
+	t.status === "failed" || t.status === "interrupted" || t.status === "cancelled" || (t.status === "done" && !!t.overBudget);

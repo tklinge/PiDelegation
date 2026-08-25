@@ -68,6 +68,10 @@ const piBase = path.join(
 	".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules",
 );
 const jiti = createJiti(import.meta.url, {
+	// interopDefault: false → require() returns the raw module.exports object
+	// (no read-caching interop proxy), so the runWorker swaps below stay visible
+	// to index.ts across multiple installs/restores.
+	interopDefault: false,
 	alias: {
 		"@earendil-works/pi-coding-agent": stubFile,
 		"typebox": path.join(piBase, "typebox", "build", "index.mjs"),
@@ -353,7 +357,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 // dispatch_task tool-row renderers (§9.3)
 {
 	const live = ui.dispatchRenderResult(
-		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", toolLine: "→ bash wc -l f.md", tail: "working on it", peakContextTokens: 41234, budgetTokens: 96000, turns: 3 } } },
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", toolLine: "→ bash wc -l f.md", tail: "working on it", peakContextTokens: 41234, budgetTokens: 96000, warnTokens: 96000, turns: 3 } } },
 		{ expanded: false, isPartial: true },
 		fakeTheme,
 	);
@@ -379,6 +383,56 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	const collapsed = ui.dispatchRenderResult({ content: [], details }, { expanded: false, isPartial: false }, fakeTheme);
 	const ctext = collapsed.render(160).join("\n");
 	check("render-row-result-collapsed", !ctext.includes("- d") && !ctext.includes("decide X") && ctext.includes("- b"));
+
+	// Option C: color-recording theme — the ctx line's color is captured with it
+	const paintLog = [];
+	const recTheme = { fg: (c, t) => { paintLog.push([c, t]); return t; }, bold: (t) => t };
+
+	// live row under the warn target: denominator stays the warn value, dim color
+	paintLog.length = 0;
+	const liveDim = ui.dispatchRenderResult(
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 41234, budgetTokens: 128000, warnTokens: 96000, turns: 3 } } },
+		{ expanded: false, isPartial: true },
+		recTheme,
+	);
+	const ldimText = liveDim.render(160).join("\n");
+	check(
+		"render-row-live-warn-denominator-dim",
+		ldimText.includes("ctx 41k/96k") && paintLog.some(([c, t]) => c === "dim" && t.includes("ctx 41k/96k")),
+		ldimText.replace(/\n/g, " | ").slice(0, 120),
+	);
+
+	// live row over the warn target: warning color at/over it
+	paintLog.length = 0;
+	const liveWarn = ui.dispatchRenderResult(
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "wrapping up", peakContextTokens: 97000, budgetTokens: 128000, warnTokens: 96000, turns: 41 } } },
+		{ expanded: false, isPartial: true },
+		recTheme,
+	);
+	const lwarnText = liveWarn.render(160).join("\n");
+	check(
+		"render-row-live-warn",
+		lwarnText.includes("ctx 97k/96k") && paintLog.some(([c, t]) => c === "warning" && t.includes("ctx 97k/96k")),
+		lwarnText.replace(/\n/g, " | ").slice(0, 120),
+	);
+
+	// result row: done + overBudget — warning indicator, still a ✓ success row
+	const obDetails = {
+		status: "done", taskId: "t9", title: "Big task", digest: "### Digest\n- over but done",
+		changedFiles: [], turns: 40, peakContextTokens: 130000, overBudget: true,
+		usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0 },
+		reportPath: "/tmp/r9.md", durationMs: 61000,
+	};
+	const obExpanded = ui.dispatchRenderResult({ content: [], details: obDetails }, { expanded: true, isPartial: false }, fakeTheme);
+	const obText = obExpanded.render(160).join("\n");
+	check(
+		"render-row-result-overbudget",
+		obText.includes("✓ t9 Big task") && obText.includes("⚠ over budget") && obText.includes("130k"),
+		obText.replace(/\n/g, " | ").replace(/ {2,}/g, " ").slice(0, 160),
+	);
+	const obCollapsed = ui.dispatchRenderResult({ content: [], details: obDetails }, { expanded: false, isPartial: false }, fakeTheme);
+	const obCtext = obCollapsed.render(160).join("\n");
+	check("render-row-result-overbudget-collapsed", obCtext.includes("⚠over") && !obCtext.includes("⚠ over budget"), obCtext.replace(/\n/g, " | ").slice(0, 120));
 }
 
 // /plan command: registered + non-TUI text summary branch
@@ -568,6 +622,142 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	);
 
 	workerMod.runWorker = realRunWorker;
+}
+
+// ---------------------------------------------------------------- graceful-finish at the hard ceiling (Option C §5)
+//
+// Same runWorker-swap harness: the worker module is stubbed to report a stop at
+// the context ceiling; the executor's reclassification to done+overBudget (and
+// the unchanged failed path without a report) is exercised end-to-end.
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realRunWorker = workerMod.runWorker;
+	let lastCfg = null;
+	const usage = { input: 100, output: 50, cacheRead: 0, cacheWrite: 0 };
+	const ceilingResult = (finalText) => ({
+		exitCode: 0,
+		finalText,
+		turns: 40,
+		usage,
+		peakContextTokens: 130000,
+		failureReason: "context_budget_exceeded",
+		stderrTail: "",
+	});
+	workerMod.runWorker = async (opts) => {
+		lastCfg = opts.config;
+		return ceilingResult(
+			"### Digest\n- over but done\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+		);
+	};
+
+	// (a) valid report at the ceiling → done + overBudget
+	const resG = await tools.dispatch_task.execute("tg1", { mission: "graceful g1", title: "Graceful g1" }, new AbortController().signal, () => {}, fakeCtx);
+	const gtask = readPlan(secondPlanId).tasks.at(-1);
+	check(
+		"graceful-finish-done-overbudget",
+		gtask.status === "done" && gtask.overBudget === true && gtask.failureReason === null && gtask.peakContextTokens === 130000,
+		JSON.stringify({ id: gtask.id, status: gtask.status, overBudget: gtask.overBudget, fr: gtask.failureReason, peak: gtask.peakContextTokens }),
+	);
+	{
+		const rep = fs.readFileSync(gtask.reportPath, "utf8");
+		check(
+			"graceful-finish-report-marker",
+			rep.includes("<!-- over-budget: peak 130000 tokens > ceiling 128000 tokens -->") && !rep.includes("<!-- failure:"),
+			rep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
+		);
+	}
+	check("graceful-finish-details-flag", resG.details.overBudget === true, JSON.stringify(resG.details.overBudget));
+	check(
+		"graceful-finish-content-text",
+		resG.content[0].text.includes("(over budget)") && resG.content[0].text.includes("resume via resumeTaskId"),
+		resG.content[0].text.split("\n").slice(0, 2).join(" | "),
+	);
+	// plan_status task lines flag the done task that finished over budget (Option C §5)
+	const psG = await tools.plan_status.execute("tg1ps", {}, new AbortController().signal, () => {}, fakeCtx);
+	const psGText = psG.content[0].text;
+	check(
+		"plan-status-overbudget-marker",
+		psGText.includes(`${gtask.id} [done]`) && psGText.includes("⚠ over-budget"),
+		psGText.split("\n").filter((l) => l.includes(gtask.id)).join(" | ") || psGText.slice(0, 120),
+	);
+
+	// (b) same stop but empty report → failed path unchanged
+	workerMod.runWorker = async (opts) => {
+		lastCfg = opts.config;
+		return ceilingResult("");
+	};
+	await tools.dispatch_task.execute("tg2", { mission: "graceful g2", title: "Graceful g2" }, new AbortController().signal, () => {}, fakeCtx);
+	const ftask = readPlan(secondPlanId).tasks.at(-1);
+	check(
+		"graceful-finish-empty-report-failed",
+		ftask.status === "failed" && ftask.failureReason === "context_budget_exceeded" && ftask.overBudget === undefined,
+		JSON.stringify({ id: ftask.id, status: ftask.status, fr: ftask.failureReason, overBudget: ftask.overBudget }),
+	);
+	{
+		const frep = fs.readFileSync(ftask.reportPath, "utf8");
+		check(
+			"graceful-finish-failure-marker",
+			frep.includes("<!-- failure: context_budget_exceeded -->") && !frep.includes("over-budget"),
+			frep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
+		);
+	}
+
+	// (c) an over-budget done task is resumable; a plain done task is not
+	workerMod.runWorker = async (opts) => {
+		lastCfg = opts.config;
+		return { exitCode: 0, finalText: "### Digest\n- resumed ok", turns: 1, usage, peakContextTokens: 1000, failureReason: null, stderrTail: "" };
+	};
+	await tools.dispatch_task.execute("tg3", { mission: "graceful g3", title: "Graceful g3", resumeTaskId: gtask.id }, new AbortController().signal, () => {}, fakeCtx);
+	const rtask = readPlan(secondPlanId).tasks.at(-1);
+	check("graceful-finish-resume-overbudget-ok", rtask.status === "done", JSON.stringify({ id: rtask.id, status: rtask.status }));
+	const plainDone = readPlan(secondPlanId).tasks.find((t) => t.status === "done" && !t.overBudget);
+	let threw = null;
+	try {
+		await tools.dispatch_task.execute("tg4", { mission: "m", resumeTaskId: plainDone.id }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		threw = e.message;
+	}
+	check(
+		"resume-plain-done-still-throws",
+		/only failed\/interrupted\/cancelled/.test(threw ?? ""),
+		threw ?? "no throw",
+	);
+
+	// (d) per-dispatch ceiling override + the warn < ceiling sanity clamp
+	await tools.dispatch_task.execute("tg5", { mission: "m", title: "Ceil", contextBudgetTokens: 50000 }, new AbortController().signal, () => {}, fakeCtx);
+	check(
+		"dispatch-ceiling-override-clamps-warn",
+		lastCfg?.contextBudgetTokens === 50000 && lastCfg?.contextWarnTokens === 18000,
+		JSON.stringify({ budget: lastCfg?.contextBudgetTokens, warn: lastCfg?.contextWarnTokens }),
+	);
+
+	workerMod.runWorker = realRunWorker;
+}
+
+// ---------------------------------------------------------------- config sanity clamp (Option C §2)
+{
+	const { loadConfig } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
+	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
+	fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+	try {
+		fs.writeFileSync(cfgFile, JSON.stringify({ contextWarnTokens: 200000, contextBudgetTokens: 150000 }));
+		const c1 = loadConfig(scratchRepo);
+		check(
+			"config-clamp-warn-below-ceiling",
+			c1.contextWarnTokens === 118000 && c1.contextBudgetTokens === 150000,
+			JSON.stringify({ w: c1.contextWarnTokens, b: c1.contextBudgetTokens }),
+		);
+		// back-compat: ceiling-only configs get warn clamped to ceiling − 32k
+		fs.writeFileSync(cfgFile, JSON.stringify({ contextBudgetTokens: 96000 }));
+		const c2 = loadConfig(scratchRepo);
+		check(
+			"config-clamp-backcompat-96k",
+			c2.contextWarnTokens === 64000 && c2.contextBudgetTokens === 96000,
+			JSON.stringify({ w: c2.contextWarnTokens, b: c2.contextBudgetTokens }),
+		);
+	} finally {
+		fs.rmSync(cfgFile, { force: true });
+	}
 }
 
 // stale plan visibility in plan_status (new session, other owner)

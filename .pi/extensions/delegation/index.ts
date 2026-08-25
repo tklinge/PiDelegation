@@ -20,7 +20,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { DelegationConfig, OutlookItem, Plan, Task } from "./types.ts";
 import { IS_RESUMABLE_TASK } from "./types.ts";
-import { loadConfig, renderProfileTable } from "./config.ts";
+import { enforceThresholdSanity, loadConfig, renderProfileTable } from "./config.ts";
 import {
 	addTask,
 	completePlan,
@@ -296,6 +296,8 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 	const cfg: DelegationConfig = { ...loadConfig(plan.repo) };
 	if (opts.overrides?.contextBudgetTokens != null) cfg.contextBudgetTokens = opts.overrides.contextBudgetTokens;
 	if (opts.overrides?.maxTurns != null) cfg.maxTurns = opts.overrides.maxTurns;
+	// the ceiling override moves the hard tier — re-apply warn < ceiling sanity
+	enforceThresholdSanity(cfg);
 	const now = () => new Date().toISOString();
 
 	const preGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
@@ -345,7 +347,14 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		});
 
 		const extracted = extractReport(result.finalText, cfg);
-		const failed = result.failureReason !== null;
+		// Graceful-finish rule (Option C): a stop at the HARD context ceiling is
+		// still a success when the worker delivered a valid final report.
+		// "Valid" := result.finalText is non-empty after trimming — equivalently,
+		// extracted.report is NOT the "(no final text)" fallback (extractReport
+		// never returns empty; worker.ts:530-532).
+		const overBudgetStop = result.failureReason === "context_budget_exceeded";
+		const gracefulFinish = overBudgetStop && result.finalText.trim() !== "";
+		const failed = result.failureReason !== null && !gracefulFinish;
 		const status = !failed ? "done" : result.failureReason === "aborted" ? "cancelled" : "failed";
 
 		// one post-worker git snapshot, shared by the failure report and the task
@@ -375,6 +384,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 				extra.push(`\n## Worker stderr\n\`\`\`\n${result.stderrTail.trim()}\n\`\`\``);
 			}
 			reportText += extra.join("\n");
+		} else if (gracefulFinish) {
+			// Option C: hard-ceiling stop that still produced a valid report
+			reportText += `\n\n<!-- over-budget: peak ${result.peakContextTokens} tokens > ceiling ${cfg.contextBudgetTokens} tokens -->`;
 		}
 
 		ensureTaskDir(plan.id, task.id);
@@ -382,7 +394,10 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 
 		updateTask(plan, task.id, {
 			status,
-			failureReason: result.failureReason,
+			// graceful finish: the done+overBudget distinction is carried by overBudget
+			failureReason: gracefulFinish ? null : result.failureReason,
+			// Option C: hard-ceiling stop that still produced a valid report
+			overBudget: gracefulFinish || undefined,
 			digest: extracted.digest,
 			digestDerived: extracted.digestDerived || undefined,
 			reportPath: task.reportPath,
@@ -422,13 +437,17 @@ function nextStepNudge(plan: Plan): string {
 function formatDispatchResult(plan: Plan, t: Task): string {
 	const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
 	const lines: string[] = [];
-	lines.push(`${icon} ${t.id} "${t.title}" — ${t.status}${t.failureReason ? ` (${t.failureReason})` : ""}`);
+	lines.push(`${icon} ${t.id} "${t.title}" — ${t.status}${t.overBudget ? " (over budget)" : t.failureReason ? ` (${t.failureReason})` : ""}`);
 	if (t.digest) lines.push(`Digest${t.digestDerived ? " (derived — worker omitted `### Digest`)" : ""}:\n${t.digest}`);
 	lines.push(`changed files: ${t.changedFiles?.length ? t.changedFiles.join(", ") : "none"}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
 	if (t.reportPath) lines.push(`report: ${t.reportPath}`);
 	if (t.sessionPath) lines.push(`worker session: ${t.sessionPath} (resume with resumeTaskId="${t.id}")`);
-	if (t.status !== "done") {
+	if (t.overBudget) {
+		lines.push(
+			`Over budget: peak ${t.peakContextTokens} exceeded the ceiling — the report may be incomplete: accept it, or resume via resumeTaskId="${t.id}".`,
+		);
+	} else if (t.status !== "done") {
 		lines.push(
 			`Failure decision is yours: re-run fresh (sharpen the mission), resume via resumeTaskId="${t.id}", re-scope, or drop from the outlook — say what you chose.`,
 		);
@@ -709,7 +728,7 @@ function registerTools(pi: ExtensionAPI): void {
 				Type.String({ description: 'Resume a failed/interrupted/cancelled task (e.g. "t2") with its worker session' }),
 			),
 			contextBudgetTokens: Type.Optional(
-				Type.Number({ description: "Per-task context watchdog override (abort threshold)" }),
+				Type.Number({ description: "Per-task context HARD-ceiling override (graceful-abort threshold; the warn nudge stays at the config's contextWarnTokens)" }),
 			),
 			maxTurns: Type.Optional(Type.Number({ description: "Per-task turn cap override" })),
 			profile: Type.Optional(Type.String({ description: "Model profile name (see available profiles). Omit for the default." })),
@@ -759,7 +778,7 @@ function registerTools(pi: ExtensionAPI): void {
 					if (!t) throw new Error(`resumeTaskId: unknown task "${params.resumeTaskId}"`);
 					if (!IS_RESUMABLE_TASK(t)) {
 						throw new Error(
-							`resumeTaskId: task ${t.id} is "${t.status}" — only failed/interrupted/cancelled tasks can be resumed; dispatch a fresh task to re-run.`,
+							`resumeTaskId: task ${t.id} is "${t.status}" — only failed/interrupted/cancelled tasks, or done (over budget) tasks, can be resumed; dispatch a fresh task to re-run.`,
 						);
 					}
 					resumedTask = t;
@@ -853,6 +872,7 @@ function registerTools(pi: ExtensionAPI): void {
 										tail: lastTailLine,
 										peakContextTokens: running.peakContextTokens,
 										budgetTokens: budget,
+										warnTokens: cfg.contextWarnTokens,
 										turns: running.turns ?? 0,
 									},
 								},
@@ -909,6 +929,7 @@ function registerTools(pi: ExtensionAPI): void {
 					reportPath: doneTask.reportPath,
 					durationMs: Date.now() - startedAtMs,
 					openIssues,
+					overBudget: doneTask.overBudget, // Option C: done at the hard ceiling with a valid report
 					profile: doneTask.profile, // M6-pre.3: resolved model info surfaced in the result row
 					thinking: doneTask.thinking,
 				};
@@ -1018,7 +1039,7 @@ function registerTools(pi: ExtensionAPI): void {
 				if (git.isGit) lines.push(`git: HEAD ${git.preSha ?? "?"} · dirty: ${git.dirty ? "yes" : "no"}`);
 				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.profile ? ` · ${t.profile}` : ""}`); // M6-pre.3
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.profile ? ` · ${t.profile}` : ""}`); // M6-pre.3
 					if (t.digest) {
 						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);
@@ -1071,7 +1092,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 		if (!task) {
 			emit(
 				ctx,
-				`Plan ${plan.id} has no resumable task${taskArg ? ` ${taskArg}` : ""} (statuses: ${plan.tasks
+				`Plan ${plan.id} has no resumable task${taskArg ? ` ${taskArg}` : ""} (resumable: failed/interrupted/cancelled, or done (over budget); statuses: ${plan.tasks
 					.map((t) => `${t.id}:${t.status}`)
 					.join(", ") || "empty"})`,
 			);
@@ -1157,6 +1178,7 @@ function emitTaskOutcome(ctx: ExtensionCommandContext, plan: Plan, doneTask: Tas
 		`   turns ${doneTask.turns ?? 0} · ctx peak ${doneTask.peakContextTokens ?? 0}`,
 		`   digest: ${doneTask.digest?.split("\n").slice(0, 3).join(" ") ?? "(none)"}`,
 	];
+	if (doneTask.overBudget) lines.push("   ⚠ over budget: finished with valid report above the hard ceiling");
 	if (doneTask.digestDerived) lines.push("   ⚠ digest derived (worker omitted `### Digest`)");
 	lines.push(`   report: ${doneTask.reportPath}`);
 	lines.push(`   session: ${doneTask.sessionPath}`);

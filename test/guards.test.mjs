@@ -38,14 +38,15 @@ function findJiti() {
 
 const { createJiti } = await import(pathToFileSafe(findJiti()));
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, mapEventLine, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 
 function pathToFileSafe(p) {
 	return new URL(`file://${p}`).href;
 }
 
 const CFG = {
-	contextBudgetTokens: 96000,
+	contextWarnTokens: 96000,
+	contextBudgetTokens: 128000,
 	reportCapBytes: 8192,
 	digestCapBytes: 1536,
 	maxAttachedReportBytes: 32768,
@@ -57,11 +58,14 @@ const CFG = {
 	gitRecord: true,
 };
 
-// Fake transport: emits scripted events, exits on abort or explicit finish.
+// FakeTransport (extended, Option C): records steer/abort, exposes settled
+// signaling (settled in fakes = finish(0), i.e. the agent_settled path).
 class FakeTransport {
 	constructor(script) {
 		this.script = script;
 		this.aborted = false;
+		this.abortSent = false;
+		this.steered = [];
 		this.running = true;
 		this.onEventCb = null;
 		this.onExitCb = null;
@@ -75,8 +79,13 @@ class FakeTransport {
 	push(ev) {
 		this.onEventCb(ev);
 	}
+	steer(m) {
+		this.steered.push(m);
+		return this.running; // false once settled/finished
+	}
 	abort() {
 		this.aborted = true;
+		this.abortSent = true;
 		if (this.running) this.finish(null);
 	}
 	finish(code) {
@@ -135,12 +144,12 @@ const check = (name, cond, extra = "") => {
 {
 	const t = new FakeTransport([
 		{ type: "turn", turns: 1, finalText: "x", usage: usage(50000) },
-		{ type: "text_delta", text: "working…", usage: usage(100001) },
+		{ type: "text_delta", text: "working…", usage: usage(128001) },
 	]);
 	const r = await runWorker({ ...base, transport: t });
 	check(
 		"context-watchdog",
-		r.failureReason === "context_budget_exceeded" && t.aborted && r.peakContextTokens === 100001,
+		r.failureReason === "context_budget_exceeded" && t.aborted && r.peakContextTokens === 128001,
 		`reason=${r.failureReason} peak=${r.peakContextTokens}`,
 	);
 }
@@ -161,7 +170,11 @@ const check = (name, cond, extra = "") => {
 	const p = runWorker({ ...base, transport: t, signal: ac.signal });
 	setTimeout(() => ac.abort(), 10);
 	const r = await p;
-	check("user-abort", r.failureReason === "aborted" && t.aborted, `reason=${r.failureReason}`);
+	check(
+		"user-abort",
+		r.failureReason === "aborted" && t.aborted && t.steered.length === 0,
+		`reason=${r.failureReason} steered=${t.steered.length}`,
+	);
 }
 
 // 6. clean completion: finalText from message_end authoritative, usage summed
@@ -387,6 +400,157 @@ const check = (name, cond, extra = "") => {
 		JSON.stringify(lines),
 	);
 	check("thinking-stream-clean", r.failureReason === null && r.turns === 1, `reason=${r.failureReason}`);
+}
+
+// 12. two-tier context watchdog (Option C part 1)
+
+// 12a. warn does not abort: one nudge, clean finish
+{
+	const t = new FakeTransport([
+		{ type: "text_delta", text: "working", usage: usage(97000) },
+		{ type: "turn", turns: 1, finalText: "### Digest\n- ok", usage: usage(97500) },
+	]);
+	const r = await runWorker({ ...base, transport: t });
+	check(
+		"context-watchdog-soft-no-abort",
+		r.failureReason === null && !t.aborted && t.steered.length === 1 && r.exitCode === 0,
+		`reason=${r.failureReason} aborted=${t.aborted} steered=${t.steered.length} exit=${r.exitCode}`,
+	);
+}
+
+// 12b. nudge sent exactly once across multiple over-warn events; live ⚠ line emitted
+{
+	const lines = [];
+	const t = new FakeTransport([
+		{ type: "text_delta", text: "a", usage: usage(97000) },
+		{ type: "text_delta", text: "b", usage: usage(100000) },
+		{ type: "text_delta", text: "c", usage: usage(105000) },
+		{ type: "turn", turns: 1, finalText: "### Digest\n- ok" },
+	]);
+	const r = await runWorker({ ...base, transport: t, onUpdate: (l) => lines.push(l) });
+	check(
+		"context-watchdog-nudge-once",
+		r.failureReason === null &&
+			t.steered.length === 1 &&
+			t.steered[0].includes("wrap up now") &&
+			lines.some((l) => l.startsWith("⚠ context")) &&
+			lines.some((l) => l.includes("nudging worker")),
+		`steered=${JSON.stringify(t.steered)} lines=${JSON.stringify(lines)}`,
+	);
+}
+
+// 12c. ceiling: graceful abort sequence — steer stop, worker settles with a final report
+{
+	class GracefulFake extends FakeTransport {
+		constructor(script, finalReport) {
+			super(script);
+			this.finalReport = finalReport;
+		}
+		abort() {
+			this.aborted = true;
+			this.abortSent = true;
+			// emulate the RPC graceful stop: final turn, then agent_settled (finish(0))
+			this.push({ type: "turn", turns: 1, finalText: this.finalReport });
+			this.finish(0);
+		}
+	}
+	const t = new GracefulFake(
+		[
+			{ type: "turn", turns: 1, finalText: "mid-work", usage: usage(97000) },
+			{ type: "text_delta", text: "…", usage: usage(130000) },
+		],
+		"### Digest\n- stopped cleanly",
+	);
+	const r = await runWorker({ ...base, transport: t });
+	check(
+		"context-watchdog-graceful-abort-at-ceiling",
+		r.failureReason === "context_budget_exceeded" &&
+			t.aborted &&
+			t.abortSent &&
+			t.steered.length === 2 &&
+			t.steered[1].includes("Stop working now") &&
+			r.finalText === "### Digest\n- stopped cleanly" &&
+			r.peakContextTokens === 130000 &&
+			r.exitCode === 0,
+		`reason=${r.failureReason} steered=${t.steered.length} final=${JSON.stringify(r.finalText)} peak=${r.peakContextTokens} exit=${r.exitCode}`,
+	);
+}
+
+// 12d. ceiling with steering unavailable → hard-abort fallback (reason unchanged)
+{
+	class NoSteerFake extends FakeTransport {
+		steer(m) {
+			return false;
+		}
+	}
+	const lines = [];
+	const t = new NoSteerFake([{ type: "text_delta", text: "x", usage: usage(130000) }]);
+	const r = await runWorker({ ...base, transport: t, onUpdate: (l) => lines.push(l) });
+	check(
+		"context-watchdog-steer-unavailable-hard-fallback",
+		r.failureReason === "context_budget_exceeded" &&
+			t.aborted &&
+			r.finalText === "" &&
+			lines.some((l) => l.includes("steering unavailable")),
+		`reason=${r.failureReason} final=${JSON.stringify(r.finalText)} lines=${JSON.stringify(lines)}`,
+	);
+}
+
+// 12e. ceiling with no assistant text → failed path (graceful finish is index-level)
+{
+	const t = new FakeTransport([{ type: "text_delta", text: "", usage: usage(130000) }]);
+	const r = await runWorker({ ...base, transport: t });
+	check(
+		"context-watchdog-no-report-unchanged",
+		r.failureReason === "context_budget_exceeded" && r.finalText === "" && t.aborted,
+		`reason=${r.failureReason} final=${JSON.stringify(r.finalText)}`,
+	);
+}
+
+// 12f. settled termination: agent_settled (finish(0)) resolves cleanly, no abort
+{
+	const t = new FakeTransport([
+		{ type: "turn", turns: 1, finalText: "### Digest\n- settled", usage: usage(5000) },
+	]);
+	const p = runWorker({ ...base, transport: t });
+	setTimeout(() => t.finish(0), 5); // the agent_settled path
+	const r = await p;
+	check(
+		"settled-termination",
+		r.failureReason === null && r.exitCode === 0 && !t.aborted,
+		`reason=${r.failureReason} exit=${r.exitCode}`,
+	);
+}
+
+// 12g. mapEventLine: RPC-specific lines ignored; CRLF tolerated; message constants exact
+{
+	const seen = [];
+	const onEvent = (ev) => seen.push(ev);
+	mapEventLine('{"type":"agent_settled"}', onEvent);
+	check("map-event-line-settled-unhandled", seen.length === 0, JSON.stringify(seen));
+	mapEventLine('{"type":"response","command":"steer","success":true}', onEvent);
+	check("map-event-line-response-ignored", seen.length === 0, JSON.stringify(seen));
+	mapEventLine('{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}\r', onEvent);
+	check(
+		"map-event-line-crlf-message-end",
+		seen.length === 1 && seen[0].type === "turn" && seen[0].finalText === "hi",
+		JSON.stringify(seen),
+	);
+	check(
+		"nudge-message-text",
+		NUDGE_MESSAGE.includes("96k") && NUDGE_MESSAGE.includes("explicitly"),
+		NUDGE_MESSAGE.slice(0, 60),
+	);
+	check(
+		"nudge-message-dynamic-warn-tokens",
+		nudgeMessage(120_000).includes("~120k") && nudgeMessage(96_000) === NUDGE_MESSAGE,
+		nudgeMessage(120_000).slice(0, 60),
+	);
+	check(
+		"budget-stop-message-text",
+		BUDGET_STOP_MESSAGE.startsWith("Stop working now"),
+		BUDGET_STOP_MESSAGE.slice(0, 40),
+	);
 }
 
 console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);

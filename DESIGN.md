@@ -10,8 +10,10 @@ A pi extension for **conductor-driven, serial subagent delegation** optimized fo
 ## 1. Goals
 
 1. **Keep every LLM context small.** Local 27B-class models slow down as context grows.
-   Each worker starts fresh with a narrow mission and bounded inputs; a watchdog enforces
-   a per-task context budget (default 96k, target ceiling 128k).
+   Each worker starts fresh with a narrow mission and bounded inputs; a two-tier context
+   watchdog: a **warn nudge at 96k** (live ⚠ + one-shot steering message asking the
+   worker to wrap up) and a **hard safety ceiling at 128k** (graceful abort; a task
+   that still produced a valid final report is recorded `done` + `overBudget`).
 2. **Keep the conductor's context small.** The main session (the conductor) sees only
    ~1.5KB digests per task, never worker transcripts. Plan truth lives on disk, so the
    conductor context is disposable (compactable, even replaceable by a new session).
@@ -29,7 +31,8 @@ A pi extension for **conductor-driven, serial subagent delegation** optimized fo
 
 - Parallel task execution (machine runs one agent at a time). *Serial is a configuration,
   not an architecture limit — see §13.*
-- Mid-task steering of workers (v1.1, via RPC transport).
+- Interactive mid-task steering of workers by the user (v1.1; the RPC transport is
+  delivered — used by the context-watchdog nudge — but user-driven steering is open).
 - Recursively self-planning workers (the conductor refines via new dispatches instead).
 - Auto-commit policy (the conductor decides commits; §10).
 - Multi-plan concurrency (one active plan per session; §6.4).
@@ -57,7 +60,7 @@ packages, ~16 candidates) reinforced these choices and motivated M6-pre — see
 | Term | Meaning |
 |---|---|
 | **Conductor** | The user's main pi session. It plans incrementally, dispatches tasks, reads digests, decides commits, and talks to the user. No hidden orchestrator process. |
-| **Worker** | A short-lived `pi -p --mode json` subprocess with a fresh (or resumed) session, a narrow mission, bounded attached context, default coding tools, and a mandated report format. Dumb: it cannot affect the plan. |
+| **Worker** | A short-lived `pi --mode rpc` subprocess with a fresh (or resumed) session, a narrow mission, bounded attached context, default coding tools, and a mandated report format. Dumb: it cannot affect the plan. |
 | **Plan** | A record in `~/.pi/plans/<plan-id>/`: goal, target repo, growing task log, advisory outlook, final report. The single source of truth. |
 | **Task** | One dispatched worker run: `running → done | failed | cancelled | interrupted`. Each task keeps a report file, its worker session file, and git-state bookkeeping. |
 | **Report** | Worker's final structured message (cap 8KB), saved to disk. Injected (in full) into tasks the conductor explicitly attaches it to. |
@@ -76,7 +79,7 @@ packages, ~16 candidates) reinforced these choices and motivated M6-pre — see
                         │    UI: widget · /plan overlay · tool rows  │
                         └───────────────┬────────────────────────────┘
                                         │ spawn (one at a time)
-                                        │ `pi -p --mode json --session <task session file>`
+                                        │ `pi --mode rpc --session <task session file>`
                                         ▼
                         ┌────────────────────────────────────────────┐
                         │  WORKER SUBPROCESS  (cwd: target repo)     │
@@ -261,21 +264,27 @@ session's own active plan is drivable.
 ### 7.1 Invocation
 
 ```
-pi --mode json -p \
+pi --mode rpc \
    --session <planDir>/tasks/<id>/session.jsonl \
    --name "task <id>: <title>" \
    [--model <provider/id>] [--thinking <level>] \
-   --append-system-prompt <tmp worker-protocol.md> \
-   "<assembled mission prompt>"
+   --append-system-prompt <tmp worker-protocol.md>
 ```
+
+(no `-p`, no positional prompt: the mission is sent as a `{"type":"prompt","message":…}`
+command on stdin; `agent_settled` on stdout is the completion signal)
 
 - cwd = `plan.repo`. Model/thinking inherited from the conductor session unless config or
   (later) agent definitions override.
 - Spawned via the same `getPiInvocation()` technique as the bundled subagent example
   (works for global installs, bun, etc.).
-- **Transport is behind an interface** (`start → events`, `abort()`) so v1.1 can swap
-  JSON-mode for `--mode rpc` (enabling mid-task steering + graceful abort) without
-  touching the rest of the extension.
+- **Transport is RPC mode** (`RpcTransport`, `--mode rpc`, stdin pipe): JSONL commands
+  (`prompt` / `steer` / `abort`) on stdin, events on stdout; the mission is delivered as
+  a `prompt` command. `agent_settled` ends the run (process exit remains the fallback for
+  crashes/kills). `steer()` queues a mid-task message (used by the context-watchdog nudge
+  and budget stop); `abort()` is graceful — RPC `abort`, then 10s SIGTERM / 15s SIGKILL
+  ladder. `pid` is exposed as before, so task bookkeeping and the startup recovery scan's
+  orphan kill keep working.
 
 ### 7.2 Stream processing & guards
 
@@ -286,18 +295,25 @@ Parsed from the JSON event stream (defensively; unknown events ignored):
 | `message_update` (text/thinking deltas) | live tail → `onUpdate` (throttled ~1s) |
 | `tool_execution_start/end` | one-line tool activity → `onUpdate` |
 | `message_end` (assistant) | turn counter++; usage → peak-context tracking |
-| `agent_end` / process exit | finalize: extract report, write files, status |
+| `agent_settled` (RPC mode; process exit as fallback) | finalize: extract report, write files, status |
 
 Guards (all configurable):
 
-- **Context watchdog:** `usage.totalTokens > contextBudgetTokens` (default 96_000) →
-  abort, `failureReason: context_budget_exceeded`, write partial report.
+- **Context watchdog (two-tier):**
+  - `usage.totalTokens > contextWarnTokens` (default 96_000) → live ⚠ line + **one-shot
+    steering nudge** asking the worker to wrap up and write its final report (no abort).
+  - `usage.totalTokens > contextBudgetTokens` (default 128_000) → **graceful abort**
+    (steering "stop and write your report" + RPC `abort`); `failureReason:
+    context_budget_exceeded`. **Graceful-finish rule:** if the worker still delivered a
+    valid final report, the task is recorded `done` + `overBudget: true` (report gains an
+    `<!-- over-budget: … -->` marker and stays resumable); empty report → `failed`.
 - **Turn cap:** `turns > maxTurns` (default 60) → abort, `max_turns`.
 - **Loop detector:** identical (toolName + normalized args) called ≥3× consecutively →
-  warn (injected note is *not* possible mid-JSON-mode; instead: log + continue); ≥5× →
-  abort, `loop_detected`. (Mid-task injection is a v1.1 RPC feature.)
-- **Abort (Esc/signal):** SIGTERM → 5s → SIGKILL; partial report + git state preserved;
-  status `cancelled` (user Esc) or `interrupted` (crash-detected).
+  warn (log + continue); ≥5× → abort, `loop_detected`. (Mid-task injection is available
+  via the RPC transport — used by the context-watchdog nudge.)
+- **Abort (Esc/signal):** RPC `abort` (graceful) → 10s SIGTERM → 15s SIGKILL; partial
+  report + git state preserved; status `cancelled` (user Esc) or `interrupted`
+  (crash-detected).
 
 ### 7.3 Mission prompt assembly (user message of the worker)
 
@@ -448,11 +464,15 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 - `dispatch_task` call: title, mission preview, attached report ids; `profile` shown
   when given (M6-pre.3).
 - Live (streaming): last tool line + text tail + `◆ `-prefixed worker thinking (M8: the
-  real streamed thinking text replaces the `… thinking` placeholder) + `ctx NNk/96k · turn n`.
-  The print-mode console fallback stays quiet: only →/✗/⚠ lines stream to the console.
+  real streamed thinking text replaces the `… thinking` placeholder) + `ctx NNk/96k · turn n`
+  — the denominator is the **warn target** (`contextWarnTokens`) and the line turns
+  warning-colored at/over it. The print-mode console fallback stays quiet: only →/✗/⚠ lines
+  stream to the console.
 - Result: status icon, digest, changed-file count, `turns ↑ ↓ R W · ctx peak · duration`,
   report path; **`· <profile> · <thinking|no-thinking>`** appended when a profile was in
-  play (M6-pre.3); expand (Ctrl+O) → full digest + open-issues list.
+  play (M6-pre.3); expand (Ctrl+O) → full digest + open-issues list. Done tasks that
+  finished at the hard ceiling carry a `⚠ over budget` indicator (and `· ⚠over` in the
+  collapsed stats line); task lists flag them `⚠ over-budget`.
 - The widget line (§9.1) appends the running task's profile (e.g. `… t4 running 2m13s ·
   ctx 41k · coder`); `plan_status` task lines and the `final-report.md` per-task index
   include profile/thinking (all additive — back-compat rows unchanged).
@@ -482,7 +502,8 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 
 ```jsonc
 {
-  "contextBudgetTokens": 96000,   // watchdog abort threshold per worker
+  "contextWarnTokens": 96000,   // watchdog WARN threshold: live ⚠ + one-shot steering nudge
+  "contextBudgetTokens": 128000,// watchdog HARD ceiling: graceful abort (done+overBudget when a valid report exists)
   "reportCapBytes": 8192,         // worker report cap (instructed + enforced-truncate)
   "digestCapBytes": 1536,         // conductor digest cap
   "maxAttachedReportBytes": 32768,// total attached context per dispatch (4× report cap)
@@ -537,15 +558,17 @@ full 20-chapter pass.
 
 **Metrics (all from plan.json / session usage / git):**
 
-- Wall time per arm; per-task peak context (must stay < 128k; target < 96k).
+- Wall time per arm; per-task peak context (mechanically: 128k = enforced ceiling,
+  96k = enforced nudge; must stay < 128k, target < 96k).
 - Total tokens (in/out/cache) per arm.
 - Quality: human review of diffs (fixes made, regressions introduced, missed issues).
 - Recovery drill: `kill -9` mid-task in arm 2 → restart → resume → verify clean continuation.
 - Conductor reliability: count of protocol lapses (conductor doing worker work, missed
   dispatches, malformed missions) — informs protocol-prompt iteration.
 
-**Success bar (proposed):** arm 2 finishes the scope with peak contexts < 96k on ≥80% of
-tasks, quality ≥ baseline on human review, and the recovery drill works end-to-end.
+**Success bar (proposed):** arm 2 finishes the scope with peak contexts under the 96k
+suggested target on ≥80% of tasks (the nudge fires above it), none above the 128k ceiling,
+quality ≥ baseline on human review, and the recovery drill works end-to-end.
 
 ## 13. Roadmap
 
@@ -564,7 +587,8 @@ tasks-pane profile retention (§9.2). **ROLES — named persistent role sessions
 (M8 decision, 2026-08-23): `resumeTaskId` covers task continuity, but there is no
 cross-mission role memory; M8 neither designs nor stubs them.
 
-**v1 (this design):** as specified. JSON-mode workers. Conductor steering only.
+**v1 (this design):** as specified. RPC-mode workers. Conductor steering only (user-facing
+mid-task steering remains v1.1).
 
 Model-switch efficiency note (2026-08-21): switching conductor sessions across
 multi-profile dispatches re-prefills the conductor's large KV cache; the root cause
@@ -573,8 +597,8 @@ multi-profile dispatches re-prefills the conductor's large KV cache; the root ca
 v2 idea of keeping the conductor context lean.
 
 **v1.1:**
-- RPC worker transport (`--mode rpc`): mid-task steering from the overlay/user, graceful
-  `abort`, in-flight `get_state`.
+- RpcTransport (`--mode rpc`) — **delivered**: one-shot budget nudge + graceful abort;
+  **open**: interactive mid-task steering from the overlay/user, in-flight `get_state`.
 - Specialist agent definitions (`agents/*.md`, frontmatter: name, model, tools) — enables
   e.g. a local VLM "ocr" worker; `dispatch_task(agent="…")`.
 
@@ -646,7 +670,7 @@ pi packages only); `package.json` added only when packaging for sharing.
 - Auto-commit → **rejected**; conductor-decided commits + standardized git-state recording.
 - Reports in repo (`editorial-pass/` style) → **rejected**; `~/.pi/plans/` per user
   preference (recoverable, out of git).
-- Numbers: 96k budget / 8KB report / 1.5KB digest / 60 turns — initial values, tunable,
+- Numbers: 96k warn / 128k ceiling / 8KB report / 1.5KB digest / 60 turns — initial values, tunable,
   to be set from pilot telemetry.
 - Cross-session recovery-scan false-stamping (any new session start — even a
   quick load-check `pi -p` — stamped another live window's running task

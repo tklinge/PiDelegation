@@ -25,6 +25,7 @@ function readJsonFile(file: string): Record<string, unknown> | null {
 }
 
 const KNOWN_KEYS: (keyof DelegationConfig)[] = [
+	"contextWarnTokens",
 	"contextBudgetTokens",
 	"reportCapBytes",
 	"digestCapBytes",
@@ -83,6 +84,13 @@ export function renderProfileTable(profiles: Record<string, Profile>, defaultPro
 	return lines.join("\n");
 }
 
+/** Sanity: the soft warn tier must fire below the hard ceiling. Exported so
+ *  per-dispatch ceiling overrides (index.ts) re-apply the same rule. */
+export function enforceThresholdSanity(cfg: DelegationConfig): void {
+	if (cfg.contextWarnTokens >= cfg.contextBudgetTokens)
+		cfg.contextWarnTokens = Math.max(1, cfg.contextBudgetTokens - 32_000);
+}
+
 /**
  * Load effective config: defaults ← global ← repo (when repo path given).
  * Never throws.
@@ -136,5 +144,7 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 
 	// sanity: warn/abort thresholds must be ordered
 	if (cfg.loopThresholdAbort <= cfg.loopThresholdWarn) cfg.loopThresholdAbort = cfg.loopThresholdWarn + 2;
+	// sanity: warn/ceiling thresholds must be ordered (warn fires below the hard ceiling)
+	enforceThresholdSanity(cfg);
 	return cfg;
 }

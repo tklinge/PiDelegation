@@ -194,6 +194,7 @@ export function planSummaryText(plan: Plan): string {
 	for (const t of plan.tasks) {
 		const extra = [
 			t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null,
+			t.overBudget ? "⚠ over-budget" : null, // Option C: done above the hard ceiling
 			taskDurationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,
 		]
@@ -238,6 +239,8 @@ export interface DispatchLiveDetails {
 	tail?: string;
 	peakContextTokens?: number;
 	budgetTokens?: number;
+	/** Option C: warn target — the ctx denominator; the row turns warning at/over it. */
+	warnTokens?: number;
 	turns?: number;
 }
 
@@ -260,6 +263,8 @@ export interface DispatchResultDetails {
 	thinking?: string | null;
 	/** "Open Issues / Needs Decision" lines from the task report. */
 	openIssues?: string[];
+	/** Option C: done at/over the hard context ceiling with a valid report. */
+	overBudget?: boolean;
 }
 
 export function dispatchRenderResult(result: unknown, options: { expanded?: boolean; isPartial?: boolean }, theme: Theme) {
@@ -273,13 +278,11 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 			}
 			if (live.toolLine) lines.push(paint(theme, "muted", `  ${live.toolLine}`));
 			if (live.tail) lines.push(paint(theme, "dim", `  ${live.tail.slice(-140)}`));
-			lines.push(
-				paint(
-					theme,
-					"dim",
-					`  ctx ${formatTokensK(live.peakContextTokens ?? 0)}/${formatTokensK(live.budgetTokens ?? 0)} · turn ${live.turns ?? 0}`,
-				),
-			);
+			// Option C: denominator is the warn target; warning-colored at/over it
+			const peak = live.peakContextTokens ?? 0;
+			const denom = live.warnTokens ?? live.budgetTokens ?? 0;
+			const over = denom > 0 && peak > denom;
+			lines.push(paint(theme, over ? "warning" : "dim", `  ctx ${formatTokensK(peak)}/${formatTokensK(denom)} · turn ${live.turns ?? 0}`));
 			return new Text(lines.join("\n"), 0, 0);
 		}
 		// fallback (M2): plain tail from the content text
@@ -307,6 +310,9 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 	if (options.expanded && d.digestDerived) {
 		text += "\n" + paint(theme, "warning", "  ⚠ digest derived (worker omitted `### Digest`)");
 	}
+	if (options.expanded && d.overBudget) {
+		text += "\n" + paint(theme, "warning", `  ⚠ over budget: peak ${formatTokensK(d.peakContextTokens ?? 0)} > ceiling — accept the report or resume`);
+	}
 	// M6-pre.3: resolved model info appended when a profile was in play
 	const modelInfo = d.profile
 		? ` · ${d.profile} · ${d.thinking ? `thinking ${d.thinking}` : "no-thinking"}`
@@ -314,6 +320,7 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 	const stats = `turns ${d.turns ?? "?"}` +
 		(d.usage ? ` ${formatTokensK(d.usage.input)}↑ ${formatTokensK(d.usage.output)}↓ R${formatTokensK(d.usage.cacheRead)} W${formatTokensK(d.usage.cacheWrite)}` : "") +
 		` · ctx peak ${formatTokensK(d.peakContextTokens ?? 0)} · ${d.changedFiles?.length ?? 0} file(s)` +
+		(d.overBudget ? " · ⚠over" : "") +
 		modelInfo +
 		(d.durationMs != null ? ` · ${formatDuration(d.durationMs)}` : "");
 	text += "\n" + paint(theme, "dim", `  ${stats}`);
@@ -698,6 +705,7 @@ export class PlanOverlayComponent {
 				const icon = f(iconColor, taskStatusIcon(t.status));
 				const dur = taskDurationLabel(t);
 				const ctx = t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : "";
+				const overBudgetTag = t.overBudget ? "⚠over-budget" : ""; // Option C (telemetry-level meta)
 				const profileTag = t.profile ?? ""; // M6-pre.3: short profile tag in the meta
 				const hints: string[] = [];
 				if (t.reportPath) hints.push("r:report");
@@ -710,15 +718,15 @@ export class PlanOverlayComponent {
 				// dropped in the order hints → duration → ctx, and the profile
 				// only drops if the line is impossible.
 				const prefix = `${cursor} ${icon} ${t.id}  `;
-				const active = new Set([ctx, dur ?? "", profileTag, hintsStr].filter(Boolean));
-				const metaFields = () => [ctx, dur ?? "", profileTag, hintsStr].filter((x) => x !== "" && active.has(x));
+				const active = new Set([ctx, overBudgetTag, dur ?? "", profileTag, hintsStr].filter(Boolean));
+				const metaFields = () => [ctx, overBudgetTag, dur ?? "", profileTag, hintsStr].filter((x) => x !== "" && active.has(x));
 				// visible cell width (icons like ⏳/✓ can be 2 cells — pi-tui's truncateToWidth agrees)
 				const metaLen = () => {
 					const mf = metaFields();
 					return mf.length ? mf.reduce((n, x) => n + visibleWidth(x), 0) + 2 * (mf.length - 1) + 2 : 0;
 				};
 				const prefixLen = visibleWidth(prefix);
-				const dropOrder = [hintsStr, dur ?? "", ctx, profileTag]; // profile last
+				const dropOrder = [hintsStr, overBudgetTag, dur ?? "", ctx, profileTag]; // profile last
 				let title = "";
 				let plain = prefix;
 				for (let pass = 0; pass <= dropOrder.length; pass++) {

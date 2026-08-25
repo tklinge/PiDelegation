@@ -406,6 +406,7 @@ export function buildFinalReport(plan: Plan, summary: string): string {
 			t.model ? `model ${t.model}` : null,
 			t.profile ? (t.thinking != null ? `thinking ${t.thinking}` : "no-thinking") : null,
 			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
+			t.overBudget ? "⚠ over-budget" : null, // Option C: done above the hard ceiling
 			t.changedFiles?.length ? `files: ${t.changedFiles.join(", ")}` : null,
 			durationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,

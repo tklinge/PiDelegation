@@ -27,6 +27,7 @@ export function workerProtocol(cfg: DelegationConfig): string {
 - Verify your work where feasible (run the repo's own checks on the files you touched, compile, etc.).
 - If the work is larger than you can finish well, stop cleanly and report exactly what remains.
 - Keep your context lean: read only the files the mission needs.
+- Context budget: aim to finish under ~${Math.round(cfg.contextWarnTokens / 1000)}k tokens of context. Past that point cost and prompt caching degrade and the worker slows down; the executor will nudge you once when you cross it. You may exceed it when genuinely beneficial, but once you are over, do not start new large file reads — wrap up cleanly: finish what you are mid-way through and write your final report rather than starting anything new.
 - Your FINAL message must be EXACTLY the report below, nothing else (full report ≤ ${Math.round(cfg.reportCapBytes / 1024)}KB):
 
 ${REPORT_FORMAT}`;

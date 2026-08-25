@@ -4,6 +4,12 @@
 > **this file** (state, operational notes, next milestone) → the code in
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
+>
+> **Staleness note (post-Option-C, 2026-08-25):** entries below that quote the 96k
+> `contextBudgetTokens` as the *abort* threshold are stale — 96k is now the soft
+> **warn/nudge** tier (`contextWarnTokens`) and the abort ceiling is 128k
+> (`contextBudgetTokens`), with a graceful-finish rule (done + `overBudget` when a
+> valid final report exists). Recorded results (e.g. the M5 metrics) stand as written.
 
 ## State (as of 2026-08-24 — M0–M5 + M6-pre + M6 editorial pass + M7 (examples restructure) + M8 (conductor KV stability + plan visibility) all done; **remaining open scope: M6 packaging** (pi-package packaging/sharing) — see "M8 done & verified" below; M8 spec + decisions in "M8 kickoff notes" at the bottom (kept for the record))
 
@@ -923,7 +929,8 @@ scope), [+ optional arm 3 pi-conductor]. Success bar: peak contexts < 96k on
 1. **Context watchdog: DEFERRED for the pilot.** Operational note 15 stands:
    the unsloth server underreports `usage.totalTokens` (~1/5 of reality), so
    the 96k `contextBudgetTokens` abort threshold effectively never fires
-   within the 262k window. For M5, treat `maxTurns` + loop detection as the
+   within the 262k window. *(stale post-Option-C: 96k is now the soft warn/nudge
+   threshold; the abort ceiling is 128k)* For M5, treat `maxTurns` + loop detection as the
    operative guards; judge the §12 success bar on observable quantities
    (turns, wall time, quality) with server-reported `peakContextTokens` as a
    TREND indicator only. Revisit a char-based local context estimate only if
