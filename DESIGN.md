@@ -434,17 +434,27 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 - **Outlook pane:** planned tasks — bare strings render as-is, object items render
   compact as `[profile] title` (brackets only when a profile is set); stale-marked if
   the task already ran under a different title (matched on the item's `title`).
-- **Report browser:** select task → `r` → read-only pager of `report.md` (and partials);
-  `m` → read-only pager of the task's *mission* text (what it was actually told to do —
-  M6-pre.2)
+- **Report browser:** select task → `r` → read-only pager of `report.md` (and
+  partials); `m` → read-only pager of the task's *mission* text (what it was
+  actually told to do — M6-pre.2). Both pagers **word-wrap at the terminal
+  width** — long lines are wrapped, never clipped.
 - **Plan "Epic" view (M8):** `p` → read-only pager of the whole plan: id, full goal
   (wrapped, never truncated), repo, created/updated, every outlook item (compact line
   + `detail:`/`mission:` continuations for object items), then the executed task log
   (status, profile, ctx, duration, digest first bullet).
 - **Goal view (M8):** `g` → read-only pager of the full goal text, never truncated.
-- **Live tail:** `l` while a task runs → streaming worker tail (text tail, the worker's
-  real thinking with a `◆ ` prefix — the `… thinking` placeholder is gone (M8) — + tool
-  lines)
+- **Live view:** `l` while a task runs → less-like, read-only pager over the
+  running task's **full session transcript** (`~/.pi/plans/<id>/tasks/<t>/
+  session.jsonl`, re-read per refresh and size-cached; rendered via
+  `transcriptLines()`: assistant text, the worker's real thinking with a `◆ `
+  prefix — the `… thinking` placeholder is gone (M8) —, tool lines, one-line
+  tool results, bash executions). Word-wrapped at the terminal width;
+  **head-anchored with stick-to-tail**: pinned to the tail while new output
+  streams; `↑`/`k` (also pageUp/home) releases the tail and holds position;
+  `↓`/`j` (pageDown) or `end` re-sticks at the tail. The in-flight assistant
+  text/thinking partial line is appended last while streaming (→/✗/⚠ lines
+  supersede it); when the transcript is absent or still empty (run just
+  started), the live stream's tail buffer is used as the body instead.
 - **Hint line:** `↑/↓ select · r report · m mission · l live · p plan · g goal ·
   f feedback · esc close`.
 - **Framed feedback (M6-pre.2):** `f` opens a single-line input; Enter sends

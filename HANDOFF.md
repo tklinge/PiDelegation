@@ -420,6 +420,21 @@
     .pi/extensions/delegation --thinking off "/delegation-test"` prints usage.
   - New operational gotcha recorded: `pi -e <path>` conflicts with the
     global extension symlink — see op note 23.
+- **M9 done & verified (2026-08-25)** — `/plan` UI pager rework (t1–t3).
+  Feedback: the `l` view only showed a small in-memory tail buffer and the
+  mission/report pagers clipped long lines. Now: new
+  `.pi/extensions/delegation/transcript.ts` (`transcriptLines(sessionPath)` —
+  worker `session.jsonl` → plain display lines: `◆ ` thinking, text, tool
+  calls, one-line results, bash); the `l` view is a less-like, **word-wrapped,
+  head-anchored, stick-to-tail pager over the running task's FULL session
+  transcript** (↑/k releases the tail and holds position; ↓/end re-sticks),
+  with the in-flight partial tail line appended last and the old `liveTail`
+  buffer as fallback (`ui.ts`); `m`/`r` pagers word-wrap at terminal width;
+  snapshot now provides `livePath` + `livePartial` (`index.ts`). Verified with
+  all 4 no-LLM node suites — guards, tools, transcript (new), overlay (new) —
+  all passing. **Operational note:** the live view reads
+  `~/.pi/plans/<id>/tasks/<t>/session.jsonl` live while a task runs (size-cached,
+  defensive against partial trailing lines).
 - **SUPERSEDED (2026-08-20): M4 COMPLETE** — part 1 and part 2 both landed;
   see the M4 part 1 / M4 part 2 sections below. M5 (pilot) landed 2026-08-20 —
   see the M5 entry above.

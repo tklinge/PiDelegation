@@ -9,12 +9,16 @@ inputs, and a structured report. All plan state lives on disk
 - **Design:** [`DESIGN.md`](./DESIGN.md) — the full specification (concepts, state
   format, worker runner, conductor protocol, UI, git policy, experiment plan,
   milestones). Read this first.
-- **Status:** M0–M8 implemented and verified (2026-08-21 – 2026-08-24). M5 pilot complete; M6-pre delivered multi-model dispatch (model profiles), framed plan feedback, and power-failure resilience. **M6 (2026-08-22):** full 20-chapter profile-mixed editorial pass on ThinkPython complete (22/22 tasks, 0 failures — see HANDOFF.md). **M7 (2026-08-22):** examples restructure pass on ThinkPython complete (merged to ThinkPython `main` as bfc808c). **M8 (2026-08-23/24):** conductor KV stability (all five delegation tools always-active), worker thinking visible in the `/plan` live views, and the upgraded plan outlook (items can carry `profile` / `detail` / a pre-drafted `mission`) with overlay `p` (plan "Epic") and `g` (goal) views. Remaining scope: **pi-package packaging / sharing** (open). Specs live in `DESIGN.md`; the M6-pre research archive is [`RESEARCH.md`](./RESEARCH.md).
+- **Status:** M0–M9 implemented and verified (2026-08-21 – 2026-08-25). M5 pilot complete; M6-pre delivered multi-model dispatch (model profiles), framed plan feedback, and power-failure resilience. **M6 (2026-08-22):** full 20-chapter profile-mixed editorial pass on ThinkPython complete (22/22 tasks, 0 failures — see HANDOFF.md). **M7 (2026-08-22):** examples restructure pass on ThinkPython complete (merged to ThinkPython `main` as bfc808c). **M8 (2026-08-23/24):** conductor KV stability (all five delegation tools always-active), worker thinking visible in the `/plan` live views, and the upgraded plan outlook (items can carry `profile` / `detail` / a pre-drafted `mission`) with overlay `p` (plan "Epic") and `g` (goal) views. **M9 (2026-08-25):** `/plan` pager rework — the `l` live view is now a less-like, word-wrapped, head-anchored pager over the running task's *full session transcript* with stick-to-tail (pinned to the tail while streaming; `↑`/`k` releases and holds position; `↓`/`end` re-sticks), and the `m` (mission) and `r` (report) pagers now word-wrap at the terminal width instead of clipping. Remaining scope: **pi-package packaging / sharing** (open). Specs live in `DESIGN.md`; the M6-pre research archive is [`RESEARCH.md`](./RESEARCH.md).
 - **Handoff:** [`HANDOFF.md`](./HANDOFF.md) — current state, verified environment
   facts, operational gotchas, and the M2 scope/checklist. Read this before
   continuing work.
 - **Tests:** `node test/guards.test.mjs` — worker guard/abort unit tests (no LLM);
-  `node test/tools.test.mjs` — conductor plan-lifecycle tool tests (no LLM).
+  `node test/tools.test.mjs` — conductor plan-lifecycle tool tests (no LLM);
+  `node test/transcript.test.mjs` — worker session transcript reader unit tests
+  (session.jsonl → display lines, no LLM); `node test/overlay.test.mjs` — `/plan`
+  overlay pager unit tests (mission/report wrapping, transcript-backed live view
+  stick-to-tail, no LLM).
 
 ## Layout
 
