@@ -109,7 +109,7 @@ function refreshOwnership(ctx: ExtensionContext): void {
 function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Plan): void {
 	try {
 		const cfg = loadConfig(plan.repo);
-		const profileTable = renderProfileTable(cfg.profiles, cfg.defaultProfile);
+		const profileTable = renderProfileTable(cfg.profiles, cfg.defaultProfile, cfg.contextBudgetTokens);
 		pi.sendMessage(
 			{
 				customType: PROTOCOL_CUSTOM_TYPE,
@@ -511,7 +511,7 @@ export default function (pi: ExtensionAPI) {
 		const plan = getActivePlan();
 		if (!plan) return undefined;
 		const cfg = loadConfig(plan.repo);
-		const profileTable = renderProfileTable(cfg.profiles, cfg.defaultProfile);
+		const profileTable = renderProfileTable(cfg.profiles, cfg.defaultProfile, cfg.contextBudgetTokens);
 		return protocolInjection(ctx, plan, profileTable);
 	});
 
@@ -720,8 +720,7 @@ function registerTools(pi: ExtensionAPI): void {
 		name: "dispatch_task",
 		label: "Dispatch Task",
 		description:
-			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path." +
-			renderProfileTable(loadConfig().profiles, loadConfig().defaultProfile),
+			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path." + (() => { const tcfg = loadConfig(); return renderProfileTable(tcfg.profiles, tcfg.defaultProfile, tcfg.contextBudgetTokens); })(),
 		promptSnippet: "Run one worker task serially on the active plan (long-running)",
 		promptGuidelines: [
 			"dispatch_task missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters.",

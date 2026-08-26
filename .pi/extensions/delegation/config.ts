@@ -67,21 +67,30 @@ function parseProfiles(v: unknown): Record<string, Profile> | null {
 	return out;
 }
 
+/** k-notation for token budgets: 131_072 → "131k" (≥10k → whole k, else 1 decimal). */
+function kNotation(n: number): string {
+	const k = n / 1000;
+	return `${k >= 10 ? Math.round(k) : (Math.round(k * 10) / 10)}k`;
+}
+
 /**
  * Render the live profile table shown to the conductor (RESEARCH.md §4.2).
- * Empty string when there are no profiles.
+ * Empty string when there are no profiles. `globalBudget` is the effective
+ * global budget in tokens; profiles without their own budget show it.
  */
-export function renderProfileTable(profiles: Record<string, Profile>, defaultProfile?: string): string {
+export function renderProfileTable(profiles: Record<string, Profile>, defaultProfile?: string, globalBudget?: number): string {
 	const names = Object.keys(profiles ?? {});
 	if (names.length === 0) return "";
 	const lines = ["Available model profiles:"];
 	for (const name of names) {
 		const p = profiles[name];
-		let line = ` - ${name} (${p.model}, ${p.thinking ? `thinking ${p.thinking}` : "no thinking"})`;
+		const budget = p.contextBudgetTokens ?? (Number.isFinite(globalBudget) && (globalBudget as number) > 0 ? globalBudget : DEFAULT_CONFIG.contextBudgetTokens);
+		let line = ` - ${name} (${p.model}, ${p.thinking ? `thinking ${p.thinking}` : "no thinking"}, · ${kNotation(budget)} budget)`;
 		if (p.description) line += `: ${p.description}`;
 		lines.push(line);
 	}
 	lines.push(`Choose the profile per task by nature of the work; default: ${defaultProfile ?? names[0] ?? "none"}.`);
+	lines.push("Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large.");
 	return lines.join("\n");
 }
 

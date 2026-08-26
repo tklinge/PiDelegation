@@ -1701,6 +1701,57 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	fs.rmSync(path.join(tmpHome, ".pi", "plans", t8Start.details.planId), { recursive: true, force: true });
 }
 
+// ---------------------------------------------------------------- T2: conductor visibility — profile-table budgets + protocol retry doctrine
+{
+	const cfgMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
+	const { renderProfileTable } = cfgMod;
+	const { conductorProtocolText } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/conductor.ts"));
+
+	const t2Plan = { id: "20260826-000000-t2-test", goal: "conductor visibility", repo: scratchRepo, status: "active" };
+
+	const table = renderProfileTable(
+		{
+			deep: { model: "unsloth/deep", thinking: "xhigh", description: "deep work", contextBudgetTokens: 196608 },
+			main: { model: "unsloth/main", thinking: "medium" },
+		},
+		"main",
+		100000,
+	);
+	// a profile's OWN budget (k-notation) wins over the global one
+	check(
+		"t2-table-own-budget",
+		table.includes("deep (unsloth/deep, thinking xhigh, · 197k budget)") && table.includes("deep work"),
+		table.split("\n")[1] ?? "no deep line",
+	);
+	// a profile WITHOUT a budget inherits the GLOBAL budget (k-notation)
+	check("t2-table-inherited-global", table.includes("main (unsloth/main, thinking medium, · 100k budget)"), table.split("\n")[2] ?? "no main line");
+	// the new budget-semantics line is present (existing default line kept)
+	check(
+		"t2-table-semantics-line",
+		table.includes("Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large.") &&
+			table.includes("Choose the profile per task by nature of the work; default: main."),
+		table.split("\n").slice(-2).join(" | "),
+	);
+	// no globalBudget → never renders "undefined"/NaN (falls back to the 131k default)
+	const noGlobal = renderProfileTable({ solo: { model: "unsloth/solo", thinking: null } }, undefined, undefined);
+	check("t2-table-no-global-fallback", !/undefined|NaN/.test(noGlobal) && noGlobal.includes("· 131k budget"), noGlobal.split("\n")[1] ?? "");
+
+	// protocol: budget bullet + retry doctrine in the failure item
+	const proto = conductorProtocolText(t2Plan, table);
+	check(
+		"t2-protocol-budget-bullet",
+		proto.includes("defaults to a 131k-token budget") && proto.includes("one wrap-up nudge at 75%") &&
+			proto.includes("dispatch_task's contextBudgetTokens (param > profile > global)"),
+		proto.split("\n").find((l) => l.startsWith("- Budget:")) ?? "no budget bullet",
+	);
+	check(
+		"t2-protocol-retry-doctrine",
+		proto.includes("context_budget_exceeded") && proto.includes("LARGER contextBudgetTokens (+50–100k)") &&
+			proto.includes("sharpened mission") && proto.includes("never the same budget unchanged"),
+		proto.split("\n").find((l) => l.startsWith("5.")) ?? "no item 5",
+	);
+}
+
 // ---------------------------------------------------------------- cleanup
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);
