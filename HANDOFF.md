@@ -5,11 +5,14 @@
 > `.pi/extensions/delegation/` (read top to bottom: types → config → plan-store →
 > prompts → worker → conductor → ui → index).
 >
-> **Staleness note (post-Option-C, 2026-08-25):** entries below that quote the 96k
-> `contextBudgetTokens` as the *abort* threshold are stale — 96k is now the soft
-> **warn/nudge** tier (`contextWarnTokens`) and the abort ceiling is 128k
-> (`contextBudgetTokens`), with a graceful-finish rule (done + `overBudget` when a
-> valid final report exists). Recorded results (e.g. the M5 metrics) stand as written.
+> **Staleness note (post-M9 single-budget, 2026-08-25):** the old Option-C two-tier
+> watchdog (warn at `contextWarnTokens` / hard ceiling at `contextBudgetTokens`) has been
+> replaced by a **single per-task context budget** with default **131_072 tokens**, a
+> one-shot wrap-up nudge at 75% of the effective budget, and graceful-above-budget abort.
+> Per-profile budgets (optional `contextBudgetTokens` on a profile) and dispatch-param
+> overrides follow: param > profile > global. Legacy configs still containing
+> `contextWarnTokens` are ignored harmlessly. Recorded results (e.g. the M5 metrics)
+> stand as written.
 
 ## State (as of 2026-08-24 — M0–M5 + M6-pre + M6 editorial pass + M7 (examples restructure) + M8 (conductor KV stability + plan visibility) all done; **remaining open scope: M6 packaging** (pi-package packaging/sharing) — see "M8 done & verified" below; M8 spec + decisions in "M8 kickoff notes" at the bottom (kept for the record))
 

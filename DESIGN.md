@@ -10,10 +10,14 @@ A pi extension for **conductor-driven, serial subagent delegation** optimized fo
 ## 1. Goals
 
 1. **Keep every LLM context small.** Local 27B-class models slow down as context grows.
-   Each worker starts fresh with a narrow mission and bounded inputs; a two-tier context
-   watchdog: a **warn nudge at 96k** (live ⚠ + one-shot steering message asking the
-   worker to wrap up) and a **hard safety ceiling at 128k** (graceful abort; a task
-   that still produced a valid final report is recorded `done` + `overBudget`).
+   Each worker starts fresh with a narrow mission and bounded inputs; a single-budget
+   context watchdog: one-shot nudge at 75% of the effective budget (live ⚠ + steering
+   message asking the worker to wrap up), and a hard safety ceiling equal to the
+   effective budget (graceful abort above it — a task that still produced a valid final
+   report is recorded `done` + `overBudget`). Default: 131_072 tokens (≈ half the 262k
+   window of typical local models). Override chain: dispatch param > per-profile setting
+   > global default. A profile can carry its own budget; legacy `contextWarnTokens` configs
+   are silently ignored (unknown key).
 2. **Keep the conductor's context small.** The main session (the conductor) sees only
    ~1.5KB digests per task, never worker transcripts. Plan truth lives on disk, so the
    conductor context is disposable (compactable, even replaceable by a new session).
@@ -299,14 +303,17 @@ Parsed from the JSON event stream (defensively; unknown events ignored):
 
 Guards (all configurable):
 
-- **Context watchdog (two-tier):**
-  - `usage.totalTokens > contextWarnTokens` (default 96_000) → live ⚠ line + **one-shot
-    steering nudge** asking the worker to wrap up and write its final report (no abort).
-  - `usage.totalTokens > contextBudgetTokens` (default 128_000) → **graceful abort**
-    (steering "stop and write your report" + RPC `abort`); `failureReason:
-    context_budget_exceeded`. **Graceful-finish rule:** if the worker still delivered a
-    valid final report, the task is recorded `done` + `overBudget: true` (report gains an
-    `<!-- over-budget: … -->` marker and stays resumable); empty report → `failed`.
+- **Context watchdog (single-budget):**
+  - Default: **131_072 tokens** (≈ half the 262k window of typical local models). The
+    effective budget resolves via precedence: dispatch param > per-profile setting > global.
+  - **One-shot nudge at `floor(budget × 0.75)`**: live ⚠ line + steering message carrying
+    real usage, budget, and percent (`"Your context is now {usage} tokens — {pct}% of your
+    {budget}-token budget. Start converging: …"`). The nudge fires once (latched); no repeat.
+  - **Hard graceful-above-budget:** `usage.totalTokens > effective_budget` → steering
+    message + RPC abort; `failureReason: context_budget_exceeded`. **Graceful-finish rule
+    (Option C unchanged):** if the worker delivered a valid final report, the task is recorded
+    `done` + `overBudget: true` (report gains an `<!-- over-budget: … -->` marker and stays
+    resumable); empty report → `failed`.
 - **Turn cap:** `turns > maxTurns` (default 60) → abort, `max_turns`.
 - **Loop detector:** identical (toolName + normalized args) called ≥3× consecutively →
   warn (log + continue); ≥5× → abort, `loop_detected`. (Mid-task injection is available
@@ -364,7 +371,7 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
 | `start_plan` | `goal: string`, `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>` (M8) | Creates `~/.pi/plans/<id>/plan.json`, injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed (M8). Fails if session already owns an active plan. |
-| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number`, `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` (M6-pre.1) | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends the live profile table (§11). Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: m outlook items, 0 running — dispatch next, update outlook, or complete."). |
+| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` (M6-pre.1) | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends the live profile table (§11). Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: m outlook items, 0 running — dispatch next, update outlook, or complete."). |
 | `set_outlook` | `titles: Array<string \| {title, profile?, detail?, mission?}>` (M8) | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance, M8). |
 | `complete_plan` | `summary: string` | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits), sets status `complete`, clears widget. Protocol requires independent verification first (§8.3). |
 | `plan_status` | — | Read-only: active plan state (goal, repo, task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). |
@@ -474,10 +481,11 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 - `dispatch_task` call: title, mission preview, attached report ids; `profile` shown
   when given (M6-pre.3).
 - Live (streaming): last tool line + text tail + `◆ `-prefixed worker thinking (M8: the
-  real streamed thinking text replaces the `… thinking` placeholder) + `ctx NNk/96k · turn n`
-  — the denominator is the **warn target** (`contextWarnTokens`) and the line turns
-  warning-colored at/over it. The print-mode console fallback stays quiet: only →/✗/⚠ lines
-  stream to the console.
+  real streamed thinking text replaces the `… thinking` placeholder) + `ctx NNk/NNNk ▓▓▓░░░░░ p% · turn n`
+  — the denominator is the **effective budget** and the line turns warning-colored at/over
+  the **75%-of-budget warning tier**. The fill bar uses k-notation for both numerator and
+  denominator (e.g. `ctx 98k/131k ▓▓▓▓▓▓░░ 75%`); bare `ctx NNk` when the budget is unknown.
+  The print-mode console fallback stays quiet: only →/✗/⚠ lines stream to the console.
 - Result: status icon, digest, changed-file count, `turns ↑ ↓ R W · ctx peak · duration`,
   report path; **`· <profile> · <thinking|no-thinking>`** appended when a profile was in
   play (M6-pre.3); expand (Ctrl+O) → full digest + open-issues list. Done tasks that
@@ -512,8 +520,9 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 
 ```jsonc
 {
-  "contextWarnTokens": 96000,   // watchdog WARN threshold: live ⚠ + one-shot steering nudge
-  "contextBudgetTokens": 128000,// watchdog HARD ceiling: graceful abort (done+overBudget when a valid report exists)
+  "contextBudgetTokens": 131072,   // single-budget: hard ceiling for graceful abort; nudge at 75%
+  // contextWarnTokens — DEPRECATED / IGNORED: removed from the config surface. Legacy configs
+  // containing this key are harmlessly ignored (unknown-key path).
   "reportCapBytes": 8192,         // worker report cap (instructed + enforced-truncate)
   "digestCapBytes": 1536,         // conductor digest cap
   "maxAttachedReportBytes": 32768,// total attached context per dispatch (4× report cap)
@@ -549,9 +558,11 @@ IDs use the canonical `Lemonade` provider (the local server serves one model at 
 
 Rationale (measured against ThinkPython): chapter worker starts ≈13–15k tokens
 (system + AGENTS.md + mission + 1 dep report + ~21KB chapter); typical end-of-task
-40–80k; large chapters can reach 90–110k. 96k sits above typical, below the 128k
-comfort line. All values are tunable knobs; the pilot logs `peakContextTokens` per task
-so we set them from data.
+40–80k; large chapters can reach 90–110k. **131_072** (≈ half the 262k window of local
+models) provides headroom for mid-to-large tasks while keeping context small. All values
+are tunable knobs; the pilot logs `peakContextTokens` per task so we set them from data.
+Per-profile budgets (optional, `contextBudgetTokens` on a profile object) and dispatch-param
+overrides follow: param > profile > global.
 
 ## 12. Experiment plan (ThinkPython pilot)
 
@@ -568,17 +579,19 @@ full 20-chapter pass.
 
 **Metrics (all from plan.json / session usage / git):**
 
-- Wall time per arm; per-task peak context (mechanically: 128k = enforced ceiling,
-  96k = enforced nudge; must stay < 128k, target < 96k).
+- Wall time per arm; per-task peak context (mechanically: the nudge fires at 75% of the
+  effective budget, graceful abort above it — must stay well under the ceiling,
+  target < ~75%).
 - Total tokens (in/out/cache) per arm.
 - Quality: human review of diffs (fixes made, regressions introduced, missed issues).
 - Recovery drill: `kill -9` mid-task in arm 2 → restart → resume → verify clean continuation.
 - Conductor reliability: count of protocol lapses (conductor doing worker work, missed
   dispatches, malformed missions) — informs protocol-prompt iteration.
 
-**Success bar (proposed):** arm 2 finishes the scope with peak contexts under the 96k
-suggested target on ≥80% of tasks (the nudge fires above it), none above the 128k ceiling,
-quality ≥ baseline on human review, and the recovery drill works end-to-end.
+**Success bar (proposed):** arm 2 finishes the scope with peak contexts under the
+75%-of-budget suggested target on ≥80% of tasks (where the one-shot nudge fires), none
+above the ceiling, quality ≥ baseline on human review, and the recovery drill works
+end-to-end.
 
 ## 13. Roadmap
 
@@ -596,6 +609,14 @@ tasks-pane profile retention (§9.2). **ROLES — named persistent role sessions
 (e.g. architect/reviewer back-and-forth loops): DEFERRED to a future planning round**
 (M8 decision, 2026-08-23): `resumeTaskId` covers task continuity, but there is no
 cross-mission role memory; M8 neither designs nor stubs them.
+
+**M9 (delivered 2026-08-25):** single-budget context system replacing the old two-tier
+watchdog: default **131_072 tokens** with a one-shot nudge at 75% of the effective budget,
+per-profile `contextBudgetTokens` (optional, parsed from config), dispatch-param override
+(precedence: param > profile > global), per-profile effective budget in the conductor's
+profile table + protocol retry doctrine (`context_budget_exceeded` → re-run with a LARGER
+budget (+50–100k) + sharpened mission), live fill bar + percent UI, and deprecated
+`contextWarnTokens` removed from the config surface. (See T1–T4 reports in HANDOFF.md.)
 
 **v1 (this design):** as specified. RPC-mode workers. Conductor steering only (user-facing
 mid-task steering remains v1.1).
@@ -680,7 +701,7 @@ pi packages only); `package.json` added only when packaging for sharing.
 - Auto-commit → **rejected**; conductor-decided commits + standardized git-state recording.
 - Reports in repo (`editorial-pass/` style) → **rejected**; `~/.pi/plans/` per user
   preference (recoverable, out of git).
-- Numbers: 96k warn / 128k ceiling / 8KB report / 1.5KB digest / 60 turns — initial values, tunable,
+- Numbers: 131k budget (single-budget, 75% nudge) / 8KB report / 1.5KB digest / 60 turns — initial values, tunable,
   to be set from pilot telemetry.
 - Cross-session recovery-scan false-stamping (any new session start — even a
   quick load-check `pi -p` — stamped another live window's running task
