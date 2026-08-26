@@ -30,6 +30,8 @@ export interface RunningInfo {
 	peakContextTokens: number;
 	turns?: number;
 	profile?: string; // M6-pre.3: resolved profile name (surfaced in the widget line)
+	/** Effective context budget (tokens) for this task — denominator for the live fill (back-compat: optional). */
+	budgetTokens?: number;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -240,7 +242,7 @@ export interface DispatchLiveDetails {
 	tail?: string;
 	peakContextTokens?: number;
 	budgetTokens?: number;
-	/** Option C: warn target — the ctx denominator; the row turns warning at/over it. */
+	/** Back-compat: legacy warn-tier denominator (older payloads); the live row falls back to the budget. */
 	warnTokens?: number;
 	turns?: number;
 }

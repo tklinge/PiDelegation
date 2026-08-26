@@ -2,9 +2,9 @@
  * PiDelegation — worker runner (DESIGN.md §7).
  *
  * Spawns one `pi --mode rpc --session <file>` per task (cwd = plan repo),
- * parses the JSONL event stream defensively, enforces the two-tier context
- * watchdog (soft warn nudge / hard-ceiling graceful abort), the turn cap and
- * loop detector, and extracts the mandated report.
+ * parses the JSONL event stream defensively, enforces the single-budget
+ * context watchdog (one-shot 75% wrap-up nudge / hard-ceiling graceful
+ * abort), the turn cap and loop detector, and extracts the mandated report.
  *
  * The transport is behind an interface (RpcTransport today); tests inject
  * fakes via RunWorkerOptions.transport.
@@ -66,16 +66,18 @@ export interface WorkerTransport {
 	readonly running: boolean;
 }
 
-/** One-shot nudge at the soft (warn) threshold. */
-export function nudgeMessage(warnTokens: number): string {
+/** One-shot nudge at 75% of the effective context budget; carries both numbers + percent. */
+export function nudgeMessage(usage: number, budget: number): string {
+	const pct = Math.round((usage / budget) * 100);
 	return (
-		`Your context usage has exceeded the suggested budget of ~${Math.round(warnTokens / 1000)}k tokens; past this point cost, caching and performance degrade. ` +
-		"Please wrap up now: finish what you are mid-way through and write your final report in the mandated format (status, what is done, what remains), and do not start any new large file reads. " +
+		`Your context is now ${usage} tokens — ${pct}% of your ${budget}-token budget. ` +
+		"Start converging: finish what is essential, stop starting new work, and produce your final report now. " +
 		"If the work genuinely cannot be finished this way, say so explicitly in your report."
 	);
 }
 
-export const NUDGE_MESSAGE = nudgeMessage(96_000);
+/** Reference nudge for the default budget (131_072), at its 75% tier. */
+export const NUDGE_MESSAGE = nudgeMessage(Math.floor(131_072 * 0.75), 131_072);
 
 /** Final instruction at the hard ceiling, sent just before the graceful abort. */
 export const BUDGET_STOP_MESSAGE =
@@ -448,6 +450,8 @@ export interface WorkerResult {
  */
 export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	const cfg = opts.config;
+	// single-budget watchdog: one-shot nudge at 75% of the effective budget, hard stop above it
+	const nudgeAt = Math.floor(cfg.contextBudgetTokens * 0.75);
 	// M6-pre.1: model/thinking are resolved upstream (resolveWorkerModel); opts carry the final values.
 	const model = opts.model;
 	const thinking = opts.thinking;
@@ -557,11 +561,11 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				result.peakContextTokens = ev.usage.totalTokens;
 			}
 			emitStats();
-			// context watchdog — soft tier: one-shot warn + steering nudge
-			if (!ctxWarned && !guardReason && ev.usage.totalTokens > cfg.contextWarnTokens) {
+			// context watchdog — soft tier: one-shot nudge at 75% of the effective budget
+			if (!ctxWarned && !guardReason && ev.usage.totalTokens > nudgeAt) {
 				ctxWarned = true;
-				emit(`⚠ context ${ev.usage.totalTokens}k-class over warn budget ${cfg.contextWarnTokens} — nudging worker to wrap up`);
-				safeSteer(nudgeMessage(cfg.contextWarnTokens));
+				emit(`⚠ context ${ev.usage.totalTokens} over 75% of budget ${cfg.contextBudgetTokens} — nudging worker to wrap up`);
+				safeSteer(nudgeMessage(ev.usage.totalTokens, cfg.contextBudgetTokens));
 			}
 			// context watchdog — hard ceiling: graceful abort (final report first)
 			if (!guardReason && ev.usage.totalTokens > cfg.contextBudgetTokens) {

@@ -103,12 +103,12 @@ export interface Profile {
 	model: string;
 	thinking: string | null;
 	description?: string;
+	/** Optional per-profile context budget (tokens); precedence: dispatch param > profile > global. */
+	contextBudgetTokens?: number;
 }
 
 export interface DelegationConfig {
-	/** Context watchdog SOFT threshold (usage.totalTokens): one-shot live ⚠ + steering nudge to wrap up. */
-	contextWarnTokens: number;
-	/** Context watchdog HARD ceiling (usage.totalTokens): graceful abort asking for the final report. */
+	/** Context budget (usage.totalTokens): hard ceiling for a graceful abort; the wrap-up nudge fires once at 75%. */
 	contextBudgetTokens: number;
 	/** Worker report cap (instructed in mission + enforced by truncate-and-flag). */
 	reportCapBytes: number;
@@ -135,8 +135,7 @@ export interface DelegationConfig {
 }
 
 export const DEFAULT_CONFIG: DelegationConfig = {
-	contextWarnTokens: 96_000,
-	contextBudgetTokens: 128_000,
+	contextBudgetTokens: 131_072,
 	reportCapBytes: 8_192,
 	digestCapBytes: 1_536,
 	maxAttachedReportBytes: 32_768,

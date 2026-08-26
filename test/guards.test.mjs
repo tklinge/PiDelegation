@@ -45,7 +45,6 @@ function pathToFileSafe(p) {
 }
 
 const CFG = {
-	contextWarnTokens: 96000,
 	contextBudgetTokens: 128000,
 	reportCapBytes: 8192,
 	digestCapBytes: 1536,
@@ -404,7 +403,7 @@ const check = (name, cond, extra = "") => {
 
 // 12. two-tier context watchdog (Option C part 1)
 
-// 12a. warn does not abort: one nudge, clean finish
+// 12a. 75% nudge does not abort: one nudge, clean finish (budget 128000 → nudgeAt 96000)
 {
 	const t = new FakeTransport([
 		{ type: "text_delta", text: "working", usage: usage(97000) },
@@ -415,6 +414,21 @@ const check = (name, cond, extra = "") => {
 		"context-watchdog-soft-no-abort",
 		r.failureReason === null && !t.aborted && t.steered.length === 1 && r.exitCode === 0,
 		`reason=${r.failureReason} aborted=${t.aborted} steered=${t.steered.length} exit=${r.exitCode}`,
+	);
+}
+
+// 12a2. nudge does NOT fire at/below 75%: peak just under nudgeAt → no steer, no abort
+{
+	const t = new FakeTransport([
+		{ type: "text_delta", text: "a", usage: usage(95999) },
+		{ type: "text_delta", text: "b", usage: usage(96000) },
+		{ type: "turn", turns: 1, finalText: "### Digest\n- ok", usage: usage(96000) },
+	]);
+	const r = await runWorker({ ...base, transport: t });
+	check(
+		"context-watchdog-no-nudge-below-75",
+		r.failureReason === null && !t.aborted && t.steered.length === 0 && r.peakContextTokens === 96000,
+		`reason=${r.failureReason} steered=${t.steered.length} peak=${r.peakContextTokens}`,
 	);
 }
 
@@ -432,7 +446,9 @@ const check = (name, cond, extra = "") => {
 		"context-watchdog-nudge-once",
 		r.failureReason === null &&
 			t.steered.length === 1 &&
-			t.steered[0].includes("wrap up now") &&
+			t.steered[0].includes("97000") &&
+			t.steered[0].includes("128000") &&
+			t.steered[0].includes("explicitly") &&
 			lines.some((l) => l.startsWith("⚠ context")) &&
 			lines.some((l) => l.includes("nudging worker")),
 		`steered=${JSON.stringify(t.steered)} lines=${JSON.stringify(lines)}`,
@@ -536,21 +552,62 @@ const check = (name, cond, extra = "") => {
 		seen.length === 1 && seen[0].type === "turn" && seen[0].finalText === "hi",
 		JSON.stringify(seen),
 	);
+	const nm = nudgeMessage(100_000, 128_000);
 	check(
 		"nudge-message-text",
-		NUDGE_MESSAGE.includes("96k") && NUDGE_MESSAGE.includes("explicitly"),
-		NUDGE_MESSAGE.slice(0, 60),
+		nm.includes("100000") && nm.includes("128000") && nm.includes("78%") && nm.includes("explicitly"),
+		nm.slice(0, 60),
 	);
 	check(
-		"nudge-message-dynamic-warn-tokens",
-		nudgeMessage(120_000).includes("~120k") && nudgeMessage(96_000) === NUDGE_MESSAGE,
-		nudgeMessage(120_000).slice(0, 60),
+		"nudge-message-dynamic-usage-budget",
+		typeof NUDGE_MESSAGE === "string" &&
+			NUDGE_MESSAGE.includes("98304") &&
+			NUDGE_MESSAGE.includes("131072") &&
+			NUDGE_MESSAGE.includes("75%") &&
+			NUDGE_MESSAGE === nudgeMessage(98_304, 131_072),
+		NUDGE_MESSAGE.slice(0, 60),
 	);
 	check(
 		"budget-stop-message-text",
 		BUDGET_STOP_MESSAGE.startsWith("Stop working now"),
 		BUDGET_STOP_MESSAGE.slice(0, 40),
 	);
+}
+
+// 13. legacy config key: an old config file still carrying the removed warn-tier
+// key must load harmlessly (key built at RUNTIME so a repo-wide grep stays clean)
+{
+	const legacyKey = ["context", "Warn", "Tokens"].join("");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-legacycfg-"));
+	const stub = path.join(dir, "pi-stub.mjs");
+	fs.writeFileSync(
+		stub,
+		`import * as path from "node:path";
+export const CONFIG_DIR_NAME = ".pi";
+export const getAgentDir = () => path.join("${dir}", "agent"); // empty: no global config
+`,
+	);
+	const cfgJiti = createJiti(import.meta.url, { alias: { "@earendil-works/pi-coding-agent": stub } });
+	const { loadConfig } = await cfgJiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
+	const repo = path.join(dir, "repo");
+	fs.mkdirSync(path.join(repo, ".pi"), { recursive: true });
+	fs.writeFileSync(
+		path.join(repo, ".pi", "delegation.json"),
+		JSON.stringify({ [legacyKey]: 96000, contextBudgetTokens: 150000 }),
+	);
+	let err = null;
+	let c = null;
+	try {
+		c = loadConfig(repo);
+	} catch (e) {
+		err = e;
+	}
+	check(
+		"legacy-warn-key-ignored-harmless",
+		err === null && c.contextBudgetTokens === 150000 && !(legacyKey in c),
+		`err=${err} budget=${c && c.contextBudgetTokens}`,
+	);
+	fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);

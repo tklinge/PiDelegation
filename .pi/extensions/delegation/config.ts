@@ -25,7 +25,6 @@ function readJsonFile(file: string): Record<string, unknown> | null {
 }
 
 const KNOWN_KEYS: (keyof DelegationConfig)[] = [
-	"contextWarnTokens",
 	"contextBudgetTokens",
 	"reportCapBytes",
 	"digestCapBytes",
@@ -61,6 +60,8 @@ function parseProfiles(v: unknown): Record<string, Profile> | null {
 		else continue; // invalid thinking → drop the entry
 		const entry: Profile = { model: p.model.trim(), thinking };
 		if (typeof p.description === "string" && p.description.trim()) entry.description = p.description.trim();
+		if (typeof p.contextBudgetTokens === "number" && Number.isFinite(p.contextBudgetTokens) && p.contextBudgetTokens > 0)
+			entry.contextBudgetTokens = p.contextBudgetTokens;
 		out[name] = entry;
 	}
 	return out;
@@ -82,13 +83,6 @@ export function renderProfileTable(profiles: Record<string, Profile>, defaultPro
 	}
 	lines.push(`Choose the profile per task by nature of the work; default: ${defaultProfile ?? names[0] ?? "none"}.`);
 	return lines.join("\n");
-}
-
-/** Sanity: the soft warn tier must fire below the hard ceiling. Exported so
- *  per-dispatch ceiling overrides (index.ts) re-apply the same rule. */
-export function enforceThresholdSanity(cfg: DelegationConfig): void {
-	if (cfg.contextWarnTokens >= cfg.contextBudgetTokens)
-		cfg.contextWarnTokens = Math.max(1, cfg.contextBudgetTokens - 32_000);
 }
 
 /**
@@ -142,9 +136,7 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 	cfg.profiles = profiles;
 	cfg.defaultProfile = defaultProfile;
 
-	// sanity: warn/abort thresholds must be ordered
+	// sanity: loop thresholds must be ordered
 	if (cfg.loopThresholdAbort <= cfg.loopThresholdWarn) cfg.loopThresholdAbort = cfg.loopThresholdWarn + 2;
-	// sanity: warn/ceiling thresholds must be ordered (warn fires below the hard ceiling)
-	enforceThresholdSanity(cfg);
 	return cfg;
 }

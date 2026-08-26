@@ -20,7 +20,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { DelegationConfig, OutlookItem, Plan, Task } from "./types.ts";
 import { IS_RESUMABLE_TASK } from "./types.ts";
-import { enforceThresholdSanity, loadConfig, renderProfileTable } from "./config.ts";
+import { loadConfig, renderProfileTable } from "./config.ts";
 import {
 	addTask,
 	completePlan,
@@ -301,10 +301,12 @@ export interface ExecuteTaskOptions {
 async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exitCode: number | null }> {
 	const { plan, task } = opts;
 	const cfg: DelegationConfig = { ...loadConfig(plan.repo) };
-	if (opts.overrides?.contextBudgetTokens != null) cfg.contextBudgetTokens = opts.overrides.contextBudgetTokens;
+	// effective budget precedence: dispatch param > profile > global
+	cfg.contextBudgetTokens =
+		opts.overrides?.contextBudgetTokens ??
+		(opts.profile ? cfg.profiles[opts.profile]?.contextBudgetTokens : undefined) ??
+		cfg.contextBudgetTokens;
 	if (opts.overrides?.maxTurns != null) cfg.maxTurns = opts.overrides.maxTurns;
-	// the ceiling override moves the hard tier — re-apply warn < ceiling sanity
-	enforceThresholdSanity(cfg);
 	const now = () => new Date().toISOString();
 
 	const preGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
@@ -737,7 +739,7 @@ function registerTools(pi: ExtensionAPI): void {
 				Type.String({ description: 'Resume a failed/interrupted/cancelled task (e.g. "t2") with its worker session' }),
 			),
 			contextBudgetTokens: Type.Optional(
-				Type.Number({ description: "Per-task context HARD-ceiling override (graceful-abort threshold; the warn nudge stays at the config's contextWarnTokens)" }),
+				Type.Number({ description: "Per-task context HARD-ceiling override (graceful-abort threshold; precedence: dispatch param > profile > global; the wrap-up nudge fires once at 75% of the effective budget)" }),
 			),
 			maxTurns: Type.Optional(Type.Number({ description: "Per-task turn cap override" })),
 			profile: Type.Optional(Type.String({ description: "Model profile name (see available profiles). Omit for the default." })),
@@ -842,8 +844,8 @@ function registerTools(pi: ExtensionAPI): void {
 			});
 
 			const startedAtMs = Date.now();
-			const budget = params.contextBudgetTokens ?? cfg.contextBudgetTokens;
-			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile };
+			const budget = params.contextBudgetTokens ?? (resolved.profile ? cfg.profiles[resolved.profile]?.contextBudgetTokens : undefined) ?? cfg.contextBudgetTokens;
+			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile, budgetTokens: budget };
 			let lastWidgetUpdate = 0;
 			// M3: expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
 			overlayState.running = running;
@@ -890,7 +892,6 @@ function registerTools(pi: ExtensionAPI): void {
 										tail: lastTailLine,
 										peakContextTokens: running.peakContextTokens,
 										budgetTokens: budget,
-										warnTokens: cfg.contextWarnTokens,
 										turns: running.turns ?? 0,
 									},
 								},
@@ -913,7 +914,7 @@ function registerTools(pi: ExtensionAPI): void {
 					},
 					missionPromptOverride: missionPrompt,
 					overrides: {
-						contextBudgetTokens: params.contextBudgetTokens,
+						contextBudgetTokens: budget,
 						maxTurns: params.maxTurns,
 					},
 				});

@@ -650,8 +650,9 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		);
 	};
 
-	// (a) valid report at the ceiling → done + overBudget
-	const resG = await tools.dispatch_task.execute("tg1", { mission: "graceful g1", title: "Graceful g1" }, new AbortController().signal, () => {}, fakeCtx);
+	// (a) valid report at the ceiling → done + overBudget (explicit 128000 budget keeps the
+	// "ceiling 128000 tokens" marker consistent with the 130000 peak above it)
+	const resG = await tools.dispatch_task.execute("tg1", { mission: "graceful g1", title: "Graceful g1", contextBudgetTokens: 128000 }, new AbortController().signal, () => {}, fakeCtx);
 	const gtask = readPlan(secondPlanId).tasks.at(-1);
 	check(
 		"graceful-finish-done-overbudget",
@@ -723,37 +724,66 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		threw ?? "no throw",
 	);
 
-	// (d) per-dispatch ceiling override + the warn < ceiling sanity clamp
-	await tools.dispatch_task.execute("tg5", { mission: "m", title: "Ceil", contextBudgetTokens: 50000 }, new AbortController().signal, () => {}, fakeCtx);
-	check(
-		"dispatch-ceiling-override-clamps-warn",
-		lastCfg?.contextBudgetTokens === 50000 && lastCfg?.contextWarnTokens === 18000,
-		JSON.stringify({ budget: lastCfg?.contextBudgetTokens, warn: lastCfg?.contextWarnTokens }),
-	);
+	// (d) effective-budget precedence: dispatch param > profile > global
+	const precCfgFile = path.join(scratchRepo, ".pi", "delegation.json");
+	fs.mkdirSync(path.dirname(precCfgFile), { recursive: true });
+	fs.writeFileSync(precCfgFile, JSON.stringify({
+		contextBudgetTokens: 100000,
+		profiles: { prec: { model: "unsloth/m1", thinking: null, contextBudgetTokens: 90000 } },
+		defaultProfile: "prec",
+	}));
+	try {
+		// no dispatch param → the profile budget wins over the global default
+		await tools.dispatch_task.execute("tg5", { mission: "m", title: "Ceil", profile: "prec" }, new AbortController().signal, () => {}, fakeCtx);
+		check(
+			"dispatch-budget-profile-over-global",
+			lastCfg?.contextBudgetTokens === 90000,
+			JSON.stringify({ budget: lastCfg?.contextBudgetTokens }),
+		);
+		// a dispatch param overrides the profile budget
+		await tools.dispatch_task.execute("tg5b", { mission: "m", title: "Ceil2", profile: "prec", contextBudgetTokens: 50000 }, new AbortController().signal, () => {}, fakeCtx);
+		check(
+			"dispatch-budget-param-over-profile",
+			lastCfg?.contextBudgetTokens === 50000,
+			JSON.stringify({ budget: lastCfg?.contextBudgetTokens }),
+		);
+	} finally {
+		fs.rmSync(precCfgFile, { force: true });
+	}
 
 	workerMod.runWorker = realRunWorker;
 }
 
-// ---------------------------------------------------------------- config sanity clamp (Option C §2)
+// ---------------------------------------------------------------- per-profile context budget (single-budget system)
 {
 	const { loadConfig } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
 	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
 	fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
 	try {
-		fs.writeFileSync(cfgFile, JSON.stringify({ contextWarnTokens: 200000, contextBudgetTokens: 150000 }));
+		// a profile-level budget parses and wins over the global default for that profile
+		fs.writeFileSync(cfgFile, JSON.stringify({
+			contextBudgetTokens: 131072,
+			profiles: { deep: { model: "unsloth/deep-model", thinking: "xhigh", contextBudgetTokens: 196608 } },
+		}));
 		const c1 = loadConfig(scratchRepo);
 		check(
-			"config-clamp-warn-below-ceiling",
-			c1.contextWarnTokens === 118000 && c1.contextBudgetTokens === 150000,
-			JSON.stringify({ w: c1.contextWarnTokens, b: c1.contextBudgetTokens }),
+			"profile-budget-parses-and-wins",
+			c1.contextBudgetTokens === 131072 && c1.profiles.deep?.contextBudgetTokens === 196608,
+			JSON.stringify({ global: c1.contextBudgetTokens, deep: c1.profiles.deep?.contextBudgetTokens }),
 		);
-		// back-compat: ceiling-only configs get warn clamped to ceiling − 32k
-		fs.writeFileSync(cfgFile, JSON.stringify({ contextBudgetTokens: 96000 }));
+		// the budget is optional: profiles without one keep it undefined (fall back to global)
+		fs.writeFileSync(cfgFile, JSON.stringify({
+			contextBudgetTokens: 100000,
+			profiles: {
+				a: { model: "unsloth/a", thinking: null, contextBudgetTokens: 50000 },
+				b: { model: "unsloth/b", thinking: "low" },
+			},
+		}));
 		const c2 = loadConfig(scratchRepo);
 		check(
-			"config-clamp-backcompat-96k",
-			c2.contextWarnTokens === 64000 && c2.contextBudgetTokens === 96000,
-			JSON.stringify({ w: c2.contextWarnTokens, b: c2.contextBudgetTokens }),
+			"profile-budget-optional-absent",
+			c2.contextBudgetTokens === 100000 && c2.profiles.a?.contextBudgetTokens === 50000 && c2.profiles.b?.contextBudgetTokens === undefined,
+			JSON.stringify(c2.profiles),
 		);
 	} finally {
 		fs.rmSync(cfgFile, { force: true });
