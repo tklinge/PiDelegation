@@ -357,14 +357,14 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 // dispatch_task tool-row renderers (§9.3)
 {
 	const live = ui.dispatchRenderResult(
-		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", toolLine: "→ bash wc -l f.md", tail: "working on it", peakContextTokens: 41234, budgetTokens: 96000, warnTokens: 96000, turns: 3 } } },
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", toolLine: "→ bash wc -l f.md", tail: "working on it", peakContextTokens: 41234, budgetTokens: 96000, turns: 3 } } },
 		{ expanded: false, isPartial: true },
 		fakeTheme,
 	);
 	const ptext = live.render(160).join("\n");
 	check(
 		"render-row-live",
-		ptext.includes("⏳ t4 Polish chapter04") && ptext.includes("→ bash wc -l f.md") && ptext.includes("ctx 41k/96k") && ptext.includes("turn 3"),
+		ptext.includes("⏳ t4 Polish chapter04") && ptext.includes("→ bash wc -l f.md") && ptext.includes("ctx 41k/96k ▓▓▓░░░░░ 43%") && ptext.includes("turn 3"),
 		ptext.replace(/\n/g, " | ").slice(0, 120),
 	);
 	const details = {
@@ -388,32 +388,60 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	const paintLog = [];
 	const recTheme = { fg: (c, t) => { paintLog.push([c, t]); return t; }, bold: (t) => t };
 
-	// live row under the warn target: denominator stays the warn value, dim color
+	// live row mid-value under the budget: 41k/131k → 31%, 3 filled cells, dim color
+	paintLog.length = 0;
+	const liveMid = ui.dispatchRenderResult(
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 41234, budgetTokens: 131072, turns: 3 } } },
+		{ expanded: false, isPartial: true },
+		recTheme,
+	);
+	const lmidText = liveMid.render(160).join("\n");
+	check(
+		"render-row-live-mid-value",
+		lmidText.includes("ctx 41k/131k ▓▓▓░░░░░ 31%") && paintLog.some(([c, t]) => c === "dim" && t.includes("ctx 41k/131k ▓▓▓░░░░░ 31%")),
+		lmidText.replace(/\n/g, " | ").slice(0, 120),
+	);
+
+	// live row under the 75% tier: dim color
 	paintLog.length = 0;
 	const liveDim = ui.dispatchRenderResult(
-		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 41234, budgetTokens: 128000, warnTokens: 96000, turns: 3 } } },
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 41234, budgetTokens: 128000, turns: 3 } } },
 		{ expanded: false, isPartial: true },
 		recTheme,
 	);
 	const ldimText = liveDim.render(160).join("\n");
 	check(
-		"render-row-live-warn-denominator-dim",
-		ldimText.includes("ctx 41k/96k") && paintLog.some(([c, t]) => c === "dim" && t.includes("ctx 41k/96k")),
+		"render-row-live-under-tier-dim",
+		ldimText.includes("ctx 41k/128k ▓▓▓░░░░░ 32%") && paintLog.some(([c, t]) => c === "dim" && t.includes("ctx 41k/128k ▓▓▓░░░░░ 32%")),
 		ldimText.replace(/\n/g, " | ").slice(0, 120),
 	);
 
-	// live row over the warn target: warning color at/over it
+	// live row at/over the 75% tier: warning color
 	paintLog.length = 0;
 	const liveWarn = ui.dispatchRenderResult(
-		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "wrapping up", peakContextTokens: 97000, budgetTokens: 128000, warnTokens: 96000, turns: 41 } } },
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "wrapping up", peakContextTokens: 97000, budgetTokens: 128000, turns: 41 } } },
 		{ expanded: false, isPartial: true },
 		recTheme,
 	);
 	const lwarnText = liveWarn.render(160).join("\n");
 	check(
-		"render-row-live-warn",
-		lwarnText.includes("ctx 97k/96k") && paintLog.some(([c, t]) => c === "warning" && t.includes("ctx 97k/96k")),
+		"render-row-live-warning-tier",
+		lwarnText.includes("ctx 97k/128k ▓▓▓▓▓▓░░ 76%") && paintLog.some(([c, t]) => c === "warning" && t.includes("ctx 97k/128k ▓▓▓▓▓▓░░ 76%")),
 		lwarnText.replace(/\n/g, " | ").slice(0, 120),
+	);
+
+	// unknown budget: bare `ctx NNk` fallback, no NaN/undefined
+	paintLog.length = 0;
+	const liveNoBudget = ui.dispatchRenderResult(
+		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 97000, turns: 5 } } },
+		{ expanded: false, isPartial: true },
+		recTheme,
+	);
+	const lnbText = liveNoBudget.render(160).join("\n");
+	check(
+		"render-row-live-no-budget-fallback",
+		lnbText.includes("ctx 97k · turn 5") && !lnbText.includes("NaN") && !lnbText.includes("undefined") && !lnbText.includes("/"),
+		lnbText.replace(/\n/g, " | ").slice(0, 120),
 	);
 
 	// result row: done + overBudget — warning indicator, still a ✓ success row
@@ -1117,6 +1145,10 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	check("widget-running-profile", wWith.includes("coder") && wWith.includes("t4 running"), wWith);
 	const wIdle = ui.widgetLines(fakeWidgetPlan, null).join(" ");
 	check("widget-idle-unchanged", wIdle.endsWith("· idle") && !wIdle.includes("coder"), wIdle);
+	// (b) widget line with a known budget shows the parenthesized percent; without one, bare `ctx NNk`
+	const wBudget = ui.widgetLines(fakeWidgetPlan, { taskId: "t4", startedAt: new Date().toISOString(), peakContextTokens: 41000, turns: 2, profile: "coder", budgetTokens: 131072 }).join(" ");
+	check("widget-running-budget-pct", wBudget.includes("ctx 41k/131k (31%)"), wBudget);
+	check("widget-running-no-budget-bare", wWith.includes("ctx 41k") && !wWith.includes("/") && !wWith.includes("NaN") && !wWith.includes("undefined"), wWith);
 	// call row shows the requested profile
 	const callText = ui.dispatchRenderCall({ title: "T", mission: "m", profile: "fast" }, fakeTheme).render(160).join("\n");
 	check("render-call-profile", callText.includes("T") && callText.includes("fast"), callText.slice(0, 80));

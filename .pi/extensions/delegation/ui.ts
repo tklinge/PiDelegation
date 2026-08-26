@@ -55,6 +55,36 @@ export function formatTokensK(n: number): string {
 	return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 }
 
+/** True when `budget` is a usable denominator (finite, positive). */
+function validBudget(b?: number): b is number {
+	return typeof b === "number" && Number.isFinite(b) && b > 0;
+}
+
+/** 8-char context fill bar: `▓`/`░`, filled cells = round(usage/budget * 8) clamped to [0,8]. */
+export function ctxBar(usage: number, budget: number): string {
+	const cells = Math.max(0, Math.min(8, Math.round((usage / budget) * 8)));
+	return "▓".repeat(cells) + "░".repeat(8 - cells);
+}
+
+/** `98k/131k ▓▓▓▓▓▓░░ 75%` (live row / live-view header); bare `41k` when the budget is unknown. */
+export function ctxFill(usage: number, budget?: number): string {
+	const u = formatTokensK(usage);
+	if (!validBudget(budget)) return u;
+	return `${u}/${formatTokensK(budget)} ${ctxBar(usage, budget)} ${Math.round((usage / budget) * 100)}%`;
+}
+
+/** `41k/131k (31%)` (widget line / overlay task-list rows); bare `41k` when the budget is unknown. */
+export function ctxPct(usage: number, budget?: number): string {
+	const u = formatTokensK(usage);
+	if (!validBudget(budget)) return u;
+	return `${u}/${formatTokensK(budget)} (${Math.round((usage / budget) * 100)}%)`;
+}
+
+/** At/over the 75%-of-budget warning tier (single-budget system). */
+export function ctxWarningTier(usage: number, budget?: number): boolean {
+	return validBudget(budget) && usage / budget >= 0.75;
+}
+
 export function usageString(u?: Usage): string {
 	if (!u) return "tokens -";
 	return `tokens ${formatTokensK(u.input)}↑ ${formatTokensK(u.output)}↓ R${formatTokensK(u.cacheRead)} W${formatTokensK(u.cacheWrite)}`;
@@ -98,7 +128,7 @@ export function widgetLines(plan: Plan, running: RunningInfo | null): string[] {
 	const base = `${planSlug(plan)} · ${done} done · ${planned} planned`;
 	if (running) {
 		const elapsed = formatDuration(Date.now() - new Date(running.startedAt).getTime());
-		const ctx = running.peakContextTokens > 0 ? ` · ctx ${formatTokensK(running.peakContextTokens)}` : "";
+		const ctx = running.peakContextTokens > 0 ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : "";
 		const profile = running.profile ? ` · ${running.profile}` : ""; // M6-pre.3
 		return [`⏳ ${base} · ${running.taskId} running ${elapsed}${ctx}${profile}`];
 	}
@@ -180,8 +210,8 @@ export function staleOutlookMarkers(plan: Plan): Map<number, string> {
 
 // ---------------------------------------------------------------- plan text summary (non-TUI /plan)
 
-/** Plain-text plan summary (non-TUI `/plan` output, DESIGN.md §9.2). */
-export function planSummaryText(plan: Plan): string {
+/** Plain-text plan summary (non-TUI `/plan` output, DESIGN.md §9.2). `liveRunning` supplies the live budget for the running row (optional). */
+export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): string {
 	const done = plan.tasks.filter((t) => t.status === "done").length;
 	const notDone = plan.tasks.filter((t) => t.status !== "done" && t.status !== "running").length;
 	const running = plan.tasks.filter((t) => t.status === "running");
@@ -191,7 +221,7 @@ export function planSummaryText(plan: Plan): string {
 	lines.push(`repo: ${plan.repo}`);
 	const run = running[0];
 	const runDesc = run
-		? `${run.id} running${run.peakContextTokens ? ` · ctx ${formatTokensK(run.peakContextTokens)}` : ""}`
+		? `${run.id} running${run.peakContextTokens ? ` · ctx ${ctxPct(run.peakContextTokens, liveRunning?.budgetTokens)}` : ""}`
 		: "idle";
 	lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done) · ${runDesc}`);
 	for (const t of plan.tasks) {
@@ -241,9 +271,8 @@ export interface DispatchLiveDetails {
 	/** Last text/thinking tail or guard line. */
 	tail?: string;
 	peakContextTokens?: number;
+	/** Effective context budget (tokens) — denominator for the live fill bar. */
 	budgetTokens?: number;
-	/** Back-compat: legacy warn-tier denominator (older payloads); the live row falls back to the budget. */
-	warnTokens?: number;
 	turns?: number;
 }
 
@@ -281,11 +310,11 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 			}
 			if (live.toolLine) lines.push(paint(theme, "muted", `  ${live.toolLine}`));
 			if (live.tail) lines.push(paint(theme, "dim", `  ${live.tail.slice(-140)}`));
-			// Option C: denominator is the warn target; warning-colored at/over it
+			// Single-budget system: denominator is the effective budget; warning-colored at/over the 75% tier
 			const peak = live.peakContextTokens ?? 0;
-			const denom = live.warnTokens ?? live.budgetTokens ?? 0;
-			const over = denom > 0 && peak > denom;
-			lines.push(paint(theme, over ? "warning" : "dim", `  ctx ${formatTokensK(peak)}/${formatTokensK(denom)} · turn ${live.turns ?? 0}`));
+			lines.push(
+				paint(theme, ctxWarningTier(peak, live.budgetTokens) ? "warning" : "dim", `  ctx ${ctxFill(peak, live.budgetTokens)} · turn ${live.turns ?? 0}`),
+			);
 			return new Text(lines.join("\n"), 0, 0);
 		}
 		// fallback (M2): plain tail from the content text
@@ -702,7 +731,7 @@ export class PlanOverlayComponent {
 			const done = plan.tasks.filter((t) => t.status === "done").length;
 			const running = snap.running;
 			const state = running
-				? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}${running.peakContextTokens ? ` · ctx ${formatTokensK(running.peakContextTokens)}` : ""}`
+				? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}${running.peakContextTokens ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : ""}`
 				: "idle";
 			lines.push(f("accent", this.opts.theme.bold(`PLAN ${plan.id} — ${plan.status}`)));
 			lines.push(`${f("muted", "goal: ")}${plan.goal}`);
@@ -993,14 +1022,13 @@ export class PlanOverlayComponent {
 		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
 		const lines: string[] = [];
 		const running = snap.running;
+		const headerMain = `LIVE — ${running ? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}` : "no task running"}`;
+		const headerCtx =
+			running?.peakContextTokens ? ` · ctx ${ctxFill(running.peakContextTokens, running.budgetTokens)}` : "";
 		lines.push(
-			f(
-				"accent",
-				this.opts.theme.bold(
-					`LIVE — ${running ? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}` : "no task running"}` +
-						(running?.peakContextTokens ? ` · ctx ${formatTokensK(running.peakContextTokens)}` : ""),
-				),
-			),
+			f("accent", this.opts.theme.bold(headerMain)) +
+				// single-budget system: the ctx segment turns warning-colored at/over the 75% tier
+				(headerCtx ? f(ctxWarningTier(running.peakContextTokens, running.budgetTokens) ? "warning" : "accent", this.opts.theme.bold(headerCtx)) : ""),
 		);
 		const wrapped = this.wrapText(this.liveBody(snap).join("\n"), width);
 		const page = this.pageHeight();

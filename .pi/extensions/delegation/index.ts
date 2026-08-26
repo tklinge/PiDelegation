@@ -558,7 +558,7 @@ export default function (pi: ExtensionAPI) {
 			// non-TUI (print/json): plain text summary instead (§9.2)
 			const plan = getActivePlan();
 			const lines = plan
-				? [planSummaryText(plan)]
+				? [planSummaryText(plan, overlayState.running)]
 				: ["No active plan in this session (start one with start_plan)."];
 			let stale: Plan[] = [];
 			try {
