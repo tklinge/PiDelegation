@@ -505,7 +505,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	});
 	comp2.handleInput("l");
 	const liv = comp2.render(160).join("\n");
-	check("overlay-live-tail", liv.includes("LIVE TAIL — t3 running") && liv.includes("→ bash ls") && liv.includes("hello world") && liv.includes("3 line(s) buffered"), liv.split("\n").slice(0, 4).join(" ").slice(0, 120));
+	check("overlay-live-tail", liv.includes("LIVE — t3 running") && liv.includes("→ bash ls") && liv.includes("hello world") && liv.includes("3 line(s) · at tail"), liv.split("\n").slice(0, 4).join(" ").slice(0, 120));
 	comp2.handleInput("\x1b");
 	comp2.handleInput("q");
 	check("overlay-close", closed2 === true);

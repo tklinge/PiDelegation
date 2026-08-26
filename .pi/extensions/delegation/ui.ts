@@ -2,7 +2,7 @@
  * PiDelegation — UI (DESIGN.md §9).
  *
  * M2: persistent widget (§9.1), notifications (§9.4), tool-row renderers (§9.3).
- * M3: /plan overlay (§9.2 — tasks pane, outlook pane, report pager, live tail),
+ * M3: /plan overlay (§9.2 — tasks pane, outlook pane, report pager, live transcript pager),
  *     rich dispatch_task live/result rendering (§9.3), notifications pass (§9.4).
  *
  * All functions are safe no-ops outside TUI/RPC (guarded on `ctx.hasUI`),
@@ -12,6 +12,7 @@
 import * as fs from "node:fs";
 import { Text, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Plan, Task, Usage, OutlookItem } from "./types.ts";
+import { transcriptLines } from "./transcript.ts";
 
 // Minimal structural ctx type: satisfied by both event ctx and tool ctx.
 export interface DelegationUi {
@@ -340,10 +341,14 @@ export interface PlanSnapshot {
 	plan: Plan | null;
 	/** Other non-terminal plans on disk (recovery affordance). */
 	recoverable: Plan[];
-	/** Task currently running in this session (for the widget/live tail). */
+	/** Task currently running in this session (for the widget/live view). */
 	running: RunningInfo | null;
-	/** Recent worker tail lines (newest last). */
+	/** Recent worker tail lines (newest last) — fallback body for the live view. */
 	liveLines: string[];
+	/** Path of the running task's session.jsonl (live view re-reads it, size-cached). */
+	livePath?: string | null;
+	/** The single in-flight assistant text/thinking tail line (absent/empty when not mid-stream). */
+	livePartial?: string | null;
 }
 
 /** Structural TUI handle (pi-tui TUI satisfies this). */
@@ -365,8 +370,12 @@ type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
  *
  * Views:
  *   main   — plan header, tasks pane (selectable), outlook pane (stale-marked)
- *   report — read-only pager over the selected task's report.md (`r`)
- *   live   — streaming worker tail while a task runs (`l`)
+ *   report — read-only pager over the selected task's report.md (`r`);
+ *            word-wrapped at the terminal width, never clipped
+ *   live   — less-like pager over the running task's full session transcript
+ *            (`l`): word-wrapped, head-anchored scrolling with stick-to-tail —
+ *            pinned to the tail while new output streams; ↑/k releases the tail
+ *            and holds position; ↓/j back to the tail or `end` re-sticks
  *   plan   — read-only pager over the plan "Epic" text: full goal, repo, every
  *            planned outlook item (title/profile/detail/mission) + task log (`p`)
  *   goal   — read-only pager over the full (wrapped, never truncated) goal (`g`)
@@ -375,6 +384,7 @@ type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
  *              g goal · f feedback · esc/q close.
  * Keys (report/plan/goal/mission pagers): ↑/↓ scroll · pgup/pgdn page ·
  *              home/end · esc/q back (esc in main closes).
+ * Keys (live): same pager keys; stick-to-tail as described above.
  *
  * The overlay never blocks the agent loop: it refreshes on a 500ms interval
  * by re-reading plan state through getSnapshot() and requesting a re-render.
@@ -391,13 +401,17 @@ export interface PlanOverlayOptions {
 export class PlanOverlayComponent {
 	private view: OverlayView = "main";
 	private selected = 0;
-	private reportLines: string[] = [];
+	private reportText = ""; // raw report text; wrapped at render time
 	private reportPath = "";
-	private reportOffset = 0;
-	private liveOffset = 0; // 0 = pinned to tail
+	private reportOffset = 0; // top line of the wrapped body
+	// live view: head-anchored top-line offset over the wrapped body +
+	// stick-to-tail flag (less-like: pinned to the tail until scrolled back)
+	private liveOffset = 0;
+	private liveStick = true;
+	private liveCache: { path: string; size: number; lines: string[] } | null = null; // size-cached transcript
 	// M6-pre.2: framed feedback input (f) + mission view (m)
 	private feedbackInput: string | null = null; // null = not in input mode
-	private missionLines: string[] = [];
+	private missionText = ""; // raw mission text; wrapped at render time
 	private missionOffset = 0;
 	private missionTitle = "";
 	// M8 t5: plan (Epic) + goal pagers — content is rebuilt from the live
@@ -476,7 +490,7 @@ export class PlanOverlayComponent {
 				const task = snap.plan?.tasks[this.selected];
 				if (!task?.reportPath) return this.setFlash("no report for this task yet");
 				try {
-					this.reportLines = fs.readFileSync(task.reportPath, "utf8").split("\n");
+					this.reportText = fs.readFileSync(task.reportPath, "utf8");
 					this.reportPath = task.reportPath;
 					this.reportOffset = 0;
 					this.view = "report";
@@ -488,6 +502,7 @@ export class PlanOverlayComponent {
 			if (key === "l") {
 				if (!snap.running) return this.setFlash("no task running");
 				this.liveOffset = 0;
+				this.liveStick = true;
 				this.view = "live";
 				return;
 			}
@@ -504,7 +519,7 @@ export class PlanOverlayComponent {
 			if (key === "m") {
 				const task = snap.plan?.tasks[this.selected];
 				if (!task) return this.setFlash("no task selected");
-				this.missionLines = (task.mission ?? "(no mission)").split("\n");
+				this.missionText = task.mission ?? "(no mission)";
 				this.missionOffset = 0;
 				this.missionTitle = `${task.id} ${task.title}`;
 				this.view = "mission";
@@ -527,24 +542,14 @@ export class PlanOverlayComponent {
 		}
 		if (this.view === "report") {
 			if (key === "escape" || key === "q") return (this.view = "main");
-			const page = this.pageHeight();
-			if (key === "up" || key === "k") this.reportOffset = Math.max(0, this.reportOffset - 1);
-			else if (key === "down" || key === "j") this.reportOffset = Math.max(0, Math.min(this.reportLines.length - 1, this.reportOffset + 1));
-			else if (key === "pageUp") this.reportOffset = Math.max(0, this.reportOffset - page);
-			else if (key === "pageDown") this.reportOffset = Math.min(Math.max(0, this.reportLines.length - 1), this.reportOffset + page);
-			else if (key === "home") this.reportOffset = 0;
-			else if (key === "end") this.reportOffset = Math.max(0, this.reportLines.length - 1);
+			const total = this.wrapText(this.reportText, this.opts.tui.terminal.columns).length;
+			this.reportOffset = this.scrollPager(this.reportOffset, total, key);
 			return;
 		}
 		if (this.view === "mission") {
 			if (key === "escape" || key === "q") return (this.view = "main");
-			const page = this.pageHeight();
-			if (key === "up" || key === "k") this.missionOffset = Math.max(0, this.missionOffset - 1);
-			else if (key === "down" || key === "j") this.missionOffset = Math.max(0, Math.min(this.missionLines.length - 1, this.missionOffset + 1));
-			else if (key === "pageUp") this.missionOffset = Math.max(0, this.missionOffset - page);
-			else if (key === "pageDown") this.missionOffset = Math.min(Math.max(0, this.missionLines.length - 1), this.missionOffset + page);
-			else if (key === "home") this.missionOffset = 0;
-			else if (key === "end") this.missionOffset = Math.max(0, this.missionLines.length - 1);
+			const total = this.wrapText(this.missionText, this.opts.tui.terminal.columns).length;
+			this.missionOffset = this.scrollPager(this.missionOffset, total, key);
 			return;
 		}
 		if (this.view === "plan") {
@@ -559,13 +564,26 @@ export class PlanOverlayComponent {
 			this.goalOffset = this.scrollPager(this.goalOffset, total, key);
 			return;
 		}
-		// live
+		// live: head-anchored pager over the wrapped transcript with stick-to-tail
 		if (key === "escape" || key === "q") return (this.view = "main");
-		const lines = snap.liveLines;
-		if (key === "up" || key === "k") this.liveOffset = Math.max(0, this.liveOffset + 1);
-		else if (key === "down" || key === "j") this.liveOffset = Math.max(0, this.liveOffset - 1);
-		else if (key === "end") this.liveOffset = 0;
-		else if (key === "home") this.liveOffset = Math.max(0, lines.length - 1);
+		const total = this.liveWrappedTotal(snap);
+		const page = this.pageHeight();
+		const bottom = Math.max(0, total - page);
+		const top = this.liveStick ? bottom : Math.min(this.liveOffset, Math.max(0, total - 1));
+		if (key === "home") {
+			this.liveStick = false;
+			this.liveOffset = 0;
+		} else if (key === "up" || key === "k" || key === "pageUp") {
+			this.liveStick = false; // scrolling back releases the tail pin
+			this.liveOffset = Math.max(0, top - (key === "pageUp" ? page : 1));
+		} else if (key === "down" || key === "j" || key === "pageDown") {
+			this.liveOffset = Math.min(bottom, top + (key === "pageDown" ? page : 1));
+			if (this.liveOffset >= bottom) this.liveStick = true; // back at the tail → re-stick
+		} else if (key === "end") {
+			this.liveOffset = bottom;
+			this.liveStick = true;
+		}
+		return;
 	}
 
 	/** Parse raw terminal input into a small key vocabulary. */
@@ -618,7 +636,8 @@ export class PlanOverlayComponent {
 					cur = w;
 				}
 			};
-			for (const word of t.split(" ")) {
+			for (const w of t.split(" ")) {
+				let word = w;
 				while (word.length > max) {
 					push(word.slice(0, max));
 					word = word.slice(max);
@@ -806,13 +825,14 @@ export class PlanOverlayComponent {
 		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
 		const lines: string[] = [];
 		lines.push(f("accent", this.opts.theme.bold(`REPORT — ${this.reportPath}`)));
+		const body = this.wrapText(this.reportText, width);
 		const page = this.pageHeight();
-		const total = this.reportLines.length;
+		const total = body.length;
 		const maxOffset = Math.max(0, total - 1);
 		const offset = Math.min(this.reportOffset, maxOffset);
 		const end = Math.min(total, offset + page);
 		for (let i = offset; i < end; i++) {
-			lines.push(f("muted", this.reportLines[i]));
+			lines.push(f("muted", body[i]));
 		}
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
@@ -823,16 +843,16 @@ export class PlanOverlayComponent {
 
 	private renderMission(width: number): string[] {
 		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
-		void width;
 		const lines: string[] = [];
 		lines.push(f("accent", this.opts.theme.bold(`MISSION — ${this.missionTitle}`)));
+		const body = this.wrapText(this.missionText, width);
 		const page = this.pageHeight();
-		const total = this.missionLines.length;
+		const total = body.length;
 		const maxOffset = Math.max(0, total - 1);
 		const offset = Math.min(this.missionOffset, maxOffset);
 		const end = Math.min(total, offset + page);
 		for (let i = offset; i < end; i++) {
-			lines.push(f("muted", this.missionLines[i]));
+			lines.push(f("muted", body[i]));
 		}
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
@@ -925,34 +945,81 @@ export class PlanOverlayComponent {
 		return lines;
 	}
 
-	// -- live tail ----------------------------------------------------------
+	// -- live view (transcript-backed, less-like, stick-to-tail) -------------
+
+	/**
+	 * Live view body lines: the worker's full session transcript via
+	 * transcriptLines(livePath) — size-cached, re-read on each render — or, when
+	 * livePath is absent or the transcript is still empty (run just started),
+	 * the legacy liveLines buffer. The in-flight partial tail line is appended
+	 * last when present.
+	 */
+	private liveBody(snap: PlanSnapshot): string[] {
+		let base: string[] = [];
+		if (snap.livePath) base = this.readLiveTranscript(snap.livePath);
+		if (base.length === 0) base = snap.liveLines ?? [];
+		const partial = (snap.livePartial ?? "").trim();
+		return partial ? [...base, partial] : base;
+	}
+
+	/**
+	 * transcriptLines with a size cache: stat the file first and skip re-parsing
+	 * when its byte length is unchanged since the last read. Defensive — never
+	 * throws (missing/deleted file → previous lines or []).
+	 */
+	private readLiveTranscript(sessionPath: string): string[] {
+		try {
+			const size = fs.statSync(sessionPath).size;
+			if (this.liveCache && this.liveCache.path === sessionPath && this.liveCache.size === size) {
+				return this.liveCache.lines;
+			}
+			const lines = transcriptLines(sessionPath);
+			this.liveCache = { path: sessionPath, size, lines };
+			return lines;
+		} catch {
+			return this.liveCache?.lines ?? [];
+		}
+	}
+
+	/** Wrapped length of the live body at the given width (page math for input). */
+	private liveWrappedTotal(snap: PlanSnapshot, width?: number): number {
+		const w = Math.max(4, width ?? this.opts.tui.terminal.columns);
+		return this.wrapText(this.liveBody(snap).join("\n"), w).length;
+	}
 
 	private renderLive(snap: PlanSnapshot, width: number): string[] {
 		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
-		void width;
 		const lines: string[] = [];
 		const running = snap.running;
 		lines.push(
 			f(
 				"accent",
 				this.opts.theme.bold(
-					`LIVE TAIL — ${running ? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}` : "no task running"}` +
+					`LIVE — ${running ? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}` : "no task running"}` +
 						(running?.peakContextTokens ? ` · ctx ${formatTokensK(running.peakContextTokens)}` : ""),
 				),
 			),
 		);
-		const all = snap.liveLines;
+		const wrapped = this.wrapText(this.liveBody(snap).join("\n"), width);
 		const page = this.pageHeight();
-		if (all.length === 0) lines.push(f("dim", "  (no worker output yet)"));
-		else {
-			// liveOffset = how far back from the tail (0 = pinned to tail)
-			const start = Math.max(0, all.length - page - this.liveOffset);
-			const slice = all.slice(start, start + page);
-			for (const l of slice) lines.push(f(l.startsWith("→") ? "muted" : l.startsWith("✗") || l.startsWith("⚠") ? "warning" : "dim", l));
-			const atTail = this.liveOffset === 0;
-			if (!atTail) lines.push(f("warning", `  ↑ scrolled back ${this.liveOffset} line(s) — ↓ to return to tail`));
+		const total = wrapped.length;
+		const bottom = Math.max(0, total - page);
+		const top = this.liveStick ? bottom : Math.min(this.liveOffset, Math.max(0, total - 1));
+		if (total === 0) {
+			lines.push(f("dim", "  (no worker output yet)"));
+		} else {
+			const end = Math.min(total, top + page);
+			for (let i = top; i < end; i++) {
+				const l = wrapped[i];
+				lines.push(f(l.startsWith("→") ? "muted" : l.startsWith("✗") || l.startsWith("⚠") ? "warning" : "dim", l));
+			}
 		}
-		lines.push(f("dim", `  ${all.length} line(s) buffered${running ? " · updating live" : ""} · esc/q back`));
+		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
+		lines.push(
+			this.liveStick
+				? f("dim", `  ${total} line(s) · at tail${running ? " · live" : ""} · esc/q back`)
+				: f("warning", `  line ${Math.min(total, top + 1)} of ${total} · scrolled back — ↓/end to return to tail`),
+		);
 		return lines;
 	}
 }

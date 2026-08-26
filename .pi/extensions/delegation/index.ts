@@ -80,9 +80,16 @@ function getActivePlan(): Plan | null {
 // M3: shared live state for the /plan overlay (§9.2 live tail) + the widget.
 // The overlay re-reads this (and plan.json from disk) on a 1s-class interval.
 const LIVE_TAIL_CAP = 400;
-const overlayState: { running: RunningInfo | null; liveTail: string[] } = {
+const overlayState: {
+	running: RunningInfo | null;
+	liveTail: string[];
+	livePath: string | null;
+	livePartial: string | null;
+} = {
 	running: null,
 	liveTail: [],
+	livePath: null,
+	livePartial: null,
 };
 
 function sessionFileOf(ctx: ExtensionContext | ExtensionCommandContext | undefined): string | null {
@@ -533,6 +540,8 @@ export default function (pi: ExtensionAPI) {
 									recoverable,
 									running: overlayState.running,
 									liveLines: overlayState.liveTail.slice(),
+									livePath: overlayState.livePath,
+									livePartial: overlayState.livePartial,
 								};
 							},
 							// M6-pre.2: 'f' in the overlay sends framed plan feedback (RESEARCH.md §4.3)
@@ -839,6 +848,8 @@ function registerTools(pi: ExtensionAPI): void {
 			// M3: expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
 			overlayState.running = running;
 			overlayState.liveTail = [];
+			overlayState.livePath = task.sessionPath;
+			overlayState.livePartial = null;
 			let lastToolLine = "";
 			let lastTailLine = "";
 			setPlanWidget(ctx, plan, running);
@@ -859,6 +870,13 @@ function registerTools(pi: ExtensionAPI): void {
 						overlayState.liveTail.push(line);
 						if (overlayState.liveTail.length > LIVE_TAIL_CAP) {
 							overlayState.liveTail.splice(0, overlayState.liveTail.length - LIVE_TAIL_CAP);
+						}
+						// live view (t2): the in-flight assistant text/thinking tail line;
+						// → tool lines and ✗/⚠ guard lines supersede any partial
+						if (line.startsWith("→") || line.startsWith("✗") || line.startsWith("⚠")) {
+							overlayState.livePartial = null;
+						} else {
+							overlayState.livePartial = line;
 						}
 						// live tail on the tool row (TUI, §9.3) + console fallback (print/json)
 						try {
@@ -940,6 +958,8 @@ function registerTools(pi: ExtensionAPI): void {
 			} finally {
 				runningPlans.delete(plan.id);
 				overlayState.running = null;
+				overlayState.livePath = null;
+				overlayState.livePartial = null;
 			}
 		},
 		renderCall: dispatchRenderCall,

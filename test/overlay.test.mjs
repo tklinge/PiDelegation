@@ -1,0 +1,280 @@
+/**
+ * PiDelegation — /plan overlay pager unit tests (no LLM, no network).
+ *
+ * Run from anywhere:  node test/overlay.test.mjs
+ *
+ * Covers: mission wrapping, report wrapping, transcript-backed live view
+ * (stick-to-tail, hold position across growth, end re-sticks, partial tail
+ * line) and the liveLines fallback.
+ *
+ * Uses pi's bundled jiti to load the extension's TS directly. Locate jiti via
+ * PI_JITI env var, or auto-derive from `which pi`.
+ */
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function findJiti() {
+	const candidates = [];
+	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
+	let piPkgRoot = null;
+	try {
+		const piBin = execFileSync("which", ["pi"], { encoding: "utf8" }).trim();
+		const real = fs.realpathSync(piBin); // → …/@earendil-works/pi-coding-agent/dist[/bundle]/cli.js
+		// walk up until the directory hosting node_modules/@earendil-works/pi-tui
+		for (let d = path.dirname(real); d !== path.dirname(d); d = path.dirname(d)) {
+			if (fs.existsSync(path.join(d, "node_modules", "@earendil-works", "pi-tui"))) {
+				piPkgRoot = d;
+				break;
+			}
+		}
+		if (piPkgRoot) candidates.push(path.join(piPkgRoot, "node_modules", "jiti", "lib", "jiti.mjs"));
+	} catch {
+		/* no pi on PATH */
+	}
+	const homePkgRoot = path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent");
+	if (fs.existsSync(path.join(homePkgRoot, "node_modules", "@earendil-works", "pi-tui"))) {
+		candidates.push(path.join(homePkgRoot, "node_modules", "jiti", "lib", "jiti.mjs"));
+		piPkgRoot ??= homePkgRoot;
+	}
+	for (const c of candidates) {
+		if (c && fs.existsSync(c)) return { jiti: c, piPkgRoot };
+	}
+	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
+}
+
+function pathToFileSafe(p) {
+	return new URL(`file://${p}`).href;
+}
+
+const { jiti: jitiPath, piPkgRoot } = findJiti();
+const { createJiti } = await import(pathToFileSafe(jitiPath));
+// ui.ts imports @earendil-works/pi-tui, which only exists inside pi's install:
+// alias it so jiti can resolve it (the repo has no node_modules of its own).
+const piTuiPath = piPkgRoot && fs.existsSync(path.join(piPkgRoot, "node_modules", "@earendil-works", "pi-tui"))
+	? path.join(piPkgRoot, "node_modules", "@earendil-works", "pi-tui")
+	: undefined;
+const jiti = createJiti(import.meta.url, piTuiPath ? { alias: { "@earendil-works/pi-tui": piTuiPath } } : undefined);
+const { PlanOverlayComponent } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
+
+let failures = 0;
+const check = (name, cond, extra = "") => {
+	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`);
+	if (!cond) failures++;
+};
+
+// ---------------------------------------------------------------- fakes
+
+const UP = "\x1b[A";
+const END = "\x1b[F";
+const COLS = 80;
+const ROWS = 30;
+const PAGE = Math.max(4, Math.min(40, ROWS - 8)); // 22
+
+/** Overlay with a controllable snapshot. */
+function mkOverlay(snap) {
+	let current = snap;
+	const ov = new PlanOverlayComponent({
+		tui: { requestRender() {}, terminal: { columns: COLS, rows: ROWS } },
+		theme: { fg: (_c, t) => t, bold: (t) => t },
+		done() {},
+		getSnapshot: () => current,
+	});
+	return {
+		ov,
+		set(s) {
+			current = s;
+		},
+		out() {
+			return ov.render(COLS);
+		},
+	};
+}
+
+/**
+ * Collect every line of a report/mission-style pager by scrolling with `j`:
+ * reconstructs the full wrapped body from the `lines A–B of N` status line.
+ */
+function collectPages(ov, width, maxPages = 30) {
+	const map = new Map();
+	let a = -1;
+	for (let i = 0; i < maxPages; i++) {
+		const o = ov.render(width);
+		const st = /lines (\d+)–(\d+) of (\d+)/.exec(o[o.length - 1]);
+		if (!st) break;
+		const A = +st[1];
+		o.slice(1, -1).forEach((l, idx) => {
+			if (!map.has(A + idx)) map.set(A + idx, l);
+		});
+		if (A === a) break;
+		a = A;
+		ov.handleInput("j");
+	}
+	return [...map.values()];
+}
+
+// ---------------------------------------------------------------- fixtures
+
+const plan = {
+	id: "20260825-000000-test",
+	status: "running",
+	goal: "test goal",
+	repo: "/tmp/repo",
+	createdAt: "2026-08-25T00:00:00.000Z",
+	updatedAt: "2026-08-25T00:00:00.000Z",
+	outlook: [],
+	tasks: [],
+};
+const running = { taskId: "t1", startedAt: new Date().toISOString(), peakContextTokens: 5000 };
+const baseSnap = () => ({ plan, recoverable: [], running, liveLines: [] });
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-overlay-"));
+
+/** Minimal session.jsonl writer: one assistant text message per line. */
+function writeSession(p, texts, startIdx = 0) {
+	const lines = [
+		JSON.stringify({ type: "session", version: 3, id: "abc12345-0000-0000-0000-000000000000", timestamp: "2026-08-25T00:00:00.000Z", cwd: "/tmp" }),
+	];
+	let prev = "hdr";
+	texts.forEach((t, i) => {
+		const id = String(startIdx + i + 1).padStart(8, "0");
+		lines.push(
+			JSON.stringify({
+				type: "message",
+				id,
+				parentId: prev,
+				timestamp: `2026-08-25T00:00:0${(i % 10) + 1}.000Z`,
+				message: { role: "assistant", content: [{ type: "text", text: t }] },
+			}),
+		);
+		prev = id;
+	});
+	fs.writeFileSync(p, lines.join("\n") + "\n", "utf8");
+}
+
+// ---------------------------------------------------------------- 1. mission wrapping
+
+{
+	const words = Array.from({ length: 30 }, (_, i) => `word${"x".repeat(5)}${String(i).padStart(2, "0")}`);
+	const MISSION = words.join(" "); // single ~420-char line
+	const task = { id: "t1", title: "task one", status: "running", mission: MISSION };
+	plan.tasks = [task];
+	const h = mkOverlay(baseSnap());
+	h.ov.handleInput("m");
+	const first = h.out();
+	check("mission-header", first[0].startsWith("MISSION — t1 task one"), first[0]);
+	const body = first.slice(1, -1);
+	check("mission-wraps-to-multiple-lines", body.length >= 4, `lines=${body.length}`);
+	check("mission-lines-fits-width", body.every((l) => l.length <= COLS), `longest=${Math.max(...body.map((l) => l.length))}`);
+	const st = /lines (\d+)–(\d+) of (\d+)/.exec(first[first.length - 1]);
+	check("mission-status-line", st !== null && +st[3] >= 4, first[first.length - 1]);
+	// full text recoverable by scrolling: reconstruct all wrapped lines
+	const full = collectPages(h.ov, COLS).join("\n").replace(/\n/g, " ");
+	check("mission-full-text-recoverable", full === MISSION.replace(/\s+/g, " ").trim(), `len=${full.length} vs ${MISSION.length}`);
+	check("mission-all-words-present", words.every((w) => full.includes(w)), "");
+	h.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 2. report wrapping
+
+{
+	const reportPath = path.join(dir, "report.md");
+	const longRun = "Y".repeat(300);
+	const REPORT = `Short intro line.\n${longRun}\nEnd of report.\n`;
+	fs.writeFileSync(reportPath, REPORT, "utf8");
+	const task = { id: "t1", title: "task one", status: "done", mission: "m", reportPath };
+	plan.tasks = [task];
+	const h = mkOverlay(baseSnap());
+	h.ov.handleInput("r");
+	const first = h.out();
+	check("report-header", first[0].startsWith("REPORT — "), first[0]);
+	const body = first.slice(1, -1);
+	check("report-wraps-to-multiple-lines", body.length >= 5, `lines=${body.length}`);
+	check("report-lines-fits-width", body.every((l) => l.length <= COLS), `longest=${Math.max(...body.map((l) => l.length))}`);
+	// the 300-char token hard-splits into 80/80/80/60 wrapped lines
+	const y = (n) => "Y".repeat(n);
+	// trailing empty string = the file's final newline
+	const EXPECTED = ["Short intro line.", y(80), y(80), y(80), y(60), "End of report.", ""].join("\n");
+	const full = collectPages(h.ov, COLS).join("\n");
+	check("report-full-text-recoverable", full === EXPECTED, JSON.stringify(full.slice(0, 80)));
+	check("report-long-run-reassembled", full.split("\n").slice(1, 5).join("") === longRun, `lines=${full.split("\n").length}`);
+	h.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 3. live transcript
+
+{
+	const sessionPath = path.join(dir, "session.jsonl");
+	const alpha = (n) => `alpha ${String(n).padStart(2, "0")}`;
+	writeSession(sessionPath, Array.from({ length: 30 }, (_, i) => alpha(i + 1)));
+	const snap = { ...baseSnap(), livePath: sessionPath, livePartial: null };
+	const h = mkOverlay(snap);
+	h.ov.handleInput("l");
+	const first = h.out();
+	check("live-header", first[0].startsWith("LIVE — t1 running"), first[0]);
+	const body = first.slice(1, -1);
+	check("live-stuck-shows-last-page", body.length === PAGE && body[0] === alpha(9) && body.at(-1) === alpha(30), `top=${body[0]} bottom=${body.at(-1)} n=${body.length}`);
+	check("live-stuck-status", first[first.length - 1].includes("30 line(s) · at tail") && first[first.length - 1].includes("live"), first[first.length - 1]);
+
+	// up releases the stick
+	h.ov.handleInput(UP);
+	const back = h.out();
+	const backBody = back.slice(1, -1);
+	check("live-up-releases-stick", backBody[0] === alpha(8) && backBody.at(-1) === alpha(29), `top=${backBody[0]} bottom=${backBody.at(-1)}`);
+	check("live-scrolled-back-status", /line 8 of 30 · scrolled back — ↓\/end to return to tail/.test(back[back.length - 1]), back[back.length - 1]);
+
+	// transcript GREWS (worker appends) → position is held
+	const more = Array.from({ length: 10 }, (_, i) => alpha(31 + i));
+	fs.appendFileSync(sessionPath, more.map((t) => JSON.stringify({ type: "message", id: String(30 + more.indexOf(t) + 1).padStart(8, "0"), parentId: "prev", timestamp: "2026-08-25T00:01:00.000Z", message: { role: "assistant", content: [{ type: "text", text: t }] } })).join("\n") + "\n", "utf8");
+	const grew = h.out();
+	const grewBody = grew.slice(1, -1);
+	check("live-growth-holds-position", grewBody[0] === alpha(8) && grewBody.at(-1) === alpha(29), `top=${grewBody[0]} bottom=${grewBody.at(-1)}`);
+	check("live-growth-counts-new-lines", /line 8 of 40/.test(grew[grew.length - 1]), grew[grew.length - 1]);
+
+	// in-flight partial tail line is appended last (visible while stuck at tail)
+	h.set({ ...snap, livePartial: "streaming partial line" });
+	const part = h.out();
+	check("live-partial-counted-while-scrolled-back", /line 8 of 41/.test(part[part.length - 1]), part[part.length - 1]);
+
+	// end re-sticks → tail of the grown transcript, partial line visible at bottom
+	h.ov.handleInput(END);
+	const end = h.out();
+	const endBody = end.slice(1, -1);
+	check("live-end-resticks", endBody.at(-1) === "streaming partial line" && endBody[0] === alpha(20), `top=${endBody[0]} bottom=${endBody.at(-1)}`);
+	check("live-restuck-status", end[end.length - 1].includes("41 line(s) · at tail"), end[end.length - 1]);
+	h.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 4. liveLines fallback
+
+{
+	const snap = { plan: null, recoverable: [], running, liveLines: ["buffer line a", "buffer line b", "buffer line c"] };
+	const h = mkOverlay(snap);
+	h.ov.handleInput("l");
+	const out = h.out();
+	const body = out.slice(1, -1);
+	check("fallback-no-livepath-uses-buffer", JSON.stringify(body) === JSON.stringify(["buffer line a", "buffer line b", "buffer line c"]), JSON.stringify(body));
+	check("fallback-status", out[out.length - 1].includes("3 line(s) · at tail"), out[out.length - 1]);
+	h.ov.dispose();
+}
+
+// empty transcript (run just started) also falls back to liveLines
+{
+	const emptyPath = path.join(dir, "empty.jsonl");
+	fs.writeFileSync(emptyPath, "", "utf8");
+	const snap = { plan: null, recoverable: [], running, liveLines: ["early line"], livePath: emptyPath, livePartial: null };
+	const h = mkOverlay(snap);
+	h.ov.handleInput("l");
+	const out = h.out();
+	const body = out.slice(1, -1);
+	check("fallback-empty-transcript-uses-buffer", JSON.stringify(body) === JSON.stringify(["early line"]), JSON.stringify(body));
+	h.ov.dispose();
+}
+
+fs.rmSync(dir, { recursive: true, force: true });
+console.log(failures === 0 ? "ALL OVERLAY TESTS PASSED" : `${failures} FAILURES`);
+process.exit(failures === 0 ? 0 : 1);
