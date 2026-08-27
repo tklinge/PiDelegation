@@ -214,7 +214,7 @@ export const RECOVERY_GRACE_MS = 30_000;
  * nothing; the next session start picks the task up. Returns the plans that
  * were modified.
  *
- * M6-pre.4 (R1/R3/R4): before stamping "interrupted" the scan also (R1) kills
+ * before stamping "interrupted" the scan also (R1) kills
  * an orphaned worker — a task whose recorded pid is alive AND whose /proc
  * starttime matches the recorded one (a fresh heartbeat already `continue`s
  * above, so a live same-starttime pid is by definition orphaned; absent pid
@@ -239,10 +239,10 @@ export function recoverStalePlans(
 				stale = !Number.isFinite(age) || age > graceMs;
 			}
 			if (!stale) continue;
-			// M6-pre.4 (R1): orphan-kill — only when we have a recorded pid and its
+			// orphan-kill — only when we have a recorded pid and its
 			// starttime matches (defeats PID reuse). Fresh heartbeats `continue`
 			// above, so a legitimately live worker (another live window) is never
-			// touched — the M4 cross-session fix is preserved.
+			// touched — the liveness guarantee for other live windows is preserved.
 			if (typeof task.pid === "number") {
 				const alive = isPidAlive(task.pid);
 				const curStart = alive ? readProcStartTime(task.pid) : null;
@@ -269,7 +269,7 @@ export function recoverStalePlans(
 }
 
 /**
- * M6-pre.4 (R3 + R4): after stamping a task "interrupted", recover what the
+ * after stamping a task "interrupted", recover what the
  * sudden death would otherwise have lost — (R3) the last assistant text from
  * the worker session becomes a partial report.md + digest, same shape as the
  * guard-abort partial reports; (R4) a fresh git snapshot (postSha/dirtyAfter/
@@ -306,7 +306,7 @@ function backfillInterruptedTask(plan: Plan, task: Task): void {
 }
 
 /**
- * M6-pre.4 (R2): sanitize a worker session file after an interruption.
+ * sanitize a worker session file after an interruption.
  * Keeps empty lines and lines that parse as JSON; drops trailing corrupt
  * (non-empty, unparseable) lines left by a power cut mid-append and rewrites
  * the file atomically. Returns `{ droppedBytes }` (0 when clean), or null
@@ -401,12 +401,12 @@ export function buildFinalReport(plan: Plan, summary: string): string {
 			t.status,
 			t.failureReason ? `failure: ${t.failureReason}` : null,
 			t.turns != null ? `turns ${t.turns}` : null,
-			// M6-pre.3: which profile/model/thinking ran where (post-hoc analysis)
+			// which profile/model/thinking ran where (post-hoc analysis)
 			t.profile ? `profile ${t.profile}` : null,
 			t.model ? `model ${t.model}` : null,
 			t.profile ? (t.thinking != null ? `thinking ${t.thinking}` : "no-thinking") : null,
 			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
-			t.overBudget ? "⚠ over-budget" : null, // Option C: done above the hard ceiling
+			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
 			t.changedFiles?.length ? `files: ${t.changedFiles.join(", ")}` : null,
 			durationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,

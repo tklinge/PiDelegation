@@ -8,7 +8,8 @@
 # Session 2 starts only after the dead heartbeat crosses the 30s grace window.
 set -u
 BASE=/tmp/m4-crash-drill
-EXT=/home/titus/Documents/Projects/PiDelegation/.pi/extensions/delegation
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+EXT="$REPO_ROOT/.pi/extensions/delegation"
 REPO=$BASE/repo
 S1=$BASE/s1.jsonl
 PLANS="$HOME/.pi/plans"
@@ -53,6 +54,7 @@ for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
 EOF
 rm -f "$S1"
 rm -f "$REPO/drill.txt"
+mkdir -p "$BASE" "$REPO"
 
 # --- Phase 1: session 1, conductor in its own process group
 log "Phase 1: launching session 1 (conductor)"

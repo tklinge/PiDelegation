@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M6-pre.4 R5 harness-kill drill (RESEARCH.md §8 R5, power-failure acceptance):
+# R5 harness-kill drill (RESEARCH.md §8 R5, power-failure acceptance):
 #   session 1 (conductor, plain backgrounded pi, NO setsid/timeout so $! is the
 #     conductor's own pid) -> dispatch a multi-step task -> kill -9 the
 #     CONDUCTOR only -> the worker is ORPHANED and keeps running (R1's whole
@@ -28,7 +28,8 @@
 #     (the worker holds that fd only transiently, between appends).
 set -u
 BASE=/tmp/m6-crash-drill
-EXT=/home/titus/Documents/Projects/PiDelegation/.pi/extensions/delegation
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+EXT="$REPO_ROOT/.pi/extensions/delegation"
 REPO=$BASE/repo
 S1=$BASE/s1.jsonl
 PLANS="$HOME/.pi/plans"

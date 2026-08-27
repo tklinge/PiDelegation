@@ -1,5 +1,5 @@
 /**
- * PiDelegation — conductor tools unit tests (M2+M3; no LLM, no network).
+ * PiDelegation — conductor tools unit tests (no LLM, no network).
  *
  * Run from anywhere:  node test/tools.test.mjs
  *
@@ -7,15 +7,16 @@
  * fake ExtensionAPI + fake HOME, and drives the plan lifecycle tools:
  * start_plan → plan_status → set_outlook → dispatch_task validation →
  * complete_plan → ownership release, plus protocol injection.
- * M3 adds: /plan command registration + non-TUI text summary, outlook
+ * Also covers /plan command registration + non-TUI text summary, outlook
  * staleness heuristic, plan summary text, dispatch_task tool-row renderers
- * (live partial + expanded result), and a headless /plan overlay pass.
- * M8 adds: KV-stable always-active tools — all five tools stay active for the
- * whole session and setActiveTools is never called across a full
+ * (live partial + expanded result), and a headless /plan overlay pass, plus
+ * KV-stable always-active tools — all five tools stay active for the whole
+ * session and setActiveTools is never called across a full
  * start_plan → dispatch → complete_plan lifecycle.
  *
  * NOTE: dispatch_task is NOT run end-to-end here (it spawns a real worker);
- * its live behavior is covered by the M2/M3 verification plans + guards.test.mjs.
+ * its live behavior is covered by the integration drills under test/scripts
+ * + guards.test.mjs.
  */
 import { createRequire } from "node:module";
 import { execSync } from "node:child_process";
@@ -104,7 +105,7 @@ const commands = {};
 const eventHandlers = {};
 const sentMessages = [];
 const sentUserMessages = [];
-// M8: pi makes freshly registered tools active by default and the extension
+// pi makes freshly registered tools active by default and the extension
 // never trims them — all five delegation tools stay active for the session
 // (KV-stable: setActiveTools must never be called)
 let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"];
@@ -175,7 +176,7 @@ check(
 	Object.keys(tools).join(","),
 );
 
-// M8: all five tools active right after load (no plan), setActiveTools never called
+// all five tools active right after load (no plan), setActiveTools never called
 check(
 	"tools-always-active-idle",
 	["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0,
@@ -315,7 +316,7 @@ let planId;
 	secondPlanId = res2.details.planId;
 }
 
-// ---------------------------------------------------------------- M3 checks
+// ---------------------------------------------------------------- /plan overlay + rendering checks
 
 // ui module (same jiti instance → same module cache as index.ts)
 const ui = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "ui.ts"));
@@ -384,7 +385,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	const ctext = collapsed.render(160).join("\n");
 	check("render-row-result-collapsed", !ctext.includes("- d") && !ctext.includes("decide X") && ctext.includes("- b"));
 
-	// Option C: color-recording theme — the ctx line's color is captured with it
+	// graceful-finish: color-recording theme — the ctx line's color is captured with it
 	const paintLog = [];
 	const recTheme = { fg: (c, t) => { paintLog.push([c, t]); return t; }, bold: (t) => t };
 
@@ -614,7 +615,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("restored")) ?? (captured?.missionPrompt ?? "").slice(0, 100),
 	);
 	check("resume-task-done", new1.status === "done", new1.status);
-	// M4 part 2: the executor stamped a liveness heartbeat while the task ran
+	// the executor stamped a liveness heartbeat while the task ran
 	check("resume-task-heartbeat", Number.isFinite(Date.parse(new1.heartbeatAt ?? "")), new1.heartbeatAt ?? "(none)");
 
 	// (b) resume t2 (session file missing): fresh re-run line, no false restoration claim
@@ -652,7 +653,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	workerMod.runWorker = realRunWorker;
 }
 
-// ---------------------------------------------------------------- graceful-finish at the hard ceiling (Option C §5)
+// ---------------------------------------------------------------- graceful-finish at the hard ceiling
 //
 // Same runWorker-swap harness: the worker module is stubbed to report a stop at
 // the context ceiling; the executor's reclassification to done+overBudget (and
@@ -701,7 +702,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		resG.content[0].text.includes("(over budget)") && resG.content[0].text.includes("resume via resumeTaskId"),
 		resG.content[0].text.split("\n").slice(0, 2).join(" | "),
 	);
-	// plan_status task lines flag the done task that finished over budget (Option C §5)
+	// plan_status task lines flag the done task that finished over budget
 	const psG = await tools.plan_status.execute("tg1ps", {}, new AbortController().signal, () => {}, fakeCtx);
 	const psGText = psG.content[0].text;
 	check(
@@ -854,7 +855,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	check("mission-prompt-cap-custom", bigPrompt.includes("full report ≤ 16KB") && !bigPrompt.includes("≤ 8KB"), bigPrompt.split("\n").find((l) => l.includes("full report")) ?? "");
 }
 
-// ---------------------------------------------------------------- M4 part 2: heartbeat liveness + recovery scan
+// ---------------------------------------------------------------- heartbeat liveness + recovery scan
 //
 // "running in plan.json ⟹ a live executor owns it" — proven by heartbeatAt.
 // Four fake plans written directly on disk; the startup scan must interrupt
@@ -908,7 +909,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	}
 }
 
-// ---------------------------------------------------------------- M6-pre.1: resolveWorkerModel (profiles + per-dispatch selection)
+// ---------------------------------------------------------------- resolveWorkerModel (profiles + per-dispatch selection)
 //
 // Pure unit tests of the resolver — no LLM, no plan lifecycle. Re-importing
 // index.ts is safe: jiti's module cache returns the same instance fakePi was
@@ -1037,7 +1038,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 
-// ---------------------------------------------------------------- M6-pre.2: plan review & framed feedback (RESEARCH.md §4.3)
+// ---------------------------------------------------------------- plan review & framed feedback (RESEARCH.md §4.3)
 //
 // pickFeedbackDeliverAs (pure), /planfb command (all modes via pi.sendUserMessage),
 // and the headless /plan overlay's 'f' feedback input + 'm' mission view.
@@ -1083,7 +1084,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		);
 	}
 
-	// (5) overlay 'f' feedback input + 'm' mission view (headless, like the M3 overlay pass)
+	// (5) overlay 'f' feedback input + 'm' mission view (headless overlay pass)
 	{
 		const fb = [];
 		const fakePlan2 = {
@@ -1136,7 +1137,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		comp.dispose();
 	}
 }
-// ---------------------------------------------------------------- M6-pre.3: surfacing model/thinking/profile
+// ---------------------------------------------------------------- surfacing model/thinking/profile
 {
 	// (a) widget line appends the running task's profile (idle line unchanged)
 	const fakeWidgetPlan = { id: "20260821-000000-widget-test", tasks: [], outlook: [] };
@@ -1227,7 +1228,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	const t0Line = psText.split("\n").find((l) => l.includes(`[${t0.status}] ${t0.title}`)) ?? "";
 	check("plan-status-profile", t0Line.includes(` · coder`), t0Line.slice(0, 120));
 }
-// ---------------------------------------------------------------- M6-pre.4: interruption resilience (R1–R4, no LLM)
+// ---------------------------------------------------------------- interruption resilience (R1–R4, no LLM)
 //
 // (a) /proc liveness helpers sanity; (b) R1 REAL orphan kill of a throwaway
 // `sleep 300`; (c) R1 back-compat: no pid (old plan) / dead pid → interrupted,
@@ -1374,7 +1375,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	fs.rmSync(bbSession, { force: true });
 	fs.rmSync(bbRepo, { recursive: true, force: true });
 }
-// ---------------------------------------------------------------- M8: KV-stable always-active tools (full lifecycle)
+// ---------------------------------------------------------------- KV-stable always-active tools (full lifecycle)
 //
 // In its own session (fresh session file): start_plan → dispatch (stubbed
 // worker) → complete_plan. The extension must NEVER call setActiveTools
@@ -1405,7 +1406,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	const allFive = () => ["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n));
 	check("m8-active-after-load", allFive() && setActiveCalls.length === 0, activeTools.join(","));
 
-	const m8Start = await tools.start_plan.execute("tm8a", { goal: "M8 lifecycle", outlook: ["t"] }, new AbortController().signal, () => {}, m8Ctx);
+	const m8Start = await tools.start_plan.execute("tm8a", { goal: "always-active lifecycle", outlook: ["t"] }, new AbortController().signal, () => {}, m8Ctx);
 	check("m8-active-after-start", allFive() && setActiveCalls.length === 0, `plan ${m8Start.details.planId} · setActiveTools calls: ${setActiveCalls.length}`);
 
 	await tools.dispatch_task.execute("tm8b", { mission: "m8 trivial task", title: "m8 trivial" }, new AbortController().signal, () => {}, m8Ctx);
@@ -1414,7 +1415,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	await tools.complete_plan.execute("tm8c", { summary: "m8 done" }, new AbortController().signal, () => {}, m8Ctx);
 	check("m8-active-after-complete", allFive() && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
 
-	// with no active plan the plan-driving tools refuse at RUNTIME (M8: guard is
+	// with no active plan the plan-driving tools refuse at RUNTIME (guard is
 	// the execute-time check, not tool hiding) — exact message must be unchanged
 	let noPlanErr = null;
 	try {
@@ -1434,10 +1435,10 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	workerMod.runWorker = realRunWorker;
 }
 
-// ---------------------------------------------------------------- M8 t4: outlook enrichment (string | OutlookItem)
+// ---------------------------------------------------------------- outlook enrichment (string | OutlookItem)
 //
 // (a) compact rendering of mixed string/object outlooks; (b) an OLD plan.json
-// with string-only outlooks loads + renders byte-identical to pre-M8 output;
+// with string-only outlooks loads + renders byte-identical to the legacy string-only output;
 // (c) start_plan/set_outlook with object items store losslessly (mission? 
 // round-trips through plan.json); (d) staleOutlookMarkers matches an object 
 // item by its `title`; (e) planSummaryText + plan_status carry the compact form.
@@ -1458,7 +1459,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	);
 
 	// (b) OLD plan.json (string-only outlook) — loadPlan never rewrites the file
-	// and the compact join is byte-identical to the pre-M8 `outlook.join(" · ")`
+	// and the compact join is byte-identical to a plain `outlook.join(" · ")`
 	{
 		const dir = path.join(tmpHome, ".pi", "plans", "old-string-outlook");
 		fs.mkdirSync(dir, { recursive: true });
@@ -1548,7 +1549,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	fs.rmSync(path.join(tmpHome, ".pi", "plans", t4PlanId), { recursive: true, force: true });
 }
 
-// ---------------------------------------------------------------- M8 t5: /plan overlay — `p` (plan Epic) / `g` (goal) pagers + tasks-pane profile retention
+// ---------------------------------------------------------------- /plan overlay — `p` (plan Epic) / `g` (goal) pagers + tasks-pane profile retention
 {
 	const t5Now = Date.now();
 	const iso5 = (msAgo) => new Date(t5Now - msAgo).toISOString();
@@ -1566,7 +1567,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 				title: "Draft mission task",
 				profile: "deep",
 				detail: "Write the mission body with the four mandated headings and verify the report lands on disk.",
-				mission: "Step one: read HANDOFF.md. Step two: implement the change. Step three: run the tests and report back with the mandatory headings.",
+				mission: "Step one: read NOTES.md. Step two: implement the change. Step three: run the tests and report back with the mandatory headings.",
 			},
 			"Back to a string",
 		],
@@ -1597,7 +1598,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	);
 	check("overlay-plan-outlook-compact", out.includes("1. [deep] Draft mission task") && out.includes("2. Back to a string"));
 	check("overlay-plan-outlook-detail", out.includes("detail: Write the mission body"));
-	check("overlay-plan-outlook-mission", out.includes("Step one: read HANDOFF.md") && out.includes("mandatory headings."));
+	check("overlay-plan-outlook-mission", out.includes("Step one: read NOTES.md") && out.includes("mandatory headings."));
 	check(
 		"overlay-plan-task-log",
 		out.includes("✓ t1 Draft mission task") && out.includes("profile deep") && out.includes("ctx 41k") && out.includes("digest: implemented the mission body"),
@@ -1658,7 +1659,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	}
 }
 
-// ---------------------------------------------------------------- M8 t8: start_plan / set_outlook result echo (self-correction affordance)
+// ---------------------------------------------------------------- start_plan / set_outlook result echo (self-correction affordance)
 //
 // t7 Needs Decision item 1, option (ii): the tool results echo back the
 // STORED outlook shape — one line per item, compact form + a field-presence

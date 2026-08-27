@@ -34,7 +34,7 @@ export interface Task {
 	attachedReports: string[];
 	status: TaskStatus;
 	failureReason: FailureReason;
-	/** Option C: done at/over the hard context ceiling but with a valid final report. */
+	/** graceful-finish: done at/over the hard context ceiling but with a valid final report. */
 	overBudget?: boolean;
 	/** ≤ digestCapBytes. From report `### Digest` (or derived — see digestDerived). */
 	digest?: string;
@@ -55,13 +55,13 @@ export interface Task {
 	endedAt?: string;
 	/** Executor liveness stamp (ISO); set while the worker runs so the startup recovery scan can distinguish live from crashed executors. */
 	heartbeatAt?: string;
-	// M6-pre.1: resolved model/thinking the worker ran on (all optional, back-compat).
+	// resolved model/thinking the worker ran on (all optional, back-compat).
 	// profile is the resolved profile name; "custom" for dispatches that deviated
 	// via explicit model/thinking params.
 	profile?: string;
 	model?: string;
 	thinking?: string | null;
-	// M6-pre.4 (R1): worker process identity at spawn, so the startup recovery
+	// worker process identity at spawn, so the startup recovery
 	// scan can detect + kill an orphaned worker after a sudden main-process death
 	// (all optional, back-compat: old plans without these recover as before).
 	pid?: number;
@@ -69,7 +69,7 @@ export interface Task {
 	pidStartTime?: string;
 }
 
-/** Advisory planned task (M8 t4: "Epic sub-task" shape; strings stay back-compat). */
+/** Advisory planned task ("Epic sub-task" shape; strings stay back-compat). */
 export interface OutlookItem {
 	/** Short line: what the task is. */
 	title: string;
@@ -91,7 +91,7 @@ export interface Plan {
 	createdAt: string;
 	updatedAt: string;
 	status: PlanStatus;
-	/** Advisory ordered list of intended-but-undispatched tasks (M8 t4: string back-compat | OutlookItem). */
+	/** Advisory ordered list of intended-but-undispatched tasks (string back-compat | OutlookItem). */
 	outlook: Array<string | OutlookItem>;
 	/** pi session file that owns this plan (one-active-plan-per-session, §6.4; recovered from disk). */
 	ownerSession?: string;
@@ -128,7 +128,7 @@ export interface DelegationConfig {
 	thinking: string | null;
 	/** Record preSha/dirty state per task (requires a git repo). */
 	gitRecord: boolean;
-	/** Named model profiles: name → { model, thinking, description } (M6-pre.1). */
+	/** Named model profiles: name → { model, thinking, description }. */
 	profiles: Record<string, Profile>;
 	/** Default profile used when dispatch_task omits `profile`; undefined = none. */
 	defaultProfile?: string;

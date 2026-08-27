@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { DelegationConfig, FailureReason, Usage } from "./types.ts";
-import { EMPTY_USAGE } from "./types.ts";
+import { DEFAULT_CONFIG, EMPTY_USAGE } from "./types.ts";
 import { capToBytes } from "./prompts.ts";
 
 // ---------------------------------------------------------------- invocation
@@ -76,8 +76,11 @@ export function nudgeMessage(usage: number, budget: number): string {
 	);
 }
 
-/** Reference nudge for the default budget (131_072), at its 75% tier. */
-export const NUDGE_MESSAGE = nudgeMessage(Math.floor(131_072 * 0.75), 131_072);
+/** Reference nudge for the default budget, at its 75% tier. */
+export const NUDGE_MESSAGE = nudgeMessage(
+	Math.floor(DEFAULT_CONFIG.contextBudgetTokens * 0.75),
+	DEFAULT_CONFIG.contextBudgetTokens,
+);
 
 /** Final instruction at the hard ceiling, sent just before the graceful abort. */
 export const BUDGET_STOP_MESSAGE =
@@ -98,7 +101,7 @@ class RpcTransport implements WorkerTransport {
 	private killTimer: NodeJS.Timeout | null = null;
 	private stderr = "";
 	private settled = false;
-	/** Worker child process id, captured right after spawn (M6-pre.4 R1). */
+	/** Worker child process id, captured right after spawn. */
 	pid: number | null = null;
 	running = false;
 
@@ -249,7 +252,7 @@ class RpcTransport implements WorkerTransport {
 		if (!proc || (this.killTimer && !this.running)) return;
 		if (this.running) {
 			// 1) graceful: rpc.md "abort" — let the worker finish its final
-			//    output and emit agent_settled (settle() resolves the run)
+			// output and emit agent_settled (settle() resolves the run)
 			this.send({ type: "abort" });
 		}
 		// 2) fallback: SIGTERM at +10s, SIGKILL at +15s (only if still alive)
@@ -421,7 +424,7 @@ export interface RunWorkerOptions {
 	thinking?: string | null;
 	/** User-abort signal (Esc in the conductor). */
 	signal?: AbortSignal;
-	/** M6-pre.4 (R1): fires once with the worker child's pid + /proc starttime right after spawn. */
+	/** fires once with the worker child's pid + /proc starttime right after spawn. */
 	onSpawn?: (info: { pid: number; pidStartTime: string | null }) => void;
 	/** Live tail line (throttled ~1s) + per-event line. */
 	onUpdate?: (line: string) => void;
@@ -452,7 +455,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	const cfg = opts.config;
 	// single-budget watchdog: one-shot nudge at 75% of the effective budget, hard stop above it
 	const nudgeAt = Math.floor(cfg.contextBudgetTokens * 0.75);
-	// M6-pre.1: model/thinking are resolved upstream (resolveWorkerModel); opts carry the final values.
+	// model/thinking are resolved upstream (resolveWorkerModel); opts carry the final values.
 	const model = opts.model;
 	const thinking = opts.thinking;
 
@@ -479,10 +482,10 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	};
 
 	let guardReason: Exclude<FailureReason, null> | null = null;
-	let ctxWarned = false; // one-shot soft-tier latch (Option C)
+	let ctxWarned = false; // one-shot soft-tier latch (graceful-finish rule)
 	let userAborted = false;
 	let tailText = ""; // current assistant message text (live)
-	let tailThinking = ""; // current assistant message thinking (live, M8 t3)
+	let tailThinking = ""; // current assistant message thinking (live)
 	let lastAssistantText = "";
 	let loopSig: string | null = null;
 	let loopCount = 0;
@@ -578,7 +581,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				emit(tailText.slice(-200).replace(/\n+/g, " ⏎ ").trimEnd());
 				break;
 			case "thinking_delta":
-				// M8 t3: stream the ACTUAL thinking text into the live tail (replaces
+				// stream the ACTUAL thinking text into the live tail (replaces
 				// the old "… thinking" placeholder). Exact line format: `◆ ` + the
 				// trailing 200 chars of the accumulated thinking for the CURRENT
 				// assistant message, with newlines joined as " ⏎ " (mirroring the text-
@@ -637,7 +640,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				resolve();
 			},
 		);
-		// M6-pre.4 (R1): spawn happens synchronously inside transport.start, so the
+		// spawn happens synchronously inside transport.start, so the
 		// real RpcTransport already has a numeric pid here. Fake transports without
 		// one simply never fire onSpawn.
 		const pid = (transport as unknown as { pid?: number | null }).pid;
@@ -703,7 +706,7 @@ export function extractReport(finalText: string, cfg: DelegationConfig): Extract
 	return { report, reportTruncated, digest, digestDerived };
 }
 
-// ---------------------------------------------------------------- process liveness (M6-pre.4 R1)
+// ---------------------------------------------------------------- process liveness
 
 /** True when a process with this pid exists and is signalable (Linux). Never throws. */
 export function isPidAlive(pid: number): boolean {
@@ -811,7 +814,7 @@ export function recordGitState(repo: string, maxLines = 50): GitState {
 }
 
 /**
- * M6-pre.4 (R4): files changed vs a base sha — tracked `git diff --name-only <sha>`
+ * files changed vs a base sha — tracked `git diff --name-only <sha>`
  * union untracked `??` paths from `git status --porcelain=v1`, deduplicated,
  * order-preserving. Returns [] when not a git work tree or the sha is unusable.
  */

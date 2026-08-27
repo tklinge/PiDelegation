@@ -1,9 +1,9 @@
 /**
  * PiDelegation — UI (DESIGN.md §9).
  *
- * M2: persistent widget (§9.1), notifications (§9.4), tool-row renderers (§9.3).
- * M3: /plan overlay (§9.2 — tasks pane, outlook pane, report pager, live transcript pager),
- *     rich dispatch_task live/result rendering (§9.3), notifications pass (§9.4).
+ * Persistent widget (§9.1), notifications (§9.4), tool-row renderers (§9.3);
+ * /plan overlay (§9.2 — tasks pane, outlook pane, report pager, live
+ * transcript pager), rich dispatch_task live/result rendering (§9.3).
  *
  * All functions are safe no-ops outside TUI/RPC (guarded on `ctx.hasUI`),
  * so print/json modes only pay for console fallbacks.
@@ -29,7 +29,7 @@ export interface RunningInfo {
 	startedAt: string; // ISO
 	peakContextTokens: number;
 	turns?: number;
-	profile?: string; // M6-pre.3: resolved profile name (surfaced in the widget line)
+	profile?: string; // resolved profile name (surfaced in the widget line)
 	/** Effective context budget (tokens) for this task — denominator for the live fill (back-compat: optional). */
 	budgetTokens?: number;
 }
@@ -119,7 +119,7 @@ export function taskDurationLabel(t: Task, now = Date.now()): string | null {
 // ---------------------------------------------------------------- widget (§9.1)
 
 /**
- * `⏳ thinkpython-polish · 3 done · 12 planned · t4 running 2m13s · ctx 41k · coder`
+ * `⏳ api-refactor · 3 done · 12 planned · t4 running 2m13s · ctx 41k · balanced`
  * Idle with plan: `… · 3 done · 12 planned · idle`.
  */
 export function widgetLines(plan: Plan, running: RunningInfo | null): string[] {
@@ -129,7 +129,7 @@ export function widgetLines(plan: Plan, running: RunningInfo | null): string[] {
 	if (running) {
 		const elapsed = formatDuration(Date.now() - new Date(running.startedAt).getTime());
 		const ctx = running.peakContextTokens > 0 ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : "";
-		const profile = running.profile ? ` · ${running.profile}` : ""; // M6-pre.3
+		const profile = running.profile ? ` · ${running.profile}` : "";
 		return [`⏳ ${base} · ${running.taskId} running ${elapsed}${ctx}${profile}`];
 	}
 	return [`⏳ ${base} · idle`];
@@ -172,7 +172,7 @@ export function notifyUser(ctx: UiCtx, text: string, level: "info" | "warning" |
 const normalizeTitle = (s: string): string => s.toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
- * M8 t4: the ONE compact renderer for outlook items (used by the outlook pane,
+ * the ONE compact renderer for outlook items (used by the outlook pane,
  * planSummaryText, staleOutlookMarkers, plan_status and start_plan/set_outlook
  * results). Bare strings render exactly as before (no brackets); objects render
  * `[profile] title` — brackets only when a profile is set.
@@ -227,7 +227,7 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 	for (const t of plan.tasks) {
 		const extra = [
 			t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null,
-			t.overBudget ? "⚠ over-budget" : null, // Option C: done above the hard ceiling
+			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
 			taskDurationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,
 		]
@@ -248,7 +248,7 @@ export function dispatchRenderCall(args: unknown, theme: Theme) {
 	const a = (args ?? {}) as Record<string, unknown>;
 	let text = paint(theme, "toolTitle", theme.bold ? theme.bold("dispatch_task") : "dispatch_task");
 	if (typeof a.title === "string") text += ` ${paint(theme, "muted", a.title.slice(0, 60))}`;
-	if (typeof a.profile === "string") text += ` ${paint(theme, "muted", a.profile)}`; // M6-pre.3
+	if (typeof a.profile === "string") text += ` ${paint(theme, "muted", a.profile)}`;
 	const mission = String(a.mission ?? "").replace(/\s+/g, " ").trim();
 	if (mission) {
 		text += "\n" + paint(theme, "dim", `  ${mission.slice(0, 80)}${mission.length > 80 ? "…" : ""}`);
@@ -289,13 +289,13 @@ export interface DispatchResultDetails {
 	usage?: Usage;
 	reportPath?: string;
 	durationMs?: number;
-	/** M6-pre.3: resolved profile name ("custom" for deviated dispatches). */
+	/** resolved profile name ("custom" for deviated dispatches). */
 	profile?: string;
-	/** M6-pre.3: resolved thinking level (null/absent → no --thinking flag). */
+	/** resolved thinking level (null/absent → no --thinking flag). */
 	thinking?: string | null;
 	/** "Open Issues / Needs Decision" lines from the task report. */
 	openIssues?: string[];
-	/** Option C: done at/over the hard context ceiling with a valid report. */
+	/** graceful-finish: done at/over the hard context ceiling with a valid report. */
 	overBudget?: boolean;
 }
 
@@ -317,7 +317,7 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 			);
 			return new Text(lines.join("\n"), 0, 0);
 		}
-		// fallback (M2): plain tail from the content text
+		// fallback: plain tail from the content text
 		const r = (result ?? {}) as { content?: { type?: string; text?: string }[] };
 		const tail = Array.isArray(r.content)
 			? (r.content.find((c) => c?.type === "text")?.text ?? "").trim()
@@ -345,7 +345,7 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 	if (options.expanded && d.overBudget) {
 		text += "\n" + paint(theme, "warning", `  ⚠ over budget: peak ${formatTokensK(d.peakContextTokens ?? 0)} > ceiling — accept the report or resume`);
 	}
-	// M6-pre.3: resolved model info appended when a profile was in play
+	// resolved model info appended when a profile was in play
 	const modelInfo = d.profile
 		? ` · ${d.profile} · ${d.thinking ? `thinking ${d.thinking}` : "no-thinking"}`
 		: "";
@@ -425,7 +425,7 @@ export interface PlanOverlayOptions {
 	theme: PlanOverlayTheme;
 	done: () => void;
 	getSnapshot: () => PlanSnapshot;
-	/** M6-pre.2: framed plan-feedback sink (f key); wired to pi.sendUserMessage in index.ts. */
+	/** framed plan-feedback sink (f key); wired to pi.sendUserMessage in index.ts. */
 	sendFeedback?: (text: string) => void;
 }
 
@@ -440,12 +440,12 @@ export class PlanOverlayComponent {
 	private liveOffset = 0;
 	private liveStick = true;
 	private liveCache: { path: string; size: number; lines: string[] } | null = null; // size-cached transcript
-	// M6-pre.2: framed feedback input (f) + mission view (m)
+	// framed feedback input (f) + mission view (m)
 	private feedbackInput: string | null = null; // null = not in input mode
 	private missionText = ""; // raw mission text; wrapped at render time
 	private missionOffset = 0;
 	private missionTitle = "";
-	// M8 t5: plan (Epic) + goal pagers — content is rebuilt from the live
+	// plan (Epic) + goal pagers — content is rebuilt from the live
 	// snapshot on every render; only the scroll offset is kept
 	private planOffset = 0;
 	private goalOffset = 0;
@@ -478,7 +478,7 @@ export class PlanOverlayComponent {
 	}
 
 	handleInput(data: string): void {
-		// M6-pre.2: feedback input mode consumes ALL input before any view logic
+		// feedback input mode consumes ALL input before any view logic
 		if (this.feedbackInput !== null) {
 			if (data === "\r" || data === "\n") {
 				const t = this.feedbackInput.trim();
@@ -556,7 +556,7 @@ export class PlanOverlayComponent {
 				this.view = "mission";
 				return;
 			}
-			// M8 t5: `p` → plan "Epic" pager, `g` → full goal pager
+			// `p` → plan "Epic" pager, `g` → full goal pager
 			if (key === "p") {
 				if (!snap.plan) return this.setFlash("no active plan");
 				this.planOffset = 0;
@@ -635,7 +635,7 @@ export class PlanOverlayComponent {
 		return Math.max(4, Math.min(40, rows - 8));
 	}
 
-	/** M8 t5: shared pager scroll (same key vocabulary as the report/mission pagers). */
+	/** shared pager scroll (same key vocabulary as the report/mission pagers). */
 	private scrollPager(offset: number, total: number, key: string): number {
 		const page = this.pageHeight();
 		const maxOffset = Math.max(0, total - 1);
@@ -648,7 +648,7 @@ export class PlanOverlayComponent {
 		return offset;
 	}
 
-	/** M8 t5: plain-text word wrap (long tokens are hard-split) — wraps, never clips. */
+	/** plain-text word wrap (long tokens are hard-split) — wraps, never clips. */
 	private wrapText(text: string, width: number, indent = ""): string[] {
 		const lines: string[] = [];
 		const max = Math.max(4, width - indent.length);
@@ -680,7 +680,7 @@ export class PlanOverlayComponent {
 		return lines;
 	}
 
-	/** M8 t5: first substantive digest line — prefers a `-`/`*` bullet, skips heading lines. */
+	/** first substantive digest line — prefers a `-`/`*` bullet, skips heading lines. */
 	private digestFirstBullet(digest: string | undefined): string {
 		const lines = (digest ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
 		const bullet = lines.find((l) => /^[-*][ \t]/.test(l)) ?? lines.find((l) => !l.startsWith("#"));
@@ -755,15 +755,15 @@ export class PlanOverlayComponent {
 				const icon = f(iconColor, taskStatusIcon(t.status));
 				const dur = taskDurationLabel(t);
 				const ctx = t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : "";
-				const overBudgetTag = t.overBudget ? "⚠over-budget" : ""; // Option C (telemetry-level meta)
-				const profileTag = t.profile ?? ""; // M6-pre.3: short profile tag in the meta
+				const overBudgetTag = t.overBudget ? "⚠over-budget" : ""; // graceful-finish (telemetry-level meta)
+				const profileTag = t.profile ?? ""; // short profile tag in the meta
 				const hints: string[] = [];
 				if (t.reportPath) hints.push("r:report");
 				if (t.status === "running") hints.push("l:live");
 				if (t.failureReason) hints.push(t.failureReason);
 				const hintsStr = hints.join(" ");
 				// `id · icon · title · meta` (DESIGN.md §9.2); the title gets the slack.
-				// M8 t5 (R1): the profile tag is the most important meta field —
+				// the profile tag is the most important meta field —
 				// when the line overflows the width it is RETAINED; fields are
 				// dropped in the order hints → duration → ctx, and the profile
 				// only drops if the line is impossible.
@@ -819,7 +819,7 @@ export class PlanOverlayComponent {
 				);
 			}
 		}
-		// M6-pre.2: framed feedback input (f) — single line; enter sends, esc cancels
+		// framed feedback input (f) — single line; enter sends, esc cancels
 		if (this.feedbackInput !== null) lines.push(f("warning", `  feedback> ${this.feedbackInput}⏎`));
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push("");
@@ -870,7 +870,7 @@ export class PlanOverlayComponent {
 		return lines;
 	}
 
-	// -- mission pager (M6-pre.2) ---------------------------------------------
+	// -- mission pager ---------------------------------------------
 
 	private renderMission(width: number): string[] {
 		const f = (c: string, t: string) => this.opts.theme.fg(c, t);
@@ -890,10 +890,10 @@ export class PlanOverlayComponent {
 		return lines;
 	}
 
-	// -- plan "Epic" pager (M8 t5, `p`) -------------------------------------
+	// -- plan "Epic" pager -------------------------------------
 
 	/**
-	 * M8 t5: the plan-overview "Epic" text, built from the live plan snapshot:
+	 * the plan-overview "Epic" text, built from the live plan snapshot:
 	 * plan id; FULL goal (wrapped, never truncated); repo; created/updated;
 	 * OUTLOOK (n) — every planned item (compact line via renderOutlookItem +
 	 * indented `detail`/`mission` continuations for object items);
@@ -954,7 +954,7 @@ export class PlanOverlayComponent {
 		return lines;
 	}
 
-	// -- goal pager (M8 t5 R2, `g`) ------------------------------------------
+	// -- goal pager (`g`) -----------------------------------------------------
 
 	private renderGoal(snap: PlanSnapshot, width: number): string[] {
 		const f = (c: string, t: string) => this.opts.theme.fg(c, t);

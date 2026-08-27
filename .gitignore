@@ -1,0 +1,9 @@
+# Dependencies
+node_modules/
+
+# Logs
+*.log
+
+# OS cruft
+.DS_Store
+Thumbs.db

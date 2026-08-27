@@ -1,13 +1,13 @@
 /**
  * PiDelegation — entry point (DESIGN.md §15).
  *
- * M0: startup recovery scan (marks stale "running" tasks "interrupted").
- * M1: worker runner + hidden /delegation-test command (kept for dev use).
- * M2: conductor tools (start_plan, dispatch_task, set_outlook, complete_plan,
- *     plan_status) + conductor protocol injection (§8.2) + widget (§9.1).
- * M8: all five tools are registered always-active — setActiveTools is never
- *     called mid-session, because tool schemas ride the request prefix and any
- *     change to them would invalidate the KV cache (full re-prefill).
+ * Startup recovery scan (marks stale "running" tasks "interrupted");
+ * worker runner + hidden /delegation-test command (kept for dev use);
+ * conductor tools (start_plan, dispatch_task, set_outlook, complete_plan,
+ * plan_status) + conductor protocol injection (§8.2) + widget (§9.1).
+ * All five tools are registered always-active — setActiveTools is never
+ * called mid-session, because tool schemas ride the request prefix and any
+ * change to them would invalidate the KV cache (full re-prefill).
  */
 
 import * as fs from "node:fs";
@@ -77,7 +77,7 @@ function getActivePlan(): Plan | null {
 	return plan && plan.status === "active" ? plan : null;
 }
 
-// M3: shared live state for the /plan overlay (§9.2 live tail) + the widget.
+// shared live state for the /plan overlay (§9.2 live tail) + the widget.
 // The overlay re-reads this (and plan.json from disk) on a 1s-class interval.
 const LIVE_TAIL_CAP = 400;
 const overlayState: {
@@ -123,7 +123,7 @@ function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Pl
 	}
 }
 
-// ---------------------------------------------------------------- model/thinking resolution (M6-pre.1)
+// ---------------------------------------------------------------- model/thinking resolution
 
 /** Structural ctx for resolveWorkerModel (no full pi type needed; unit-testable). */
 export interface ResolveWorkerModelCtx {
@@ -178,8 +178,8 @@ function validateModelThinking(
  * model:    params.model ?? profile.model ?? config.model ?? conductor session model
  * thinking: params.thinking ?? profile.thinking ?? config.thinking ?? conductor thinkingLevel
  * profile:  params.profile ?? config.defaultProfile (bookkeeping: "custom" when
- *           explicit model/thinking deviate; undefined when the profile system
- *           didn't participate — omit for back-compat).
+ * explicit model/thinking deviate; undefined when the profile system
+ * didn't participate — omit for back-compat).
  */
 export function resolveWorkerModel(
 	ctx: ResolveWorkerModelCtx,
@@ -220,7 +220,7 @@ export function resolveWorkerModel(
 }
 
 /**
- * M6-pre.2: framed plan feedback (RESEARCH.md §4.3). The deliverAs choice is
+ * framed plan feedback (RESEARCH.md §4.3). The deliverAs choice is
  * pure so it is unit-testable: a running worker wins (message is consumed at the
  * next decision point via the native queue); otherwise steer if the conductor is
  * mid-turn; undefined (plain send) when idle.
@@ -320,7 +320,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		heartbeatAt: now(),
 	});
 
-	// Liveness heartbeat (M4 part 2): cleared in the finally below so it stops
+	// Liveness heartbeat: cleared in the finally below so it stops
 	// on ALL paths (success, failure, abort) once the worker finishes.
 	const heartbeatTimer = setInterval(
 		() => updateTask(plan, task.id, { heartbeatAt: new Date().toISOString() }),
@@ -343,7 +343,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			thinking: opts.thinking,
 			signal: opts.signal,
 			onSpawn: (info) => {
-				// M6-pre.4 (R1): record worker pid + starttime so a post-crash recovery
+				// record worker pid + starttime so a post-crash recovery
 				// scan can detect + kill an orphan (best-effort; never breaks the run)
 				try {
 					updateTask(plan, task.id, { pid: info.pid, pidStartTime: info.pidStartTime ?? undefined });
@@ -356,7 +356,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		});
 
 		const extracted = extractReport(result.finalText, cfg);
-		// Graceful-finish rule (Option C): a stop at the HARD context ceiling is
+		// Graceful-finish rule: a stop at the HARD context ceiling is
 		// still a success when the worker delivered a valid final report.
 		// "Valid" := result.finalText is non-empty after trimming — equivalently,
 		// extracted.report is NOT the "(no final text)" fallback (extractReport
@@ -394,7 +394,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			}
 			reportText += extra.join("\n");
 		} else if (gracefulFinish) {
-			// Option C: hard-ceiling stop that still produced a valid report
+			// graceful-finish: hard-ceiling stop that still produced a valid report
 			reportText += `\n\n<!-- over-budget: peak ${result.peakContextTokens} tokens > ceiling ${cfg.contextBudgetTokens} tokens -->`;
 		}
 
@@ -405,7 +405,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			status,
 			// graceful finish: the done+overBudget distinction is carried by overBudget
 			failureReason: gracefulFinish ? null : result.failureReason,
-			// Option C: hard-ceiling stop that still produced a valid report
+			// graceful-finish: hard-ceiling stop that still produced a valid report
 			overBudget: gracefulFinish || undefined,
 			digest: extracted.digest,
 			digestDerived: extracted.digestDerived || undefined,
@@ -422,7 +422,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			turns: result.turns,
 			usage: result.usage,
 			endedAt: now(),
-			// M6-pre.1: the record always reflects what actually ran
+			// the record always reflects what actually ran
 			profile: opts.profile,
 			model: opts.model,
 			thinking: opts.thinking,
@@ -470,8 +470,8 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 export default function (pi: ExtensionAPI) {
 	piApi = pi;
 
-	// M0: startup recovery scan (DESIGN.md §5.4 step 1)
-	// M6-pre.4 (R1): kill + report orphaned workers after a sudden death
+	// startup recovery scan (DESIGN.md §5.4 step 1)
+	// kill + report orphaned workers after a sudden death
 	pi.on("session_start", (_event, ctx) => {
 		let changed;
 		const orphans: { planId: string; taskId: string; pid: number }[] = [];
@@ -494,7 +494,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			notifyUser(ctx, `Recovery: marked stale running tasks interrupted — ${summary}`, orphans.length > 0 ? "warning" : "info");
 		}
-		// M2: rebind ownership + widget for this session (M8: the delegation
+		// rebind ownership + widget for this session (the delegation
 		// tools are always active — no setActiveTools on rebind, KV-stable)
 		try {
 			refreshOwnership(ctx);
@@ -506,7 +506,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	// M2: (re)inject the conductor protocol when compaction removed it (§8.2)
+	// (re)inject the conductor protocol when compaction removed it (§8.2)
 	pi.on("before_agent_start", (_event, ctx) => {
 		const plan = getActivePlan();
 		if (!plan) return undefined;
@@ -517,7 +517,7 @@ export default function (pi: ExtensionAPI) {
 
 	registerTools(pi);
 
-	// M3: /plan overlay (DESIGN.md §9.2) — TUI: custom component; other modes: text summary.
+	// /plan overlay (DESIGN.md §9.2) — TUI: custom component; other modes: text summary.
 	pi.registerCommand("plan", {
 		description:
 			"Delegation plan: tasks, outlook, report browser (r), live worker tail (l) — TUI overlay; text summary in other modes",
@@ -546,7 +546,7 @@ export default function (pi: ExtensionAPI) {
 									livePartial: overlayState.livePartial,
 								};
 							},
-							// M6-pre.2: 'f' in the overlay sends framed plan feedback (RESEARCH.md §4.3)
+							// 'f' in the overlay sends framed plan feedback (RESEARCH.md §4.3)
 							sendFeedback: (text: string) => {
 								void sendPlanFeedback(ctx, text);
 							},
@@ -579,7 +579,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// M6-pre.2: /planfb — framed plan feedback, non-TUI fallback for the /plan
+	// /planfb — framed plan feedback, non-TUI fallback for the /plan
 	// overlay's 'f' key. Works in all modes (sendUserMessage is an API method).
 	pi.registerCommand("planfb", {
 		description: "Send framed plan feedback to the conductor (non-TUI fallback for the /plan overlay 'f' key)",
@@ -594,12 +594,12 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// M1: hidden dev command to exercise the worker runner.
+	// hidden dev command to exercise the worker runner.
 	//   /delegation-test <mission>              fresh run (scratch plan in ~/.pi/plans)
 	//   /delegation-test --resume <planId>      resume last resumable task of a plan
 	//   /delegation-test --resume <planId>:tN   resume a specific task
 	pi.registerCommand("delegation-test", {
-		description: "Dev: exercise the delegation worker runner (PiDelegation M1)",
+		description: "Dev: exercise the delegation worker runner (PiDelegation)",
 		handler: async (args, ctx) => {
 			try {
 				await runDelegationTest(args, ctx);
@@ -614,12 +614,12 @@ export default function (pi: ExtensionAPI) {
 
 // ---------------------------------------------------------------- tools (§8.1)
 //
-// M8: all five tools are registered always-active (KV-stable: no setActiveTools
+// all five tools are registered always-active (KV-stable: no setActiveTools
 // ever, so the request prefix stays cacheable). The "no plan" guard for
 // dispatch_task/set_outlook/complete_plan is the runtime check in their
 // execute functions, not tool hiding.
 
-// M8 t4: outlook item = back-compat bare string OR "Epic sub-task" object
+// outlook item = back-compat bare string OR "Epic sub-task" object
 // {title, profile?, detail?, mission?} (types.ts OutlookItem).
 const OUTLOOK_ITEM_SCHEMA = Type.Union(
 	[
@@ -639,7 +639,7 @@ const OUTLOOK_ITEM_SCHEMA = Type.Union(
 	},
 );
 
-// M8 t8 (from t7 Needs Decision item 1, option ii): echo back the STORED
+// Echo back the STORED
 // outlook shape in start_plan/set_outlook results so the conductor can
 // self-correct against what actually landed (the local model has been observed
 // silently dropping structured fields). One line per item: compact form via
@@ -753,7 +753,7 @@ function registerTools(pi: ExtensionAPI): void {
 			}
 			const cfg = loadConfig(plan.repo);
 
-			// M6-pre.1: resolve model/thinking/profile BEFORE creating the task so a
+			// resolve model/thinking/profile BEFORE creating the task so a
 			// bad profile (or unsupported model/thinking) rejects without leaving a task behind
 			const resolved = resolveWorkerModel(ctx, { profile: params.profile, model: params.model, thinking: params.thinking }, cfg);
 
@@ -792,7 +792,7 @@ function registerTools(pi: ExtensionAPI): void {
 						);
 					}
 					resumedTask = t;
-					// M6-pre.4 (R2): drop a trailing corrupt line left by a power cut
+					// drop a trailing corrupt line left by a power cut
 					// mid-append BEFORE the session is read for the preamble / resumed
 					if (resumedTask.sessionPath) {
 						const r = sanitizeSessionFile(resumedTask.sessionPath);
@@ -846,7 +846,7 @@ function registerTools(pi: ExtensionAPI): void {
 			const budget = params.contextBudgetTokens ?? (resolved.profile ? cfg.profiles[resolved.profile]?.contextBudgetTokens : undefined) ?? cfg.contextBudgetTokens;
 			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile, budgetTokens: budget };
 			let lastWidgetUpdate = 0;
-			// M3: expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
+			// expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
 			overlayState.running = running;
 			overlayState.liveTail = [];
 			overlayState.livePath = task.sessionPath;
@@ -947,8 +947,8 @@ function registerTools(pi: ExtensionAPI): void {
 					reportPath: doneTask.reportPath,
 					durationMs: Date.now() - startedAtMs,
 					openIssues,
-					overBudget: doneTask.overBudget, // Option C: done at the hard ceiling with a valid report
-					profile: doneTask.profile, // M6-pre.3: resolved model info surfaced in the result row
+					overBudget: doneTask.overBudget, // graceful-finish: done at the hard ceiling with a valid report
+					profile: doneTask.profile, // resolved model info surfaced in the result row
 					thinking: doneTask.thinking,
 				};
 				return {
@@ -1059,7 +1059,7 @@ function registerTools(pi: ExtensionAPI): void {
 				if (git.isGit) lines.push(`git: HEAD ${git.preSha ?? "?"} · dirty: ${git.dirty ? "yes" : "no"}`);
 				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.profile ? ` · ${t.profile}` : ""}`); // M6-pre.3
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.profile ? ` · ${t.profile}` : ""}`);
 					if (t.digest) {
 						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);
@@ -1087,7 +1087,7 @@ function registerTools(pi: ExtensionAPI): void {
 	});
 }
 
-// ---------------------------------------------------------------- M1 dev command
+// ---------------------------------------------------------------- dev command (/delegation-test)
 
 async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Promise<void> {
 	const argStr = args.trim();
@@ -1120,7 +1120,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 		}
 		const partial = task.sessionPath ? readLastAssistantText(task.sessionPath) : "";
 		const cfg = loadConfig(plan.repo);
-		// M6-pre.1: resolve first (default profile / config / conductor fallback)
+		// resolve first (default profile / config / conductor fallback)
 		const resolved = resolveWorkerModel(ctx, {}, cfg);
 		const prompt = buildMissionPrompt({
 			taskId: task.id,
@@ -1141,7 +1141,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 			emit(ctx, `Plan ${plan.id} already has a running task — wait for it to finish (DESIGN.md §4).`);
 			return;
 		}
-		// M6-pre.4 (R2): sanitize the session file before resume (same guard as
+		// sanitize the session file before resume (same guard as
 		// dispatch_task's resume branch) so a power-cut truncation never reaches the worker
 		if (task.sessionPath) {
 			const r = sanitizeSessionFile(task.sessionPath);
@@ -1176,7 +1176,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 	ensureTaskDir(plan.id, taskId);
 	addTask(plan, task);
 
-	// M6-pre.1: resolve model/thinking/profile (default profile / config / conductor fallback)
+	// resolve model/thinking/profile (default profile / config / conductor fallback)
 	const cfg = loadConfig(plan.repo);
 	const resolved = resolveWorkerModel(ctx, {}, cfg);
 

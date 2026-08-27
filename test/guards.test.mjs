@@ -57,7 +57,7 @@ const CFG = {
 	gitRecord: true,
 };
 
-// FakeTransport (extended, Option C): records steer/abort, exposes settled
+// FakeTransport (extended, graceful-finish): records steer/abort, exposes settled
 // signaling (settled in fakes = finish(0), i.e. the agent_settled path).
 class FakeTransport {
 	constructor(script) {
@@ -333,7 +333,7 @@ const check = (name, cond, extra = "") => {
 	for (const dir of repos) fs.rmSync(dir, { recursive: true, force: true });
 }
 
-// 11. thinking stream (M8 t3): thinking_delta events stream the ACTUAL thinking
+// 11. thinking stream: thinking_delta events stream the ACTUAL thinking
 // text into the live tail with a `◆ ` prefix (mirroring the text-delta path);
 // the old `… thinking` placeholder must be gone on this path; text deltas
 // keep working alongside. The ~1s emit throttle is real-time, so events are
@@ -401,7 +401,7 @@ const check = (name, cond, extra = "") => {
 	check("thinking-stream-clean", r.failureReason === null && r.turns === 1, `reason=${r.failureReason}`);
 }
 
-// 12. two-tier context watchdog (Option C part 1)
+// 12. two-tier context watchdog (graceful-finish rule, part 1)
 
 // 12a. 75% nudge does not abort: one nudge, clean finish (budget 128000 → nudgeAt 96000)
 {
