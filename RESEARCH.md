@@ -1,8 +1,11 @@
 # PiDelegation — Ecosystem Research & Change Design (multi-model dispatch + plan review)
 
-> Status: **ABSORBED** (2026-08-21) — §4–§8 design is implemented (M6-pre)
-> and lives in `DESIGN.md`/`HANDOFF.md`; §1 (ecosystem survey) and §7
-> (decisions) are retained here as the research archive.
+> **Research archive (self-contained).** Ecosystem survey and change-design
+> notes from the multi-model-dispatch / plan-review design round. The design
+> in §4–§8 has been implemented — the authoritative spec now lives in
+> [`DESIGN.md`](./DESIGN.md); this document is retained as the research
+> record (§1–§2 and §7 are the durable core). Milestone-era labels that
+> appear in the text are historical, not pointers to anything in the repo.
 
 ---
 
