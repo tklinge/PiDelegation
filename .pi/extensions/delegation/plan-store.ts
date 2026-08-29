@@ -85,20 +85,89 @@ export function nextTaskId(plan: Plan): string {
 /**
  * Atomic write: write to a temp file in the same directory, then rename over
  * the target. A crash mid-write therefore never leaves a truncated plan.json.
+ * The file is always 0600 (explicit, umask-independent — DESIGN §5.4/D7).
  */
 export function atomicWrite(file: string, data: string): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
 	fs.writeFileSync(tmp, data, { encoding: "utf8" });
+	fs.chmodSync(tmp, 0o600);
 	fs.renameSync(tmp, file);
 }
 
-/** Read + parse a plan.json. Returns null when missing or malformed. */
+/**
+ * Write a plan-owned file 0600, umask-independent (D7): mode at creation plus
+ * a best-effort chmod for pre-existing files. For crash-safety (rename over
+ * the target) use atomicWrite instead.
+ */
+export function writePrivateFile(file: string, data: string): void {
+	fs.writeFileSync(file, data, { encoding: "utf8", mode: 0o600 });
+	try {
+		fs.chmodSync(file, 0o600);
+	} catch {
+		/* best-effort */
+	}
+}
+
+/**
+ * Path trust boundary (AUDIT C10/D2): a task's stored sessionPath/reportPath
+ * is disk-controlled content (plan.json) and is NEVER used as an arbitrary
+ * filesystem path. `stored === undefined` → the re-derived standard layout
+ * (DESIGN §6.3: <plansRoot>/<planId>/tasks/<taskId>/…). A stored value is
+ * usable only when it resolves under this plan's directory — the standard
+ * layout, or the resume shape (a task reusing another task's session file
+ * within the same plan, DESIGN §5.3). Anything else → null: the caller must
+ * REFUSE (never read/write/truncate a file outside the plan dir).
+ */
+export function verifyTaskFilePath(
+	planId: string,
+	taskId: string,
+	stored: string | undefined,
+	kind: "session" | "report",
+): string | null {
+	const derived = kind === "session" ? sessionPath(planId, taskId) : reportPath(planId, taskId);
+	if (typeof stored !== "string" || stored.length === 0) return derived;
+	const resolved = path.resolve(stored);
+	const root = planDir(planId);
+	return resolved.startsWith(root + path.sep) ? resolved : null;
+}
+
+/** Read + parse a plan.json. Returns null when missing or malformed.
+ * A passing file is minimum-shape normalized: torn/hand-torn field-level
+ * holes (missing outlook, null/absent task fields, missing numerics, junk
+ * array entries) are repaired so plan_status/complete_plan degrade gracefully
+ * instead of throwing in result formatting (AUDIT T2/C18). The id + tasks
+ * validation is the hard gate; this is not a schema validator. */
 export function loadPlan(planId: string): Plan | null {
 	try {
 		const raw = fs.readFileSync(planJsonPath(planId), "utf8");
 		const parsed = JSON.parse(raw);
 		if (!parsed || typeof parsed !== "object" || !parsed.id || !Array.isArray(parsed.tasks)) return null;
+		// plan-level minimum shape
+		parsed.outlook = Array.isArray(parsed.outlook)
+			? parsed.outlook.filter((x) => typeof x === "string" || (x !== null && typeof x === "object"))
+			: [];
+		if (typeof parsed.goal !== "string") parsed.goal = "";
+		if (typeof parsed.repo !== "string") parsed.repo = "";
+		if (parsed.status !== "active" && parsed.status !== "complete" && parsed.status !== "aborted") parsed.status = "active";
+		if (!Number.isFinite(parsed.version)) parsed.version = 1;
+		if (typeof parsed.createdAt !== "string") parsed.createdAt = new Date(0).toISOString();
+		if (typeof parsed.updatedAt !== "string") parsed.updatedAt = new Date(0).toISOString();
+		// task-level minimum shape (entries without a string id are unaddressable → dropped)
+		const TASK_STATUSES = ["running", "done", "failed", "cancelled", "interrupted"] as const;
+		parsed.tasks = parsed.tasks
+			.filter((t) => t !== null && typeof t === "object" && typeof (t as Task).id === "string")
+			.map((t) => {
+				if (typeof t.title !== "string") t.title = "";
+				if (typeof t.mission !== "string") t.mission = "";
+				if (!Array.isArray(t.attachedReports)) t.attachedReports = [];
+				if (!TASK_STATUSES.includes(t.status as (typeof TASK_STATUSES)[number])) t.status = "interrupted";
+				if (t.failureReason !== null && typeof t.failureReason !== "string") t.failureReason = null;
+				if (typeof t.peakContextTokens !== "number") t.peakContextTokens = undefined;
+				if (typeof t.turns !== "number") t.turns = undefined;
+				if (t.usage !== null && typeof t.usage !== "object") t.usage = undefined;
+				return t;
+			});
 		return parsed as Plan;
 	} catch {
 		return null;
@@ -108,14 +177,27 @@ export function loadPlan(planId: string): Plan | null {
 /**
  * Persist a plan atomically. Stamps updatedAt. Never throws for I/O on a
  * healthy disk; callers may still catch for genuinely broken systems.
+ * Re-asserts the plan dir's 0700 so pre-existing (world-readable) plans
+ * self-heal on their first write after an upgrade (D7).
  */
 export function savePlan(plan: Plan): void {
 	const json = JSON.stringify(plan, null, 2) + "\n";
 	atomicWrite(planJsonPath(plan.id), json);
+	try {
+		fs.chmodSync(planDir(plan.id), 0o700);
+	} catch {
+		/* best-effort */
+	}
 }
 
 export function ensureTaskDir(planId: string, taskId: string): void {
-	fs.mkdirSync(taskDir(planId, taskId), { recursive: true });
+	const dir = taskDir(planId, taskId);
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	try {
+		fs.chmodSync(dir, 0o700); // explicit: mkdir's mode is umask-masked (D7)
+	} catch {
+		/* best-effort */
+	}
 }
 
 /** List all plans on disk (any repo), newest first. Malformed dirs are skipped. */
@@ -168,7 +250,12 @@ export function createPlan(goal: string, repo: string, outlook: Array<string | O
 	if (fs.existsSync(planJsonPath(plan.id))) {
 		throw new Error(`plan already exists: ${plan.id}`);
 	}
-	fs.mkdirSync(planDir(plan.id), { recursive: true });
+	fs.mkdirSync(planDir(plan.id), { recursive: true, mode: 0o700 });
+	try {
+		fs.chmodSync(planDir(plan.id), 0o700); // explicit: mkdir's mode is umask-masked (D7)
+	} catch {
+		/* best-effort */
+	}
 	savePlan(plan);
 	return plan;
 }
@@ -278,13 +365,16 @@ export function recoverStalePlans(
 function backfillInterruptedTask(plan: Plan, task: Task): void {
 	try {
 		const cfg = loadConfig(plan.repo);
-		// R3: partial-report backfill
-		if (task.sessionPath && fs.existsSync(task.sessionPath)) {
-			const text = readLastAssistantText(task.sessionPath);
+		// R3: partial-report backfill — the recorded sessionPath is verified
+		// against the plan dir first (a corrupt plan.json must never point the
+		// recovery scan at a file outside the plan dir; AUDIT C10/D2)
+		const sess = verifyTaskFilePath(plan.id, task.id, task.sessionPath, "session");
+		if (sess && fs.existsSync(sess)) {
+			const text = readLastAssistantText(sess);
 			if (text.trim()) {
 				ensureTaskDir(plan.id, task.id);
 				const rp = reportPath(plan.id, task.id);
-				fs.writeFileSync(rp, text + "\n\n<!-- failure: interrupted (partial, recovered on restart) -->\n", { encoding: "utf8" });
+				writePrivateFile(rp, text + "\n\n<!-- failure: interrupted (partial, recovered on restart) -->\n");
 				const { digest, digestDerived } = extractReport(text, cfg);
 				task.reportPath = rp;
 				task.digest = digest;
@@ -369,9 +459,13 @@ export function aggregateOpenIssues(plan: Plan): { taskId: string; lines: string
 	const out: { taskId: string; lines: string[] }[] = [];
 	for (const t of plan.tasks) {
 		if (!t.reportPath) continue;
+		// verify against the plan dir — a corrupt recorded path is skipped,
+		// never read (AUDIT C10/D2)
+		const rp = verifyTaskFilePath(plan.id, t.id, t.reportPath, "report");
+		if (rp === null) continue;
 		let raw = "";
 		try {
-			raw = fs.readFileSync(t.reportPath, "utf8");
+			raw = fs.readFileSync(rp, "utf8");
 		} catch {
 			continue;
 		}

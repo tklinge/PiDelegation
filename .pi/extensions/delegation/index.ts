@@ -34,9 +34,11 @@ import {
 	recoverStalePlans,
 	reportPath,
 	sanitizeSessionFile,
+	savePlan,
 	sessionPath,
 	setOutlook,
-	updateTask,
+	verifyTaskFilePath,
+	writePrivateFile,
 } from "./plan-store.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
@@ -70,6 +72,10 @@ let piApi: ExtensionAPI | null = null;
 // Shared by the conductor tools and the /delegation-test command.
 const runningPlans = new Set<string>();
 const isBusy = (planId: string) => runningPlans.has(planId);
+
+// Executor-side saves skip (and warn about) a missing/corrupt on-disk plan —
+// warned at most once per plan id (AUDIT C1/A9).
+const corruptSaveWarned = new Set<string>();
 
 function getActivePlan(): Plan | null {
 	if (!activePlanId) return null;
@@ -297,6 +303,14 @@ export interface ExecuteTaskOptions {
  * the worker, extract the report, persist plan + report files. Returns the
  * updated task and the worker exit code. Never throws for worker failures —
  * they are recorded on the task (DESIGN.md §5.2).
+ *
+ * Plan writes are DISK-FRESH (AUDIT C1/A9): every executor-side save re-reads
+ * the plan from disk and patches ONLY this task by id, so concurrent writes
+ * made from fresh reads (set_outlook / complete_plan — pi runs sibling tool
+ * calls concurrently) are never clobbered by this executor's stale
+ * in-memory snapshot. If the on-disk plan is missing/corrupt at save time the
+ * save is skipped with a one-time warning — the stale snapshot is never
+ * resurrected over it.
  */
 async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exitCode: number | null }> {
 	const { plan, task } = opts;
@@ -309,8 +323,70 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 	if (opts.overrides?.maxTurns != null) cfg.maxTurns = opts.overrides.maxTurns;
 	const now = () => new Date().toISOString();
 
+	// Path trust boundary (AUDIT C10/D2): re-derive/verify this task's session
+	// + report paths against the plan dir — a corrupt plan.json must never
+	// make the executor spawn with (or write/truncate) a file outside it.
+	const sessionFile = verifyTaskFilePath(plan.id, task.id, task.sessionPath, "session");
+	const reportFile = verifyTaskFilePath(plan.id, task.id, task.reportPath, "report");
+	if (sessionFile === null || reportFile === null) {
+		console.warn(
+			`[delegation] task ${task.id} (plan ${plan.id}): recorded file path outside the plan dir (corrupt plan.json) — refusing to run`,
+		);
+		Object.assign(task, { status: "failed", failureReason: "error", endedAt: now() });
+		try {
+			const fresh = loadPlan(plan.id);
+			const ft = fresh?.tasks.find((t) => t.id === task.id);
+			if (fresh && ft) {
+				Object.assign(ft, task);
+				savePlan(fresh);
+			}
+		} catch {
+			/* never break the refusal */
+		}
+		return { task, exitCode: null };
+	}
+
+	// Disk-fresh executor-side save (see function doc): re-read the plan, patch
+	// this task by id, save. Never throws — a missing/corrupt plan skips the
+	// save (warned once per plan) and a disk I/O error warns once per task
+	// (the liveness stamp then degrades to the documented recovery-scan
+	// grace-window semantics).
+	let ioSaveWarned = false;
+	const saveTask = (patch: Partial<Task>): void => {
+		Object.assign(task, patch); // keep the in-memory record complete for the caller
+		const fresh = loadPlan(plan.id);
+		if (!fresh) {
+			if (!corruptSaveWarned.has(plan.id)) {
+				corruptSaveWarned.add(plan.id);
+				console.warn(
+					`[delegation] plan ${plan.id} missing or corrupt on disk at executor save (task ${task.id}) — skipping save; stale snapshot not resurrected`,
+				);
+			}
+			return;
+		}
+		const ft = fresh.tasks.find((t) => t.id === task.id);
+		if (!ft) {
+			if (!corruptSaveWarned.has(plan.id)) {
+				corruptSaveWarned.add(plan.id);
+				console.warn(`[delegation] task ${task.id} not found in fresh plan ${plan.id} — skipping save`);
+			}
+			return;
+		}
+		Object.assign(ft, patch);
+		try {
+			savePlan(fresh);
+		} catch (err) {
+			if (!ioSaveWarned) {
+				ioSaveWarned = true;
+				console.warn(
+					`[delegation] plan save failed for ${task.id} (plan ${plan.id}): ${err instanceof Error ? err.message : String(err)} — continuing; liveness falls back to the recovery-scan grace window`,
+				);
+			}
+		}
+	};
+
 	const preGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
-	updateTask(plan, task.id, {
+	saveTask({
 		status: "running",
 		failureReason: null,
 		startedAt: task.startedAt ?? now(),
@@ -322,8 +398,22 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 
 	// Liveness heartbeat: cleared in the finally below so it stops
 	// on ALL paths (success, failure, abort) once the worker finishes.
+	// The tick is wrapped (AUDIT C2): it is the only unguarded async callback
+	// in the executor, and a disk I/O error (ENOSPC/EACCES) here must log
+	// once and continue — never crash the conductor process.
 	const heartbeatTimer = setInterval(
-		() => updateTask(plan, task.id, { heartbeatAt: new Date().toISOString() }),
+		() => {
+			try {
+				saveTask({ heartbeatAt: new Date().toISOString() });
+			} catch (err) {
+				if (!ioSaveWarned) {
+					ioSaveWarned = true;
+					console.warn(
+						`[delegation] heartbeat save failed for ${task.id} (plan ${plan.id}): ${err instanceof Error ? err.message : String(err)} — continuing`,
+					);
+				}
+			}
+		},
 		10_000,
 	);
 
@@ -334,7 +424,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 
 		const result = await runWorker({
 			cwd: plan.repo,
-			sessionPath: task.sessionPath!,
+			sessionPath: sessionFile,
 			name: `task ${task.id}: ${task.title}`,
 			missionPrompt,
 			systemAppend: workerProtocol(cfg),
@@ -344,12 +434,8 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			signal: opts.signal,
 			onSpawn: (info) => {
 				// record worker pid + starttime so a post-crash recovery
-				// scan can detect + kill an orphan (best-effort; never breaks the run)
-				try {
-					updateTask(plan, task.id, { pid: info.pid, pidStartTime: info.pidStartTime ?? undefined });
-				} catch {
-					/* record best-effort */
-				}
+				// scan can detect + kill an orphan (disk-fresh save; never breaks the run)
+				saveTask({ pid: info.pid, pidStartTime: info.pidStartTime ?? undefined });
 			},
 			onUpdate: opts.onLine,
 			onStats: opts.onStats,
@@ -399,9 +485,16 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		}
 
 		ensureTaskDir(plan.id, task.id);
-		fs.writeFileSync(task.reportPath!, reportText, { encoding: "utf8" });
+		writePrivateFile(reportFile, reportText);
+		// D7: the worker (a separate pi process) creates session.jsonl under its
+		// own umask — tighten it now that the worker is done (best-effort).
+		try {
+			if (fs.existsSync(sessionFile)) fs.chmodSync(sessionFile, 0o600);
+		} catch {
+			/* best-effort */
+		}
 
-		updateTask(plan, task.id, {
+		saveTask({
 			status,
 			// graceful finish: the done+overBudget distinction is carried by overBudget
 			failureReason: gracefulFinish ? null : result.failureReason,
@@ -409,8 +502,8 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			overBudget: gracefulFinish || undefined,
 			digest: extracted.digest,
 			digestDerived: extracted.digestDerived || undefined,
-			reportPath: task.reportPath,
-			sessionPath: task.sessionPath,
+			reportPath: reportFile,
+			sessionPath: sessionFile,
 			dirtyAfter: postGit?.dirty,
 			// changedFiles = what THIS task did (per-task delta: post minus pre, DESIGN.md
 			// §10); dirtyAfter/postSha stay whole-tree state. Falls back to the whole
@@ -428,8 +521,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			thinking: opts.thinking,
 		});
 
-		const doneTask = plan.tasks.find((t) => t.id === task.id)!;
-		return { task: doneTask, exitCode: result.exitCode };
+		// `task` carries every patch applied above (saveTask keeps the in-memory
+		// record complete) — return it as the authoritative task record
+		return { task, exitCode: result.exitCode };
 	} finally {
 		clearInterval(heartbeatTimer);
 	}
@@ -768,7 +862,15 @@ function registerTools(pi: ExtensionAPI): void {
 							`attachReports: unknown task or missing report "${id}" (tasks: ${plan.tasks.map((x) => x.id).join(", ") || "none"})`,
 						);
 					}
-					const content = fs.readFileSync(t.reportPath, "utf8");
+					// path trust boundary (AUDIT C10/D2): a recorded reportPath outside
+					// the plan dir is refused, never read
+					const rp = verifyTaskFilePath(plan.id, t.id, t.reportPath, "report");
+					if (rp === null) {
+						throw new Error(
+							`attachReports: task ${t.id}'s recorded reportPath (${t.reportPath}) is outside the plan dir (corrupt plan.json) — refusing to read it.`,
+						);
+					}
+					const content = fs.readFileSync(rp, "utf8");
 					totalBytes += Buffer.byteLength(content, "utf8");
 					attached.push({ taskId: t.id, title: t.title, content });
 				}
@@ -781,6 +883,8 @@ function registerTools(pi: ExtensionAPI): void {
 
 			// resume preamble (DESIGN.md §5.3) + dirty-tree communication (§10)
 			let resumedTask: Task | undefined;
+			// verified session file of the resumed task (set when resumedTask is)
+			let resumedSession: string | null = null;
 			const workingState: WorkingState | undefined = (() => {
 				const gitState = cfg.gitRecord ? gitStatusBlock(plan.repo) : "";
 				if (params.resumeTaskId) {
@@ -792,19 +896,28 @@ function registerTools(pi: ExtensionAPI): void {
 						);
 					}
 					resumedTask = t;
+					// path trust boundary (AUDIT C10/D2): the recorded sessionPath is
+					// disk-controlled content — refuse the resume when it points outside
+					// the plan dir (corrupt plan.json) instead of sanitizing/truncating
+					// or continuing an arbitrary file
+					const eff = verifyTaskFilePath(plan.id, t.id, t.sessionPath, "session");
+					if (eff === null) {
+						throw new Error(
+							`resumeTaskId: task ${t.id}'s recorded sessionPath (${t.sessionPath}) is outside the plan dir (corrupt plan.json) — refusing to resume; re-run fresh instead.`,
+						);
+					}
+					resumedSession = eff;
 					// drop a trailing corrupt line left by a power cut
 					// mid-append BEFORE the session is read for the preamble / resumed
-					if (resumedTask.sessionPath) {
-						const r = sanitizeSessionFile(resumedTask.sessionPath);
-						if (r && r.droppedBytes > 0)
-							console.warn(`[delegation] sanitized worker session for ${resumedTask.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
-					}
+					const r = sanitizeSessionFile(eff);
+					if (r && r.droppedBytes > 0)
+						console.warn(`[delegation] sanitized worker session for ${resumedTask.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
 					return {
 						resumedTaskId: t.id,
 						resumedTaskStatus: t.status,
-						partialReport: t.sessionPath ? readLastAssistantText(t.sessionPath) : "",
+						partialReport: readLastAssistantText(eff),
 						// honest preamble: only claim restoration when the session file actually exists
-						sessionRestored: fs.existsSync(t.sessionPath ?? sessionPath(plan.id, t.id)),
+						sessionRestored: fs.existsSync(eff),
 						gitState,
 					};
 				}
@@ -822,9 +935,10 @@ function registerTools(pi: ExtensionAPI): void {
 				reportPath: reportPath(plan.id, taskId),
 				// resume (DESIGN.md §5.3): reuse the resumed task's session file so the
 				// worker really continues its own session; the new task keeps its own
-				// report path + task dir. Non-resume: fresh session file.
+				// report path + task dir. Non-resume: fresh session file. The session
+				// value is the verified (plan-dir-confined) path from above.
 				sessionPath: resumedTask
-					? (resumedTask.sessionPath ?? sessionPath(plan.id, resumedTask.id))
+					? (resumedSession ?? sessionPath(plan.id, resumedTask.id))
 					: sessionPath(plan.id, taskId),
 				profile: resolved.profile,
 				model: resolved.model,
@@ -951,8 +1065,11 @@ function registerTools(pi: ExtensionAPI): void {
 					profile: doneTask.profile, // resolved model info surfaced in the result row
 					thinking: doneTask.thinking,
 				};
+				// the result reflects DISK truth: a concurrent set_outlook (sibling
+				// tool call) may have updated the plan while the task ran (AUDIT C1/A9)
+				const resultPlan = loadPlan(plan.id) ?? plan;
 				return {
-					content: [{ type: "text", text: formatDispatchResult(plan, doneTask) }],
+					content: [{ type: "text", text: formatDispatchResult(resultPlan, doneTask) }],
 					details,
 				};
 			} finally {
@@ -1118,7 +1235,15 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 			);
 			return;
 		}
-		const partial = task.sessionPath ? readLastAssistantText(task.sessionPath) : "";
+		// path trust boundary (AUDIT C10/D2): the recorded sessionPath is
+		// disk-controlled content — refuse the resume when it points outside the
+		// plan dir (corrupt plan.json) instead of sanitizing an arbitrary file
+		const devSession = verifyTaskFilePath(plan.id, task.id, task.sessionPath, "session");
+		if (devSession === null) {
+			emit(ctx, `Refusing resume: task ${task.id}'s recorded sessionPath is outside the plan dir (corrupt plan.json) — fix plan.json or re-run fresh.`);
+			return;
+		}
+		const partial = readLastAssistantText(devSession);
 		const cfg = loadConfig(plan.repo);
 		// resolve first (default profile / config / conductor fallback)
 		const resolved = resolveWorkerModel(ctx, {}, cfg);
@@ -1131,9 +1256,9 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 				resumedTaskId: task.id,
 				resumedTaskStatus: task.status,
 				partialReport: partial,
-				// honest preamble: the in-place resume reuses task.sessionPath, so only
-				// claim restoration when that session file actually exists
-				sessionRestored: fs.existsSync(task.sessionPath ?? sessionPath(plan.id, task.id)),
+				// honest preamble: the in-place resume reuses the verified session
+				// file, so only claim restoration when it actually exists
+				sessionRestored: fs.existsSync(devSession),
 				gitState: gitStatusBlock(plan.repo),
 			},
 		});
@@ -1143,11 +1268,9 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 		}
 		// sanitize the session file before resume (same guard as
 		// dispatch_task's resume branch) so a power-cut truncation never reaches the worker
-		if (task.sessionPath) {
-			const r = sanitizeSessionFile(task.sessionPath);
-			if (r && r.droppedBytes > 0)
-				console.warn(`[delegation] sanitized worker session for ${task.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
-		}
+		const r = sanitizeSessionFile(devSession);
+		if (r && r.droppedBytes > 0)
+			console.warn(`[delegation] sanitized worker session for ${task.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
 		runningPlans.add(plan.id);
 		emit(ctx, `▶ ${plan.id} ${task.id}: resuming worker (session ${task.sessionPath})…`);
 		try {

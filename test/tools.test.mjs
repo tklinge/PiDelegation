@@ -474,7 +474,11 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 
 // /plan overlay headless pass (§9.2): main view, report pager, live tail, esc
 {
-	const overlayReport = path.join(tmpHome, "overlay-report.md");
+	// report must sit INSIDE the plan dir (path trust boundary, AUDIT C10/D2):
+	// standard layout plans/<planId>/tasks/t1/report.md — an out-of-dir path is
+	// refused by verifyTaskFilePath and the pager flashes instead of opening
+	const overlayReport = path.join(tmpHome, ".pi", "plans", "20260819-000000-overlay-test", "tasks", "t1", "report.md");
+	fs.mkdirSync(path.dirname(overlayReport), { recursive: true });
 	fs.writeFileSync(overlayReport, Array.from({ length: 200 }, (_, i) => `line ${i + 1}: some report content`).join("\n"));
 	const fakePlan = {
 		id: "20260819-000000-overlay-test",
@@ -1335,6 +1339,21 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	fs.rmSync(sessCorrupt, { force: true });
 	fs.rmSync(sessClean, { force: true });
 
+	// (d2) R2 sanitize MID-file corruption (not only trailing): a non-JSON line
+	// in the middle of the file is dropped too, and the exact survivors survive
+	const sessMid = path.join(tmpHome, "m6-sess-mid.jsonl");
+	const midGarbage = "{mid-file-garbage-not-json";
+	fs.writeFileSync(sessMid, [validLines[0], midGarbage, validLines[1], validLines[2]].join("\n") + "\n", { encoding: "utf8" });
+	const mRes = sanitizeSessionFile(sessMid);
+	// contract: empty lines are kept — the trailing "" from split("\n") survives
+	// the drop of the mid-garbage line, so the rewritten file ends with a blank
+	// line ("\n\n")
+	const mExpected = validLines.join("\n") + "\n\n";
+	check("r2-mid-corruption-dropped-bytes", !!mRes && mRes.droppedBytes === Buffer.byteLength(midGarbage, "utf8"), JSON.stringify(mRes));
+	check("r2-mid-corruption-survivors-exact", fs.readFileSync(sessMid, "utf8") === mExpected, fs.readFileSync(sessMid, "utf8").split("\n").join(" | "));
+	check("r2-mid-corruption-last-assistant", readLastAssistantText(sessMid) === "sanitized text", readLastAssistantText(sessMid));
+	fs.rmSync(sessMid, { force: true });
+
 	// (e) R3+R4 backfill: REAL scratch git repo with uncommitted changes
 	const bbRepo = path.join(tmpHome, "m6-backfill-repo");
 	fs.mkdirSync(bbRepo, { recursive: true });
@@ -1350,7 +1369,11 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		fs.writeFileSync(path.join(bbRepo, "b.txt"), "untracked\n"); // new file
 	}
 	const bbHead = execSync(`git rev-parse HEAD`, { cwd: bbRepo, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim();
-	const bbSession = path.join(tmpHome, "m6-backfill-session.jsonl");
+	// session file at its STANDARD location (<planDir>/tasks/t1/session.jsonl):
+	// the recovery scan verifies recorded paths against the plan dir (AUDIT
+	// C10/D2), so a session outside the plan dir is refused
+	const bbSession = path.join(tmpHome, ".pi", "plans", "m6-backfill-test", "tasks", "t1", "session.jsonl");
+	fs.mkdirSync(path.dirname(bbSession), { recursive: true });
 	fs.writeFileSync(bbSession, [
 		JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "do it" }] } }),
 		JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "I got partway done." }] } }),
@@ -1783,6 +1806,332 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 			proto.includes("sharpened mission") && proto.includes("never the same budget unchanged"),
 		proto.split("\n").find((l) => l.startsWith("5.")) ?? "no item 5",
 	);
+}
+
+// ---------------------------------------------------------------- plan-state integrity (C1/C2/C10/D7, T1/T2)
+//
+// (a) TWO-WRITER (T1): a dispatch holds a plan snapshot while a concurrent
+// set_outlook writes from a fresh read; the executor's heartbeat tick and
+// final save must be disk-fresh re-read-merges so BOTH changes persist.
+// (b) CORRUPT PLAN (T2/C10): a bogus recorded sessionPath outside the plan
+// dir must be refused (victim file byte-identical, task stays
+// failed/interrupted, no new task created); a torn/minimal plan.json is
+// normalized by loadPlan and plan_status/complete_plan degrade without
+// throwing; garbage/truncated plan.json → loadPlan null.
+// (c) HEARTBEAT DISK ERROR (C2/T3): a read-only plan dir makes the tick's
+// save fail — the run must survive with exactly one warning.
+// (d) PERMS (D7): plan dir 0700, plan.json / report / session 0600, umask
+// independent (stat the real temp-HOME files).
+//
+// The 10s heartbeat interval is captured via a scoped setInterval patch
+// (restored in finally) so ticks fire deterministically without waiting.
+{
+	const workerModI = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const planStoreI = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/plan-store.ts"));
+	const { verifyTaskFilePath } = planStoreI;
+	const realRunWorkerI = workerModI.runWorker;
+
+	const sig = new AbortController().signal;
+	const ctxI = (name) => ({
+		...fakeCtx,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", name),
+			buildContextEntries: () => [],
+		},
+	});
+	const waitUntil = async (fn, ms = 3000) => {
+		const t0 = Date.now();
+		for (;;) {
+			if (fn()) return true;
+			if (Date.now() - t0 > ms) return false;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+	};
+	/** Patch setInterval/clearInterval to capture the executor's 10s heartbeat tick. */
+	const captureTicks = () => {
+		const ticks = [];
+		const realSet = globalThis.setInterval;
+		const realClear = globalThis.clearInterval;
+		globalThis.setInterval = (cb, ms) => { ticks.push({ cb, ms }); return { fake: true, ms }; };
+		globalThis.clearInterval = () => {};
+		return {
+			ticks,
+			hb: () => ticks.find((t) => t.ms === 10_000) ?? null,
+			restore: () => { globalThis.setInterval = realSet; globalThis.clearInterval = realClear; },
+		};
+	};
+	const doneWorker = (writeSession = false) => async (opts) => {
+		if (writeSession) {
+			// simulate the worker (a separate pi process) creating its session file
+			fs.writeFileSync(opts.sessionPath, JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } }) + "\n", { encoding: "utf8" });
+		}
+		return {
+			exitCode: 0,
+			finalText: "### Digest\n- integrity ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+			turns: 1,
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+			peakContextTokens: 100,
+			failureReason: null,
+			stderrTail: "",
+		};
+	};
+
+	// (a) TWO-WRITER: concurrent set_outlook + executor heartbeat/final save
+	{
+		const cap = captureTicks();
+		let resolveWorker; let gateDone = false;
+		const gate = new Promise((r) => { resolveWorker = r; });
+		const release = () => { if (!gateDone) { gateDone = true; resolveWorker(); } };
+		workerModI.runWorker = async () => {
+			await gate;
+			return { exitCode: 0, finalText: "### Digest\n- two writer\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone", turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, peakContextTokens: 100, failureReason: null, stderrTail: "" };
+		};
+		try {
+			const ctxA = ctxI("int-a.jsonl");
+			for (const h of eventHandlers.session_start ?? []) await h({}, ctxA);
+			const startA = await tools.start_plan.execute("iw1", { goal: "two writer", outlook: ["orig1", "orig2"] }, sig, () => {}, ctxA);
+			const planIdA = startA.details.planId;
+
+			let dispatchP;
+			try {
+				dispatchP = tools.dispatch_task.execute("iw2", { mission: "two writer mission", title: "Two writer" }, sig, () => {}, ctxA);
+			} catch (e) { dispatchP = Promise.reject(e); }
+			// by the time dispatch is parked in the (gated) worker, the task is
+			// stamped running on disk
+			const stamped = await waitUntil(() => { const p = readPlan(planIdA); return p.tasks.length === 1 && p.tasks[0].status === "running"; });
+			check("iw-task-running-on-disk", stamped, "task never reached running on disk");
+
+			// concurrent writer (sibling tool call): set_outlook from a FRESH read
+			await tools.set_outlook.execute("iw3", { titles: ["survivor"] }, sig, () => {}, ctxA);
+			check("iw-outlook-fresh-write-landed", JSON.stringify(readPlan(planIdA).outlook) === JSON.stringify(["survivor"]), JSON.stringify(readPlan(planIdA).outlook));
+
+			// the executor's 10s heartbeat tick fires while its snapshot is stale
+			const tick = cap.hb();
+			check("iw-heartbeat-tick-captured", !!tick, `captured: ${cap.ticks.map((t) => t.ms).join(",")}`);
+			if (tick) tick.cb();
+
+			// the task ends → the executor's final save
+			release();
+			const dispatchRes = await dispatchP;
+
+			const finalPlan = readPlan(planIdA);
+			const t1 = finalPlan.tasks[0];
+			check(
+				"iw-outlook-survives-heartbeat-and-final",
+				JSON.stringify(finalPlan.outlook) === JSON.stringify(["survivor"]),
+				JSON.stringify(finalPlan.outlook),
+			);
+			check(
+				"iw-task-update-persists-too",
+				t1.status === "done" && Number.isFinite(Date.parse(t1.heartbeatAt ?? "")),
+				JSON.stringify({ status: t1.status, hb: t1.heartbeatAt }),
+			);
+			// the dispatch result is read from DISK truth: the nudge reflects the
+			// concurrent set_outlook (1 item), not the executor's stale snapshot (2)
+			check("iw-result-sees-fresh-outlook", dispatchRes.content[0].text.includes("1 outlook item(s)"), dispatchRes.content[0].text.split("\n").pop());
+			await tools.complete_plan.execute("iw4", { summary: "iw done" }, sig, () => {}, ctxA);
+			fs.rmSync(path.join(tmpHome, ".pi", "plans", planIdA), { recursive: true, force: true });
+		} finally {
+			release();
+			cap.restore();
+		}
+	}
+
+	// (b1) CORRUPT PLAN: bogus recorded sessionPath outside the plan dir —
+	// resume must refuse, the victim file must stay byte-identical, and the
+	// task record must stay failed (no new task created)
+	{
+		const ctxB = ctxI("int-b.jsonl");
+		for (const h of eventHandlers.session_start ?? []) await h({}, ctxB);
+		const startB = await tools.start_plan.execute("ib1", { goal: "corrupt resume" }, sig, () => {}, ctxB);
+		const planIdB = startB.details.planId;
+		const victim = path.join(tmpHome, "int-b-victim.txt");
+		const victimContent = "do not touch me\nline two\n";
+		fs.writeFileSync(victim, victimContent, { encoding: "utf8" });
+		const pjB = path.join(tmpHome, ".pi", "plans", planIdB, "plan.json");
+		const planObjB = JSON.parse(fs.readFileSync(pjB, "utf8"));
+		planObjB.tasks.push({
+			id: "t1", title: "corrupted", mission: "m", attachedReports: [], status: "failed", failureReason: "error",
+			sessionPath: victim,
+			reportPath: path.join(tmpHome, ".pi", "plans", planIdB, "tasks", "t1", "report.md"),
+		});
+		fs.writeFileSync(pjB, JSON.stringify(planObjB, null, 2) + "\n");
+
+		let threw = null;
+		try {
+			await tools.dispatch_task.execute("ib2", { mission: "resume corrupted", title: "Resume t1", resumeTaskId: "t1" }, sig, () => {}, ctxB);
+		} catch (e) {
+			threw = e.message;
+		}
+		check("iw-resume-bogus-session-refused", /outside the plan dir/.test(threw ?? ""), threw ?? "no throw");
+		check("iw-resume-victim-untouched", fs.readFileSync(victim, "utf8") === victimContent, "victim file changed!");
+		check(
+			"iw-resume-task-unchanged-failed",
+			readPlan(planIdB).tasks.length === 1 && readPlan(planIdB).tasks[0].status === "failed" && readPlan(planIdB).tasks[0].failureReason === "error",
+			JSON.stringify(readPlan(planIdB).tasks.map((t) => `${t.id}:${t.status}`)),
+		);
+
+		// verifyTaskFilePath unit: standard layout + resume shape (another task's
+		// session in the same plan) pass; absent → re-derived; outside → null
+		const std1 = path.join(tmpHome, ".pi", "plans", planIdB, "tasks", "t1", "session.jsonl");
+		check("verify-standard-layout-passes", verifyTaskFilePath(planIdB, "t1", std1, "session") === std1, String(verifyTaskFilePath(planIdB, "t1", std1, "session")));
+		check("verify-absent-rederives-standard", verifyTaskFilePath(planIdB, "t2", undefined, "session") === path.join(tmpHome, ".pi", "plans", planIdB, "tasks", "t2", "session.jsonl"), "");
+		check("verify-resume-shape-passes", verifyTaskFilePath(planIdB, "t2", std1, "session") === std1, String(verifyTaskFilePath(planIdB, "t2", std1, "session")));
+		check("verify-outside-refused", verifyTaskFilePath(planIdB, "t1", victim, "session") === null && verifyTaskFilePath(planIdB, "t1", path.join(tmpHome, "..", "escape.txt"), "session") === null, "");
+		check("verify-report-outside-refused", verifyTaskFilePath(planIdB, "t1", victim, "report") === null, "");
+
+		await tools.complete_plan.execute("ib3", { summary: "ib done" }, sig, () => {}, ctxB);
+		fs.rmSync(path.join(tmpHome, ".pi", "plans", planIdB), { recursive: true, force: true });
+		fs.rmSync(victim, { force: true });
+	}
+
+	// (b2) TORN/MINIMAL plan.json: loadPlan normalizes (no throw in
+	// plan_status/complete_plan); garbage + truncated → loadPlan null
+	{
+		const ctxC = ctxI("int-c.jsonl");
+		const tornOwner = path.join(tmpHome, "sessions", "int-c.jsonl");
+		const dirTorn = path.join(tmpHome, ".pi", "plans", "torn-plan-1");
+		fs.mkdirSync(dirTorn, { recursive: true });
+		fs.writeFileSync(
+			path.join(dirTorn, "plan.json"),
+			JSON.stringify({
+				id: "torn-plan-1", version: 1, goal: "torn", repo: scratchRepo,
+				createdAt: "2026-08-29T00:00:00.000Z", updatedAt: "2026-08-29T00:00:01.000Z",
+				status: "active", ownerSession: tornOwner,
+				tasks: [{ id: "t1" }, null, 42],
+			}, null, 2) + "\n",
+		);
+		const dirGarbage = path.join(tmpHome, ".pi", "plans", "garbage-plan");
+		fs.mkdirSync(dirGarbage, { recursive: true });
+		fs.writeFileSync(path.join(dirGarbage, "plan.json"), "{ not json");
+		const dirTrunc = path.join(tmpHome, ".pi", "plans", "trunc-plan");
+		fs.mkdirSync(dirTrunc, { recursive: true });
+		const fullT = JSON.stringify({ id: "trunc-plan", version: 1, goal: "g", repo: scratchRepo, createdAt: "2026-08-29T00:00:00.000Z", updatedAt: "2026-08-29T00:00:00.000Z", status: "active", outlook: [], tasks: [{ id: "t1", status: "done" }] }, null, 2);
+		fs.writeFileSync(path.join(dirTrunc, "plan.json"), fullT.slice(0, Math.floor(fullT.length / 2)));
+
+		const normalized = planStoreI.loadPlan("torn-plan-1");
+		check(
+			"torn-normalized-shape",
+			!!normalized && Array.isArray(normalized.outlook) && normalized.outlook.length === 0 &&
+				normalized.tasks.length === 1 && normalized.tasks[0].status === "interrupted" &&
+				normalized.tasks[0].title === "" && normalized.tasks[0].peakContextTokens === undefined,
+			JSON.stringify(normalized?.tasks ?? normalized),
+		);
+		check("torn-garbage-loadplan-null", planStoreI.loadPlan("garbage-plan") === null, "");
+		check("torn-truncated-loadplan-null", planStoreI.loadPlan("trunc-plan") === null, "");
+
+		for (const h of eventHandlers.session_start ?? []) await h({}, ctxC);
+		let psThrew = null; let psText = "";
+		try {
+			const r = await tools.plan_status.execute("ic1", {}, sig, () => {}, ctxC);
+			psText = r.content[0].text;
+		} catch (e) {
+			psThrew = e.message;
+		}
+		check("torn-plan-status-no-throw", psThrew === null && psText.includes("Active plan: torn-plan-1") && psText.includes("outlook (0): none"), psThrew ?? psText.slice(0, 100));
+
+		let cpThrew = null;
+		try {
+			await tools.complete_plan.execute("ic2", { summary: "torn complete" }, sig, () => {}, ctxC);
+		} catch (e) {
+			cpThrew = e.message;
+		}
+		check(
+			"torn-complete-plan-no-throw",
+			cpThrew === null && readPlan("torn-plan-1").status === "complete" && fs.existsSync(path.join(dirTorn, "final-report.md")),
+			cpThrew ?? readPlan("torn-plan-1").status,
+		);
+		for (const d of [dirTorn, dirGarbage, dirTrunc]) fs.rmSync(d, { recursive: true, force: true });
+	}
+
+	// (c) HEARTBEAT DISK ERROR: read-only plan dir → the tick's save throws;
+	// the run must survive with exactly one warning, then complete cleanly
+	{
+		const capC = captureTicks();
+		let resolveWorkerC; let gateDoneC = false;
+		const gateC = new Promise((r) => { resolveWorkerC = r; });
+		const releaseC = () => { if (!gateDoneC) { gateDoneC = true; resolveWorkerC(); } };
+		workerModI.runWorker = async () => {
+			await gateC;
+			return { exitCode: 0, finalText: "### Digest\n- survived\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone", turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, peakContextTokens: 100, failureReason: null, stderrTail: "" };
+		};
+		try {
+			const ctxD = ctxI("int-d.jsonl");
+			for (const h of eventHandlers.session_start ?? []) await h({}, ctxD);
+			const startD = await tools.start_plan.execute("id1", { goal: "disk error" }, sig, () => {}, ctxD);
+			const planIdD = startD.details.planId;
+			let dispatchP;
+			try {
+				dispatchP = tools.dispatch_task.execute("id2", { mission: "disk error mission", title: "Disk error" }, sig, () => {}, ctxD);
+			} catch (e) { dispatchP = Promise.reject(e); }
+			const stampedD = await waitUntil(() => { const p = readPlan(planIdD); return p.tasks.length === 1 && p.tasks[0].status === "running"; });
+			check("hb-task-running-on-disk", stampedD, "task never reached running on disk");
+
+			const planDirD = path.join(tmpHome, ".pi", "plans", planIdD);
+			fs.chmodSync(planDirD, 0o555); // read-only: plan.json writes must fail with EACCES
+			const warns = [];
+			const realWarn = console.warn;
+			console.warn = (...a) => { warns.push(a.map((x) => String(x)).join(" ")); realWarn(...a); };
+			let tickThrew = null;
+			try {
+				const tick = capC.hb();
+				check("hb-heartbeat-tick-captured", !!tick, `captured: ${capC.ticks.map((t) => t.ms).join(",")}`);
+				if (tick) {
+					try { tick.cb(); tick.cb(); } catch (e) { tickThrew = e.message; } // two beats while read-only
+				}
+			} finally {
+				fs.chmodSync(planDirD, 0o700);
+				console.warn = realWarn;
+			}
+			check("hb-tick-did-not-throw", tickThrew === null, tickThrew ?? "");
+			check(
+				"hb-disk-error-warned-once",
+				warns.filter((w) => /plan save failed|heartbeat save failed/.test(w)).length === 1,
+				JSON.stringify(warns),
+			);
+
+			releaseC();
+			await dispatchP;
+			const tD = readPlan(planIdD).tasks[0];
+			check("hb-run-completes-after-disk-error", tD.status === "done", tD.status);
+
+			await tools.complete_plan.execute("id3", { summary: "hb done" }, sig, () => {}, ctxD);
+			fs.rmSync(planDirD, { recursive: true, force: true });
+		} finally {
+			releaseC();
+			capC.restore();
+		}
+	}
+
+	// (d) PERMS: plan dir 0700; plan.json / report / session 0600 (umask-
+	// independent — the stubbed worker creates session.jsonl under the ambient
+	// umask, the executor tightens it)
+	{
+		workerModI.runWorker = doneWorker(true);
+		try {
+			const ctxE = ctxI("int-e.jsonl");
+			for (const h of eventHandlers.session_start ?? []) await h({}, ctxE);
+			const startE = await tools.start_plan.execute("ip1", { goal: "perms" }, sig, () => {}, ctxE);
+			const planIdE = startE.details.planId;
+			await tools.dispatch_task.execute("ip2", { mission: "perms mission", title: "Perms" }, sig, () => {}, ctxE);
+			await tools.complete_plan.execute("ip3", { summary: "ip done" }, sig, () => {}, ctxE);
+
+			const mode = (p) => fs.statSync(p).mode & 0o777;
+			const planDirE = path.join(tmpHome, ".pi", "plans", planIdE);
+			const t1dir = path.join(planDirE, "tasks", "t1");
+			check("perm-plan-dir-0700", mode(planDirE) === 0o700, `0${mode(planDirE).toString(8)}`);
+			check("perm-plan-json-0600", mode(path.join(planDirE, "plan.json")) === 0o600, `0${mode(path.join(planDirE, "plan.json")).toString(8)}`);
+			check("perm-task-dir-0700", mode(t1dir) === 0o700, `0${mode(t1dir).toString(8)}`);
+			check("perm-report-0600", mode(path.join(t1dir, "report.md")) === 0o600, `0${mode(path.join(t1dir, "report.md")).toString(8)}`);
+			check("perm-session-0600", mode(path.join(t1dir, "session.jsonl")) === 0o600, `0${mode(path.join(t1dir, "session.jsonl")).toString(8)}`);
+			check("perm-final-report-0600", mode(path.join(planDirE, "final-report.md")) === 0o600, `0${mode(path.join(planDirE, "final-report.md")).toString(8)}`);
+			fs.rmSync(planDirE, { recursive: true, force: true });
+		} finally {
+			/* runWorker restored below */
+		}
+	}
+
+	workerModI.runWorker = realRunWorkerI;
 }
 
 // ---------------------------------------------------------------- cleanup

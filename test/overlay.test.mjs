@@ -52,13 +52,33 @@ function pathToFileSafe(p) {
 }
 
 const { jiti: jitiPath, piPkgRoot } = findJiti();
+// Fake HOME (set before importing the extension) so the plan-dir path
+// verification (~/.pi/plans) never touches the real ~/.pi. findJiti() above
+// already located pi's packages under the real home.
+const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-overlay-home-"));
+process.env.HOME = tmpHome;
 const { createJiti } = await import(pathToFileSafe(jitiPath));
-// ui.ts imports @earendil-works/pi-tui, which only exists inside pi's install:
-// alias it so jiti can resolve it (the repo has no node_modules of its own).
+// ui.ts imports @earendil-works/pi-tui (pi's own node_modules) and, via
+// plan-store.ts, @earendil-works/pi-coding-agent (CONFIG_DIR_NAME only) —
+// alias both so jiti can resolve them (the repo has no node_modules of its own).
 const piTuiPath = piPkgRoot && fs.existsSync(path.join(piPkgRoot, "node_modules", "@earendil-works", "pi-tui"))
 	? path.join(piPkgRoot, "node_modules", "@earendil-works", "pi-tui")
 	: undefined;
-const jiti = createJiti(import.meta.url, piTuiPath ? { alias: { "@earendil-works/pi-tui": piTuiPath } } : undefined);
+const stubFile = path.join(tmpHome, "pi-coding-agent-stub.mjs");
+fs.writeFileSync(
+	stubFile,
+	`import * as path from "node:path";
+import * as os from "node:os";
+export const CONFIG_DIR_NAME = ".pi";
+export const getAgentDir = () => path.join(os.homedir(), CONFIG_DIR_NAME, "agent");
+`,
+);
+const jiti = createJiti(import.meta.url, {
+	alias: {
+		"@earendil-works/pi-coding-agent": stubFile,
+		...(piTuiPath ? { "@earendil-works/pi-tui": piTuiPath } : {}),
+	},
+});
 const { PlanOverlayComponent } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
 
 let failures = 0;
@@ -182,7 +202,10 @@ function writeSession(p, texts, startIdx = 0) {
 // ---------------------------------------------------------------- 2. report wrapping
 
 {
-	const reportPath = path.join(dir, "report.md");
+	// report at its STANDARD location (<planDir>/tasks/<id>/report.md): the
+	// pager verifies recorded report paths against the plan dir (AUDIT C10/D2)
+	const reportPath = path.join(tmpHome, ".pi", "plans", plan.id, "tasks", "t1", "report.md");
+	fs.mkdirSync(path.dirname(reportPath), { recursive: true });
 	const longRun = "Y".repeat(300);
 	const REPORT = `Short intro line.\n${longRun}\nEnd of report.\n`;
 	fs.writeFileSync(reportPath, REPORT, "utf8");
@@ -276,5 +299,6 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 fs.rmSync(dir, { recursive: true, force: true });
+fs.rmSync(tmpHome, { recursive: true, force: true });
 console.log(failures === 0 ? "ALL OVERLAY TESTS PASSED" : `${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import { Text, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Plan, Task, Usage, OutlookItem } from "./types.ts";
 import { transcriptLines } from "./transcript.ts";
+import { verifyTaskFilePath } from "./plan-store.ts";
 
 // Minimal structural ctx type: satisfied by both event ctx and tool ctx.
 export interface DelegationUi {
@@ -520,13 +521,17 @@ export class PlanOverlayComponent {
 			if (key === "r") {
 				const task = snap.plan?.tasks[this.selected];
 				if (!task?.reportPath) return this.setFlash("no report for this task yet");
+				// path trust boundary (AUDIT C10/D2): never read a recorded report
+				// path that lies outside its plan dir (corrupt plan.json)
+				const rp = snap.plan ? verifyTaskFilePath(snap.plan.id, task.id, task.reportPath, "report") : null;
+				if (rp === null) return this.setFlash(`report path outside plan dir (corrupt plan.json) — refusing: ${task.reportPath}`);
 				try {
-					this.reportText = fs.readFileSync(task.reportPath, "utf8");
-					this.reportPath = task.reportPath;
+					this.reportText = fs.readFileSync(rp, "utf8");
+					this.reportPath = rp;
 					this.reportOffset = 0;
 					this.view = "report";
 				} catch {
-					this.setFlash(`cannot read report: ${task.reportPath}`);
+					this.setFlash(`cannot read report: ${rp}`);
 				}
 				return;
 			}
