@@ -68,28 +68,51 @@ function parseProfiles(v: unknown): Record<string, Profile> | null {
 }
 
 /** k-notation for token budgets: 131_072 → "131k" (≥10k → whole k, else 1 decimal). */
-function kNotation(n: number): string {
+export function kNotation(n: number): string {
 	const k = n / 1000;
 	return `${k >= 10 ? Math.round(k) : (Math.round(k * 10) / 10)}k`;
 }
 
 /**
- * Render the live profile table shown to the conductor (RESEARCH.md §4.2).
- * Empty string when there are no profiles. `globalBudget` is the effective
- * global budget in tokens; profiles without their own budget show it.
+ * SINGLE budget resolver (DESIGN §11; AUDIT A8/C3): one exported function for
+ * every place a task budget is computed (dispatch booking, executor, echo
+ * rows, conductor protocol). Precedence: dispatch param > selected profile's
+ * own budget > global (merged) default. The profile NAME is the one selected
+ * for the dispatch (params.profile ?? defaultProfile) — never the "custom"
+ * bookkeeping label, which would silently drop a named profile's advertised
+ * budget (C3). A deviated dispatch without a selected profile ("custom")
+ * correctly falls back to the global default.
  */
-export function renderProfileTable(profiles: Record<string, Profile>, defaultProfile?: string, globalBudget?: number): string {
-	const names = Object.keys(profiles ?? {});
+export function resolveEffectiveBudget(cfg: DelegationConfig, profileName: string | null | undefined, paramOverride?: number): number {
+	if (typeof paramOverride === "number" && Number.isFinite(paramOverride) && paramOverride > 0) return paramOverride;
+	const own = profileName ? cfg.profiles?.[profileName]?.contextBudgetTokens : undefined;
+	if (typeof own === "number" && Number.isFinite(own) && own > 0) return own;
+	const global = cfg?.contextBudgetTokens;
+	return typeof global === "number" && Number.isFinite(global) && global > 0 ? global : DEFAULT_CONFIG.contextBudgetTokens;
+}
+
+/**
+ * Render the profile table shown to the conductor (RESEARCH.md §4.2).
+ * Empty string when there are no profiles. Each row shows the profile's
+ * EFFECTIVE budget via resolveEffectiveBudget (own budget if configured, else
+ * the global default). The "default:" line is printed ONLY when a
+ * defaultProfile is configured (AUDIT C5: with no defaultProfile, resolution
+ * selects no profile — the table must not claim one exists). `header` lets
+ * callers re-label the same table (description summary vs per-result echo).
+ */
+export function renderProfileTable(cfg: DelegationConfig, header = "Available model profiles:"): string {
+	const profiles = cfg?.profiles ?? {};
+	const names = Object.keys(profiles);
 	if (names.length === 0) return "";
-	const lines = ["Available model profiles:"];
+	const lines = [header];
 	for (const name of names) {
 		const p = profiles[name];
-		const budget = p.contextBudgetTokens ?? (Number.isFinite(globalBudget) && (globalBudget as number) > 0 ? globalBudget : DEFAULT_CONFIG.contextBudgetTokens);
+		const budget = resolveEffectiveBudget(cfg, name);
 		let line = ` - ${name} (${p.model}, ${p.thinking ? `thinking ${p.thinking}` : "no thinking"}, · ${kNotation(budget)} budget)`;
 		if (p.description) line += `: ${p.description}`;
 		lines.push(line);
 	}
-	lines.push(`Choose the profile per task by nature of the work; default: ${defaultProfile ?? names[0] ?? "none"}.`);
+	if (cfg.defaultProfile) lines.push(`Choose the profile per task by nature of the work; default: ${cfg.defaultProfile}.`);
 	lines.push("Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large.");
 	return lines.join("\n");
 }

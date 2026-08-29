@@ -10,11 +10,16 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Plan } from "./types.ts";
+import { DEFAULT_CONFIG } from "./types.ts";
+import { kNotation } from "./config.ts";
 
 export const PROTOCOL_CUSTOM_TYPE = "delegation-protocol";
 
-/** The conductor protocol (~300 tokens, DESIGN.md §8.2). */
-export function conductorProtocolText(plan: Plan, profileTable?: string): string {
+/** The conductor protocol (~300 tokens, DESIGN.md §8.2). `globalBudget` is the
+ * configured (repo-merged) context budget — rendered into the budget bullet
+ * instead of a hard-coded default (AUDIT A3). */
+export function conductorProtocolText(plan: Plan, profileTable?: string, globalBudget?: number): string {
+	const budget = typeof globalBudget === "number" && Number.isFinite(globalBudget) && globalBudget > 0 ? globalBudget : DEFAULT_CONFIG.contextBudgetTokens;
 	return `Delegation protocol — plan ${plan.id} is ACTIVE.
 Goal: ${plan.goal}
 Repo: ${plan.repo}
@@ -22,7 +27,7 @@ Plan truth lives on disk (~/.pi/plans/${plan.id}/); your own context is disposab
 
 Loop (one decision at a time):
 - Pick a profile per task by nature of the work (see the profile table below when profiles are configured): the default profile suits most work; escalate to a heavier profile only for genuinely design/architecture/judgment-heavy tasks.
-- Budget: each task defaults to a 131k-token budget (profiles may carry their own); the worker gets one wrap-up nudge at 75% and stops gracefully above it. Override per task with dispatch_task's contextBudgetTokens (param > profile > global).
+- Budget: each task defaults to a ${kNotation(budget)}-token budget (profiles may carry their own); the worker gets one wrap-up nudge at 75% and stops gracefully above it. Override per task with dispatch_task's contextBudgetTokens (param > profile > global).
 - [Plan feedback] messages are plan-level direction: before your next dispatch_task, act on them (update set_outlook, re-scope the mission, or state why you are not changing course). Never silently ignore them.
 - Outlook duty: keep outlook items substantive — each with a profile and a 1-3 sentence detail; pre-draft mission for non-trivial items so the user can read the intended plan in the /plan view. At dispatch, REUSE/ADAPT the item's pre-drafted mission rather than silently diverging from what the user read.
 1. dispatch_task runs ONE worker at a time (serial). Missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters to the next task.
@@ -53,12 +58,13 @@ export function protocolInjection(
 	ctx: ExtensionContext,
 	plan: Plan,
 	profileTable?: string,
+	globalBudget?: number,
 ): { message: { customType: string; content: string; display: boolean } } | undefined {
 	if (sessionHasProtocolMessage(ctx)) return undefined;
 	return {
 		message: {
 			customType: PROTOCOL_CUSTOM_TYPE,
-			content: conductorProtocolText(plan, profileTable),
+			content: conductorProtocolText(plan, profileTable, globalBudget),
 			display: false,
 		},
 	};

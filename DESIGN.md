@@ -370,7 +370,7 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
 | `start_plan` | `goal: string`, `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>` | Creates `~/.pi/plans/<id>/plan.json`, injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. |
-| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends the live profile table (§11). Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: m outlook items, 0 running — dispatch next, update outlook, or complete."). |
+| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: m outlook items, 0 running — dispatch next, update outlook, or complete."). |
 | `set_outlook` | `titles: Array<string \| {title, profile?, detail?, mission?}>` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). |
 | `complete_plan` | `summary: string` | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits), sets status `complete`, clears widget. Protocol requires independent verification first (§8.3). |
 | `plan_status` | — | Read-only: active plan state (goal, repo, task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). |
@@ -388,10 +388,11 @@ tokens):
 - **Pick a profile per task by nature of the work** (when profiles are configured):
   the default profile suits most work; escalate to a heavier profile only for
   genuinely design/architecture/judgment-heavy tasks.
-- **Budget:** each task defaults to a 131k-token budget (profiles may carry their
-  own); the worker gets one wrap-up nudge at 75% and stops gracefully above it.
-  Override per task with `dispatch_task`'s `contextBudgetTokens`
-  (param > profile > global).
+- **Budget:** each task defaults to the configured global budget (131k
+  default; rendered from the repo-merged config at injection time); profiles
+  may carry their own; the worker gets one wrap-up nudge at 75% and stops
+  gracefully above it. Override per task with `dispatch_task`'s
+  `contextBudgetTokens` (param > profile > global).
 - **`[Plan feedback]` messages are plan-level direction:** before the next
   `dispatch_task`, act on them — update `set_outlook`, re-scope the mission, or state
   why you're not changing course. Never silently ignore them.
@@ -690,7 +691,7 @@ PiDelegation/
 │       └── delegation/
 │           ├── index.ts       # entry: register tools/commands/events; wire modules
 │           ├── types.ts       # Plan, Task, TaskStatus, FailureReason, Config
-│           ├── config.ts      # defaults + global/repo config loading
+│           ├── config.ts      # defaults, global/repo loading, effective-budget resolver, profile table
 │           ├── plan-store.ts  # ~/.pi/plans IO, atomic writes, recovery scan
 │           ├── worker.ts      # spawn, RPC stream parse, guards, abort, report extract
 │           ├── prompts.ts     # worker protocol (system append), mission assembly, report format

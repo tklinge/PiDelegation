@@ -20,7 +20,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { DelegationConfig, OutlookItem, Plan, Task } from "./types.ts";
 import { IS_RESUMABLE_TASK } from "./types.ts";
-import { loadConfig, renderProfileTable } from "./config.ts";
+import { loadConfig, renderProfileTable, resolveEffectiveBudget } from "./config.ts";
 import {
 	addTask,
 	completePlan,
@@ -115,11 +115,11 @@ function refreshOwnership(ctx: ExtensionContext): void {
 function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Plan): void {
 	try {
 		const cfg = loadConfig(plan.repo);
-		const profileTable = renderProfileTable(cfg.profiles, cfg.defaultProfile, cfg.contextBudgetTokens);
+		const profileTable = renderProfileTable(cfg);
 		pi.sendMessage(
 			{
 				customType: PROTOCOL_CUSTOM_TYPE,
-				content: conductorProtocolText(plan, profileTable),
+				content: conductorProtocolText(plan, profileTable, cfg.contextBudgetTokens),
 				display: false,
 			},
 			{ deliverAs: "steer" },
@@ -186,12 +186,16 @@ function validateModelThinking(
  * profile:  params.profile ?? config.defaultProfile (bookkeeping: "custom" when
  * explicit model/thinking deviate; undefined when the profile system
  * didn't participate — omit for back-compat).
+ * selectedProfile: the chosen profile name BEFORE "custom" bookkeeping (null
+ * when the profile system didn't participate) — the effective budget resolves
+ * from it, so a deviated dispatch that still names a profile books that
+ * profile's budget (AUDIT C3).
  */
 export function resolveWorkerModel(
 	ctx: ResolveWorkerModelCtx,
 	params: { profile?: string; model?: string; thinking?: string },
 	cfg: DelegationConfig,
-): { model: string | undefined; thinking: string | null; profile: string | undefined } {
+): { model: string | undefined; thinking: string | null; profile: string | undefined; selectedProfile: string | null } {
 	const conductorModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 	const conductorThinking = ctx.thinkingLevel ?? null;
 	const profileName = params.profile ?? cfg.defaultProfile ?? null;
@@ -222,7 +226,7 @@ export function resolveWorkerModel(
 	const bookProfile = deviated ? "custom" : (profileName ?? undefined);
 
 	validateModelThinking(model, thinking, ctx.modelRegistry);
-	return { model, thinking, profile: bookProfile };
+	return { model, thinking, profile: bookProfile, selectedProfile: profileName };
 }
 
 /**
@@ -286,6 +290,8 @@ export interface ExecuteTaskOptions {
 	thinking?: string | null;
 	/** Resolved profile name ("custom" for deviated dispatches); persisted on the task record. */
 	profile?: string;
+	/** Selected profile name BEFORE "custom" bookkeeping (null when unset) — the effective budget resolves from it (AUDIT C3). */
+	selectedProfile?: string | null;
 	/** User-abort signal (Esc in the conductor) → status "cancelled". */
 	signal?: AbortSignal;
 	/** Live tail line (already throttled by runWorker). */
@@ -315,11 +321,9 @@ export interface ExecuteTaskOptions {
 async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exitCode: number | null }> {
 	const { plan, task } = opts;
 	const cfg: DelegationConfig = { ...loadConfig(plan.repo) };
-	// effective budget precedence: dispatch param > profile > global
-	cfg.contextBudgetTokens =
-		opts.overrides?.contextBudgetTokens ??
-		(opts.profile ? cfg.profiles[opts.profile]?.contextBudgetTokens : undefined) ??
-		cfg.contextBudgetTokens;
+	// effective budget — single resolver (AUDIT A8/C3): dispatch param >
+	// selected profile's own > global
+	cfg.contextBudgetTokens = resolveEffectiveBudget(cfg, opts.selectedProfile ?? null, opts.overrides?.contextBudgetTokens);
 	if (opts.overrides?.maxTurns != null) cfg.maxTurns = opts.overrides.maxTurns;
 	const now = () => new Date().toISOString();
 
@@ -536,6 +540,23 @@ function nextStepNudge(plan: Plan): string {
 	return `Plan ${plan.id} active: ${plan.outlook.length} outlook item(s), ${done}/${plan.tasks.length} task(s) done, 0 running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying.`;
 }
 
+/**
+ * Effective-profile echo for tool results (AUDIT A2/P6): the dispatch_task
+ * DESCRIPTION only carries a GLOBAL-config summary (frozen at registration),
+ * so the EFFECTIVE table — repo-level `.pi/delegation.json` merged over
+ * global, each profile with its effective budget (own, else the merged
+ * global default), the default marked only when configured — is echoed in
+ * the start_plan result and in every dispatch_task result. Empty when no
+ * profiles are configured.
+ */
+function profileEchoBlock(plan: Plan): string {
+	const table = renderProfileTable(
+		loadConfig(plan.repo),
+		`Effective model profiles for this plan's repo (global config + repo .pi/delegation.json; repo entries override same-named global ones):`,
+	);
+	return table ? `${table}\n` : "";
+}
+
 /** Full tool result text for a finished dispatch (what the conductor LLM reads). */
 function formatDispatchResult(plan: Plan, t: Task): string {
 	const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
@@ -555,6 +576,8 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 			`Failure decision is yours: re-run fresh (sharpen the mission), resume via resumeTaskId="${t.id}", re-scope, or drop from the outlook — say what you chose.`,
 		);
 	}
+	const echo = profileEchoBlock(plan);
+	if (echo) lines.push(echo.trimEnd());
 	lines.push(nextStepNudge(plan));
 	return lines.join("\n");
 }
@@ -605,8 +628,8 @@ export default function (pi: ExtensionAPI) {
 		const plan = getActivePlan();
 		if (!plan) return undefined;
 		const cfg = loadConfig(plan.repo);
-		const profileTable = renderProfileTable(cfg.profiles, cfg.defaultProfile, cfg.contextBudgetTokens);
-		return protocolInjection(ctx, plan, profileTable);
+		const profileTable = renderProfileTable(cfg);
+		return protocolInjection(ctx, plan, profileTable, cfg.contextBudgetTokens);
 	});
 
 	registerTools(pi);
@@ -802,6 +825,7 @@ function registerTools(pi: ExtensionAPI): void {
 							(plan.outlook.length
 								? `outlook (${plan.outlook.length}):\n${outlookEchoLines(plan.outlook)}\n`
 								: "outlook (0): (none)\n") +
+							profileEchoBlock(plan) +
 							`Now dispatch the first task: dispatch_task(mission=...) — the mission must name exact file paths and acceptance criteria. One task at a time (serial).`,
 					},
 				],
@@ -814,7 +838,7 @@ function registerTools(pi: ExtensionAPI): void {
 		name: "dispatch_task",
 		label: "Dispatch Task",
 		description:
-			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path." + (() => { const tcfg = loadConfig(); return renderProfileTable(tcfg.profiles, tcfg.defaultProfile, tcfg.contextBudgetTokens); })(),
+			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path. Model profiles: the table below (when global profiles exist) is a GLOBAL-config summary only — repo-level profiles and their effective budgets are NOT listed in this description; the effective profile table for the active plan's repo is echoed in the start_plan and dispatch_task results, so choose profiles from the most recently echoed table." + (() => { const t = renderProfileTable(loadConfig(), "Global model profiles:"); return t ? `\n${t}` : ""; })(),
 		promptSnippet: "Run one worker task serially on the active plan (long-running)",
 		promptGuidelines: [
 			"dispatch_task missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters.",
@@ -957,7 +981,10 @@ function registerTools(pi: ExtensionAPI): void {
 			});
 
 			const startedAtMs = Date.now();
-			const budget = params.contextBudgetTokens ?? (resolved.profile ? cfg.profiles[resolved.profile]?.contextBudgetTokens : undefined) ?? cfg.contextBudgetTokens;
+			// single budget resolver (AUDIT A8/C3): param > selected profile's own > global;
+			// resolves from the SELECTED profile name, so a deviated dispatch that still
+			// names a profile books that profile's budget (never the "custom" label)
+			const budget = resolveEffectiveBudget(cfg, resolved.selectedProfile, params.contextBudgetTokens);
 			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile, budgetTokens: budget };
 			let lastWidgetUpdate = 0;
 			// expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
@@ -978,6 +1005,7 @@ function registerTools(pi: ExtensionAPI): void {
 					model: resolved.model,
 					thinking: resolved.thinking,
 					profile: resolved.profile,
+					selectedProfile: resolved.selectedProfile,
 					signal,
 					onLine: (line) => {
 						if (line.startsWith("→")) lastToolLine = line;
@@ -1274,7 +1302,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 		runningPlans.add(plan.id);
 		emit(ctx, `▶ ${plan.id} ${task.id}: resuming worker (session ${task.sessionPath})…`);
 		try {
-			const { task: doneTask } = await executeTask({ plan, task, model: resolved.model, thinking: resolved.thinking, profile: resolved.profile, onLine, missionPromptOverride: prompt });
+			const { task: doneTask } = await executeTask({ plan, task, model: resolved.model, thinking: resolved.thinking, profile: resolved.profile, selectedProfile: resolved.selectedProfile, onLine, missionPromptOverride: prompt });
 			emitTaskOutcome(ctx, plan, doneTask);
 		} finally {
 			runningPlans.delete(plan.id);
@@ -1306,7 +1334,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 	runningPlans.add(plan.id);
 	emit(ctx, `▶ ${plan.id} ${task.id}: running worker (cwd ${plan.repo})…`);
 	try {
-		const { task: doneTask } = await executeTask({ plan, task, model: resolved.model, thinking: resolved.thinking, profile: resolved.profile, onLine });
+		const { task: doneTask } = await executeTask({ plan, task, model: resolved.model, thinking: resolved.thinking, profile: resolved.profile, selectedProfile: resolved.selectedProfile, onLine });
 		emitTaskOutcome(ctx, plan, doneTask);
 	} finally {
 		runningPlans.delete(plan.id);

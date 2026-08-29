@@ -64,6 +64,21 @@ export const getAgentDir = () => path.join(os.homedir(), CONFIG_DIR_NAME, "agent
 `,
 );
 
+// GLOBAL config fixture (fake home): a "glob" profile that appears ONLY in the
+// frozen, registration-time dispatch_task description (global-only summary).
+// Repo configs written later in the tests override/extend it — the per-result
+// echoes must carry the repo-EFFECTIVE table, not the description's (AUDIT A2/P6).
+{
+	const agentDir = path.join(tmpHome, ".pi", "agent");
+	fs.mkdirSync(agentDir, { recursive: true });
+	fs.writeFileSync(
+		path.join(agentDir, "delegation.json"),
+		JSON.stringify({
+			profiles: { glob: { model: "unsloth/global-only-model", thinking: null, contextBudgetTokens: 111000 } },
+		}),
+	);
+}
+
 const piBase = path.join(
 	realHome,
 	".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules",
@@ -787,9 +802,106 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	workerMod.runWorker = realRunWorker;
 }
 
+// ---------------------------------------------------------------- effective profile echo + booked budget (AUDIT A2/P6, C3, C5, A3)
+//
+// The dispatch_task DESCRIPTION is a frozen GLOBAL-config summary; the
+// EFFECTIVE table (repo .pi/delegation.json merged over global, per-profile
+// effective budgets, default marked ONLY when configured) is echoed in the
+// start_plan and dispatch_task results. A deviated dispatch that still NAMES
+// a profile books that profile's budget (C3), not the global default.
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realRunWorker = workerMod.runWorker;
+	let lastCfg = null;
+	workerMod.runWorker = async (opts) => {
+		lastCfg = opts.config;
+		return { exitCode: 0, finalText: "### Digest\n- echo ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone", turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, peakContextTokens: 100, failureReason: null, stderrTail: "" };
+	};
+
+	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
+	const echoCtx = {
+		...fakeCtx,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", "echo-session.jsonl"),
+			buildContextEntries: () => [],
+		},
+	};
+	// repo config: own budget (88888), a repo-only profile with its own budget
+	// (77777 → 78k), and a REPLACE of the global "glob" profile (no own budget →
+	// inherits the merged global 88888 → 89k). No defaultProfile anywhere yet.
+	fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+	fs.writeFileSync(cfgFile, JSON.stringify({
+		contextBudgetTokens: 88888,
+		profiles: {
+			glob: { model: "unsloth/repo-replaces-global", thinking: "low" },
+			repo: { model: "unsloth/repo-only-model", thinking: null, contextBudgetTokens: 77777 },
+		},
+	}));
+	try {
+		for (const h of eventHandlers.session_start ?? []) await h({}, echoCtx);
+
+		// (1) the frozen description stays GLOBAL-only: the repo profiles are
+		// invisible there, and the rewording points at the per-result echo
+		const desc = tools.dispatch_task.description;
+		check(
+			"echo-description-global-only",
+			desc.includes("global-only-model") && desc.includes("111k budget") && !desc.includes("repo-only-model") && !desc.includes("repo-replaces-global"),
+			desc.includes("Global model profiles:") ? "desc has global table" : "no table in desc",
+		);
+		check(
+			"echo-description-reworded",
+			/GLOBAL-config summary/.test(desc) && /echoed in the start_plan and dispatch_task results/.test(desc),
+			(desc.match(/Model profiles:.*$/m) ?? ["?"]).join(" ").slice(0, 160),
+		);
+
+		// (2) start_plan result echoes the EFFECTIVE (repo-merged) table
+		const start = await tools.start_plan.execute("ee1", { goal: "profile echo", outlook: ["x"] }, new AbortController().signal, () => {}, echoCtx);
+		const startText = start.content[0].text;
+		check("echo-start-plan-repo-profile", startText.includes("repo (unsloth/repo-only-model, no thinking, · 78k budget)"), startText.split("\n").find((l) => l.includes("repo (")) ?? "no repo line");
+		check("echo-start-plan-replaced-global", startText.includes("glob (unsloth/repo-replaces-global, thinking low, · 89k budget)"), startText.split("\n").find((l) => l.includes("glob (")) ?? "no glob line");
+		check("echo-start-plan-no-default-line", !startText.includes("Choose the profile per task by nature of the work; default:"), "default line present although defaultProfile unset");
+
+		// (3) dispatch_task result echoes it too; no profile named → merged global budget
+		const d1 = await tools.dispatch_task.execute("ee2", { mission: "echo d1", title: "Echo d1" }, new AbortController().signal, () => {}, echoCtx);
+		check("echo-dispatch-result", d1.content[0].text.includes("repo (unsloth/repo-only-model, no thinking, · 78k budget)"), d1.content[0].text.split("\n").find((l) => l.includes("repo (")) ?? "no repo line");
+		check("echo-budget-merged-global", lastCfg?.contextBudgetTokens === 88888, String(lastCfg?.contextBudgetTokens));
+
+		// (4) C3: deviated dispatch (explicit thinking) that NAMES a profile books
+		// the PROFILE's budget, not the global default; bookkeeping stays "custom"
+		await tools.dispatch_task.execute("ee3", { mission: "echo d2", title: "Echo d2", profile: "repo", thinking: "low" }, new AbortController().signal, () => {}, echoCtx);
+		const echoPlan = readPlan(start.details.planId);
+		check("c3-deviated-books-profile-budget", lastCfg?.contextBudgetTokens === 77777, String(lastCfg?.contextBudgetTokens));
+		check("c3-bookkeeping-still-custom", echoPlan.tasks[1].profile === "custom", JSON.stringify(echoPlan.tasks[1].profile));
+
+		// (5) the dispatch param still wins over the profile budget
+		await tools.dispatch_task.execute("ee4", { mission: "echo d3", title: "Echo d3", profile: "repo", contextBudgetTokens: 55555 }, new AbortController().signal, () => {}, echoCtx);
+		check("echo-budget-param-still-wins", lastCfg?.contextBudgetTokens === 55555, String(lastCfg?.contextBudgetTokens));
+
+		// (6) defaultProfile set in the repo config → the default is MARKED in the
+		// echo and a plain dispatch books the default profile's own budget
+		fs.writeFileSync(cfgFile, JSON.stringify({
+			contextBudgetTokens: 88888,
+			defaultProfile: "repo",
+			profiles: {
+				glob: { model: "unsloth/repo-replaces-global", thinking: "low" },
+				repo: { model: "unsloth/repo-only-model", thinking: null, contextBudgetTokens: 77777 },
+			},
+		}));
+		const d6 = await tools.dispatch_task.execute("ee5", { mission: "echo d4", title: "Echo d4" }, new AbortController().signal, () => {}, echoCtx);
+		check("echo-default-marked", d6.content[0].text.includes("Choose the profile per task by nature of the work; default: repo."), d6.content[0].text.split("\n").find((l) => l.includes("default:")) ?? "no default line");
+		check("echo-default-profile-budget", lastCfg?.contextBudgetTokens === 77777, String(lastCfg?.contextBudgetTokens));
+
+		await tools.complete_plan.execute("ee6", { summary: "echo done" }, new AbortController().signal, () => {}, echoCtx);
+		fs.rmSync(path.join(tmpHome, ".pi", "plans", start.details.planId), { recursive: true, force: true });
+	} finally {
+		fs.rmSync(cfgFile, { force: true });
+		workerMod.runWorker = realRunWorker;
+	}
+}
+
 // ---------------------------------------------------------------- per-profile context budget (single-budget system)
 {
-	const { loadConfig } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
+	const { loadConfig, resolveEffectiveBudget } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
 	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
 	fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
 	try {
@@ -817,6 +929,17 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 			"profile-budget-optional-absent",
 			c2.contextBudgetTokens === 100000 && c2.profiles.a?.contextBudgetTokens === 50000 && c2.profiles.b?.contextBudgetTokens === undefined,
 			JSON.stringify(c2.profiles),
+		);
+		// single resolver: param > profile-own > global; "custom" (deviated
+		// bookkeeping) and null fall through to the global default (AUDIT A8/C3)
+		check(
+			"resolver-precedence",
+			resolveEffectiveBudget(c2, "a") === 50000 &&
+				resolveEffectiveBudget(c2, "b") === 100000 &&
+				resolveEffectiveBudget(c2, "custom") === 100000 &&
+				resolveEffectiveBudget(c2, null) === 100000 &&
+				resolveEffectiveBudget(c2, "a", 12345) === 12345,
+			JSON.stringify({ own: resolveEffectiveBudget(c2, "a"), inherit: resolveEffectiveBudget(c2, "b"), custom: resolveEffectiveBudget(c2, "custom"), param: resolveEffectiveBudget(c2, "a", 12345) }),
 		);
 	} finally {
 		fs.rmSync(cfgFile, { force: true });
@@ -1765,14 +1888,14 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 
 	const t2Plan = { id: "20260826-000000-t2-test", goal: "conductor visibility", repo: scratchRepo, status: "active" };
 
-	const table = renderProfileTable(
-		{
+	const table = renderProfileTable({
+		contextBudgetTokens: 100000,
+		defaultProfile: "main",
+		profiles: {
 			deep: { model: "unsloth/deep", thinking: "xhigh", description: "deep work", contextBudgetTokens: 196608 },
 			main: { model: "unsloth/main", thinking: "medium" },
 		},
-		"main",
-		100000,
-	);
+	});
 	// a profile's OWN budget (k-notation) wins over the global one
 	check(
 		"t2-table-own-budget",
@@ -1788,9 +1911,11 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 			table.includes("Choose the profile per task by nature of the work; default: main."),
 		table.split("\n").slice(-2).join(" | "),
 	);
-	// no globalBudget → never renders "undefined"/NaN (falls back to the 131k default)
-	const noGlobal = renderProfileTable({ solo: { model: "unsloth/solo", thinking: null } }, undefined, undefined);
+	// no contextBudgetTokens on the cfg → never renders "undefined"/NaN (falls
+	// back to the 131k default); no defaultProfile → NO "default:" line (C5)
+	const noGlobal = renderProfileTable({ profiles: { solo: { model: "unsloth/solo", thinking: null } } });
 	check("t2-table-no-global-fallback", !/undefined|NaN/.test(noGlobal) && noGlobal.includes("· 131k budget"), noGlobal.split("\n")[1] ?? "");
+	check("t2-table-no-default-line-when-unset", !noGlobal.includes("default:"), noGlobal.split("\n").join(" | "));
 
 	// protocol: budget bullet + retry doctrine in the failure item
 	const proto = conductorProtocolText(t2Plan, table);
@@ -1799,6 +1924,13 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		proto.includes("defaults to a 131k-token budget") && proto.includes("one wrap-up nudge at 75%") &&
 			proto.includes("dispatch_task's contextBudgetTokens (param > profile > global)"),
 		proto.split("\n").find((l) => l.startsWith("- Budget:")) ?? "no budget bullet",
+	);
+	// the bullet renders the CONFIGURED global budget when one is passed (A3)
+	const protoCfg = conductorProtocolText(t2Plan, table, 90000);
+	check(
+		"t2-protocol-budget-bullet-configured",
+		protoCfg.includes("defaults to a 90k-token budget") && !protoCfg.includes("131k"),
+		protoCfg.split("\n").find((l) => l.startsWith("- Budget:")) ?? "no budget bullet",
 	);
 	check(
 		"t2-protocol-retry-doctrine",
