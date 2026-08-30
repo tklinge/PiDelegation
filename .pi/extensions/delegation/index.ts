@@ -112,6 +112,26 @@ function refreshOwnership(ctx: ExtensionContext): void {
 	activePlanId = sf ? (listRecoverablePlans().find((p) => p.ownerSession === sf)?.id ?? null) : null;
 }
 
+/**
+ * Guarded, startup-time builder for the dispatch_task description's GLOBAL
+ * profile table (frozen at tool registration). loadConfig() throws on an
+ * invalid defaultProfile (C4), but a bad GLOBAL config must never crash pi at
+ * startup: on error we warn and omit the table (empty string), so the bad
+ * defaultProfile instead surfaces at first dispatch with the friendly C4 error.
+ * Returns a "\n<table>" suffix, or "" when no global profiles (or on error).
+ */
+export function globalProfileTableSuffix(): string {
+	try {
+		const t = renderProfileTable(loadConfig(), "Global model profiles:");
+		return t ? `\n${t}` : "";
+	} catch (err) {
+		console.warn(
+			`[delegation] startup: could not render global profile table (${err}) — continuing without it; a bad global defaultProfile will surface at first dispatch.`,
+		);
+		return "";
+	}
+}
+
 function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Plan): void {
 	try {
 		const cfg = loadConfig(plan.repo);
@@ -653,7 +673,15 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", (_event, ctx) => {
 		const plan = getActivePlan();
 		if (!plan) return undefined;
-		const cfg = loadConfig(plan.repo);
+		let cfg: DelegationConfig;
+		try {
+			cfg = loadConfig(plan.repo);
+		} catch (err) {
+			// A bad config must never break agent start (C4): skip protocol
+			// re-injection this round; the C4 error still surfaces at dispatch.
+			console.warn(`[delegation] before_agent_start: skipping protocol re-injection — config error: ${err}`);
+			return undefined;
+		}
 		const profileTable = renderProfileTable(cfg);
 		return protocolInjection(ctx, plan, profileTable, cfg.contextBudgetTokens);
 	});
@@ -868,7 +896,7 @@ function registerTools(pi: ExtensionAPI): void {
 		name: "dispatch_task",
 		label: "Dispatch Task",
 		description:
-			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path. Model profiles: the table below (when global profiles exist) is a GLOBAL-config summary only — repo-level profiles and their effective budgets are NOT listed in this description; the effective profile table for the active plan's repo is echoed in the start_plan and dispatch_task results, so choose profiles from the most recently echoed table." + (() => { const t = renderProfileTable(loadConfig(), "Global model profiles:"); return t ? `\n${t}` : ""; })(),
+			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path. Model profiles: the table below (when global profiles exist) is a GLOBAL-config summary only — repo-level profiles and their effective budgets are NOT listed in this description; the effective profile table for the active plan's repo is echoed in the start_plan and dispatch_task results, so choose profiles from the most recently echoed table." + globalProfileTableSuffix(),
 		promptSnippet: "Run one worker task serially on the active plan (long-running)",
 		promptGuidelines: [
 			"dispatch_task missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters.",

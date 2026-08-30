@@ -2793,6 +2793,40 @@ section("plan-state integrity");
 	}
 }
 
+// ---------------------------------------------------------------- C4b: startup guard — a bad GLOBAL defaultProfile must not crash registration
+section("c4b-startup-guard");
+{
+	const globalCfgFile = path.join(tmpHome, ".pi", "agent", "delegation.json");
+	const originalGlobal = fs.existsSync(globalCfgFile) ? fs.readFileSync(globalCfgFile, "utf8") : null;
+	const { globalProfileTableSuffix } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "index.ts"));
+	const { loadConfig: loadConfigStartup } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "config.ts"));
+	const warns = [];
+	const realWarn = console.warn;
+	console.warn = (...a) => { warns.push(a.join(" ")) };
+	try {
+		// bad GLOBAL defaultProfile (names a profile that does not exist)
+		fs.writeFileSync(globalCfgFile, JSON.stringify({
+			profiles: { glob: { model: "unsloth/global-only-model", thinking: null, contextBudgetTokens: 111000 } },
+			defaultProfile: "ghost",
+		}));
+		// (a) C4 dispatch-time throw intact: loadConfig() (global, no repo) still throws
+		let startErr;
+		try { loadConfigStartup(); } catch (e) { startErr = e; }
+		check("c4b-startup-loadconfig-global-throws", startErr !== undefined && /defaultProfile 'ghost'/.test(startErr.message), startErr?.message ?? "no throw");
+		// (b) the registration-time builder does NOT throw — returns "" and warns
+		let suffix;
+		let builderThrew = null;
+		try { suffix = globalProfileTableSuffix(); } catch (e) { builderThrew = e; }
+		check("c4b-startup-builder-no-throw", builderThrew === null, builderThrew?.message ?? "ok");
+		check("c4b-startup-builder-empty", suffix === "", JSON.stringify(suffix));
+		check("c4b-startup-builder-warned", warns.some((w) => /startup: could not render global profile table/.test(w)), warns.join(" | "));
+	} finally {
+		console.warn = realWarn;
+		// restore the original global fixture so later tests see the valid config
+		if (originalGlobal !== null) fs.writeFileSync(globalCfgFile, originalGlobal);
+	}
+}
+
 // ---------------------------------------------------------------- C7: worker spawn rejection → task failed + report + clean result
 section("C7 worker spawn rejection");
 {

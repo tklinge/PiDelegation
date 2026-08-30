@@ -119,7 +119,13 @@ export function renderProfileTable(cfg: DelegationConfig, header = "Available mo
 
 /**
  * Load effective config: defaults ← global ← repo (when repo path given).
- * Never throws.
+ *
+ * Throws (C4) when `defaultProfile` names a profile that does not exist — the
+ * intended fail-loud dispatch-time error. Startup- and event-time callers
+ * (tool registration, `before_agent_start`, recovery) MUST guard this with
+ * try/catch: a bad GLOBAL `defaultProfile` must never crash pi at startup or
+ * break agent start — it should warn and skip the dependent behavior, deferring
+ * the C4 error to the first dispatch.
  */
 export function loadConfig(repoPath?: string): DelegationConfig {
 	const cfg: DelegationConfig = { ...DEFAULT_CONFIG };
