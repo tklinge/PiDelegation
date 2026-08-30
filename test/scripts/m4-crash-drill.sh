@@ -6,7 +6,11 @@
 # Extended (M4 part 2): negative live-load-check case — a FRESH second pi window
 # starting while t1 is live must NOT false-stamp it interrupted (heartbeat liveness).
 # Session 2 starts only after the dead heartbeat crosses the 30s grace window.
+#
+# Concurrency: DO NOT run two drills against the same BASE — a flock on
+# $BASE/.lock plus a pgrep preflight (below) enforce single-instance per BASE.
 set -u
+set -o pipefail
 BASE=/tmp/m4-crash-drill
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 EXT="$REPO_ROOT/.pi/extensions/delegation"
@@ -40,6 +44,35 @@ EOF
 }
 
 echo "=== M4 crash-recovery drill: $(date '+%F %T') ==="
+
+# --- Concurrency guard: exactly one drill per BASE.
+# The lock file lives at $BASE/.lock (NOT under $BASE/repo), so the Phase-0
+# `rm -f "$REPO/drill.txt"` below can never remove it out from under a live
+# instance; we acquire the lock BEFORE any rm. mkdir -p is required because the
+# lock file cannot be created in a directory that does not yet exist.
+mkdir -p "$BASE"
+exec 9>"$BASE/.lock"
+flock -n 9 || { log "FATAL: another drill instance holds $BASE/.lock"; exit 1; }
+# pgrep preflight: catch a live drill conductor (session-1 pi carries the
+# --session $S1 = $BASE/s1.jsonl argument) even across a flock edge case.
+STALE=$(pgrep -f "$BASE" 2>/dev/null | grep -vx "$$" || true)
+if [ -n "$STALE" ]; then
+  log "FATAL: another drill conductor is already running against $BASE (pid(s): $(echo $STALE | tr '\n' ' ')); kill it or point BASE elsewhere"
+  exit 1
+fi
+
+# --- Preflight (<=30s): fail fast if a required tool is missing or the model
+# server is down, so a server outage is diagnosed in ~30s instead of ~4 min
+# mid-drill. --no-extensions keeps this a pure, side-effect-free server check
+# (and avoids the -e <path> double-registration conflict, AGENTS.md 12/15);
+# the heavy phases below load the extension normally via -e "$EXT".
+log "preflight: checking tools (python3, git, pi) and a model-server round-trip"
+for tool in python3 git pi; do
+  command -v "$tool" >/dev/null 2>&1 || { log "FATAL: required tool '$tool' is not on PATH"; exit 1; }
+done
+timeout 25 pi -p --no-extensions --thinking off "Reply with exactly: ok" >/dev/null 2>&1 \
+  || { log "FATAL: model server unreachable — start it before running the drill (see AGENTS.md 'Running the tests')"; exit 1; }
+log "preflight: ok (tools present, model server round-trip succeeded)"
 
 # --- Phase 0: remove prior drill plans (goal 'M4 crash drill') so id is unambiguous
 python3 - <<'EOF'

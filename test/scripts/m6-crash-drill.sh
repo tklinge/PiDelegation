@@ -26,7 +26,20 @@
 #     its recorded pid (t1.pid, R1) + comm + cwd(== repo). The /proc fd scan
 #     for "tasks/t1/session.jsonl" is kept as the mission-specified evidence
 #     (the worker holds that fd only transiently, between appends).
+#
+# Kill-window gate (why only the FIRST ~5s of a paced step): the conductor is
+# killed ONLY while the worker is inside the fresh sleep of a paced step (sleep
+# age <= SLEEP_FRESH_MAX_AGE, see sleep_fresh). A fresh sleep leaves ~40s of
+# stdout-silence before the worker's next stdout write hits the dead pipe (EPIPE)
+# and terminates it on its own — which would flake A4 (orphan-notify). A stale
+# sleep means the worker is about to write and may self-terminate before session
+# 2's recovery scan, so the drill NEVER kills outside this window (it FATALs and
+# tells you to re-run).
+#
+# Concurrency: DO NOT run two drills against the same BASE — a flock on
+# $BASE/.lock plus a pgrep preflight (below) enforce single-instance per BASE.
 set -u
+set -o pipefail
 BASE=/tmp/m6-crash-drill
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 EXT="$REPO_ROOT/.pi/extensions/delegation"
@@ -133,8 +146,98 @@ sys.exit(1)
 ' "$1"
 }
 
+# True when $1 has a FRESH "sleep" descendant: a descendant whose comm is
+# "sleep" (the worker is stdout-silent inside a paced step) whose age is <=
+# $2 seconds (default 5). A fresh sleep guarantees enough stdout-silence
+# remains that the orphan survives until session 2's recovery scan (A4).
+sleep_fresh() {
+  python3 -c '
+import os, sys
+worker = sys.argv[1]
+try:
+    threshold = float(sys.argv[2])
+except Exception:
+    threshold = 5.0
+def ppid_of(pid):
+    try:
+        raw = open(f"/proc/{pid}/stat").read()
+        return raw[raw.rfind(")") + 2:].split()[1]
+    except Exception:
+        return None
+def age_sec(pid):
+    # /proc/<pid>/stat field 22 = starttime (clock ticks since boot); after
+    # stripping "pid (comm) " the remaining fields start at field 3, so
+    # starttime is index 19.
+    try:
+        raw = open(f"/proc/{pid}/stat").read()
+        starttime = int(raw[raw.rfind(")") + 2:].split()[19])
+        uptime = float(open("/proc/uptime").read().split()[0])
+    except Exception:
+        return None
+    clk = os.sysconf("SC_CLK_TCK")
+    a = (uptime * clk - starttime) / clk
+    return a if a >= 0 else None
+best = None
+for pid in os.listdir("/proc"):
+    if not pid.isdigit():
+        continue
+    try:
+        if open(f"/proc/{pid}/comm").read().strip() != "sleep":
+            continue
+    except OSError:
+        continue
+    # is $1 an ancestor of this sleep? walk up to 12 levels
+    cur = pid
+    is_desc = False
+    for _ in range(12):
+        if cur == worker:
+            is_desc = True
+            break
+        cur = ppid_of(cur)
+        if not cur:
+            break
+    if not is_desc:
+        continue
+    a = age_sec(pid)
+    if a is not None and (best is None or a < best):
+        best = a
+if best is not None and best <= threshold:
+    sys.exit(0)
+sys.exit(1)
+' "$1" "${2:-5}"
+}
+
 echo "=== M6 R5 harness-kill drill: $(date '+%F %T') ==="
 export DRILL_PID=$$
+
+# --- Concurrency guard: exactly one drill per BASE.
+# The lock file lives at $BASE/.lock (NOT under $BASE/repo), so the Phase-0
+# `rm -rf "$REPO"` below can never remove it out from under a live instance;
+# we acquire the lock BEFORE any rm. mkdir -p is required because the lock file
+# cannot be created in a directory that does not yet exist.
+mkdir -p "$BASE"
+exec 9>"$BASE/.lock"
+flock -n 9 || { log "FATAL: another drill instance holds $BASE/.lock"; exit 1; }
+# pgrep preflight: catch a live drill conductor (session-1 pi carries the
+# --session $S1 = $BASE/s1.jsonl argument) even across a flock edge case.
+STALE=$(pgrep -f "$BASE" 2>/dev/null | grep -vx "$$" || true)
+if [ -n "$STALE" ]; then
+  log "FATAL: another drill conductor is already running against $BASE (pid(s): $(echo $STALE | tr '\n' ' ')); kill it or point BASE elsewhere"
+  exit 1
+fi
+
+# --- Preflight (<=30s): fail fast if a required tool is missing or the model
+# server is down, so a server outage is diagnosed in ~30s instead of ~4 min
+# mid-drill. --no-extensions keeps this a pure, side-effect-free server check
+# (and avoids the -e <path> double-registration conflict, AGENTS.md 12/15);
+# the heavy phases below load the extension normally via -e "$EXT".
+log "preflight: checking tools (python3, git, pi) and a model-server round-trip"
+for tool in python3 git pi; do
+  command -v "$tool" >/dev/null 2>&1 || { log "FATAL: required tool '$tool' is not on PATH"; exit 1; }
+done
+timeout 25 pi -p --no-extensions --thinking off "Reply with exactly: ok" >/dev/null 2>&1 \
+  || { log "FATAL: model server unreachable — start it before running the drill (see AGENTS.md 'Running the tests')"; exit 1; }
+log "preflight: ok (tools present, model server round-trip succeeded)"
 
 # --- Phase 0: fresh state so re-runs are clean (idempotent)
 log "Phase 0: cleanup (prior 'M6 crash drill' plans, session file, repo)"
@@ -200,27 +303,43 @@ EOF
 WORKER_PID=$(python3 -c "import json,sys;p=json.load(open('$PLAN_DIR/plan.json'));print([t for t in p['tasks'] if t['status']=='running'][0].get('pid') or '')")
 [ -n "$WORKER_PID" ] || { log "FATAL: no pid recorded on t1"; exit 1; }
 
-# --- Wait for the kill window: step 1 done (drill.txt has 50 lines, so the
-# worker has real session history) AND the worker is inside its next paced
-# step (a sleep descendant) — that is exactly when it is stdout-silent, so
-# the orphan survives the conductor's death until the sleep finishes.
-log "waiting for the kill window (step 1 done + worker inside a paced step)..."
+# --- Wait for the kill window. The kill is allowed ONLY when ALL of:
+#   (i)   step 1 is done (drill.txt >= 50 lines, so the worker has real
+#         session history), AND
+#   (ii)  a sleep descendant exists (the worker is stdout-silent inside a
+#         paced step), AND
+#   (iii) that sleep is FRESH (age <= SLEEP_FRESH_MAX_AGE, see sleep_fresh).
+# A fresh sleep leaves ~40s of stdout-silence before the worker's next stdout
+# write hits the dead pipe (EPIPE) and terminates it — which would flake A4
+# (orphan-notify). We NEVER kill outside this window: on the deadline (or a
+# raced-ahead worker) we FATAL and tell you to re-run the drill.
+SLEEP_FRESH_MAX_AGE=5
+KILL_WINDOW_DEADLINE=240
+log "waiting for the kill window (step 1 done + fresh paced sleep <=${SLEEP_FRESH_MAX_AGE}s)..."
 KILLED_IN_PACE=""
-deadline=$((SECONDS + 240))
+LINES=0
+deadline=$((SECONDS + KILL_WINDOW_DEADLINE))
 while [ $SECONDS -lt $deadline ]; do
   LINES=0
   [ -f "$REPO/drill.txt" ] && LINES=$(wc -l < "$REPO/drill.txt")
-  if [ "$LINES" -ge 50 ] && worker_sleeping "$WORKER_PID"; then
+  if [ "$LINES" -ge 50 ] && sleep_fresh "$WORKER_PID" "$SLEEP_FRESH_MAX_AGE"; then
     KILLED_IN_PACE=1
     break
   fi
   if [ "$LINES" -ge 250 ]; then
-    log "FATAL: worker raced ahead (drill.txt already $LINES lines) — no safe kill window; killing anyway"
-    break
+    log "FATAL: worker raced ahead (drill.txt already $LINES lines) — no safe kill window; re-run the drill"
+    exit 1
   fi
   sleep 2
 done
-[ -n "$KILLED_IN_PACE" ] || log "WARN: worker not confirmed inside a paced step before the kill"
+if [ -z "$KILLED_IN_PACE" ]; then
+  if worker_sleeping "$WORKER_PID"; then
+    log "FATAL: a sleep descendant existed but was >${SLEEP_FRESH_MAX_AGE}s old (stale) — no safe kill window; re-run the drill"
+  else
+    log "FATAL: worker never entered a fresh paced step (drill.txt=$LINES lines) — no safe kill window; re-run the drill"
+  fi
+  exit 1
+fi
 
 # Evidence: process tree + worker + fd holders BEFORE the kill
 { echo "--- ps -eo pid,ppid,pgid,comm (conductor=$CPID worker=$WORKER_PID) ---"
