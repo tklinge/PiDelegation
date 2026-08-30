@@ -426,24 +426,45 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			opts.missionPromptOverride ??
 			buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission, reportCapBytes: cfg.reportCapBytes });
 
-		const result = await runWorker({
-			cwd: plan.repo,
-			sessionPath: sessionFile,
-			name: `task ${task.id}: ${task.title}`,
-			missionPrompt,
-			systemAppend: workerProtocol(cfg),
-			config: cfg,
-			model: opts.model,
-			thinking: opts.thinking,
-			signal: opts.signal,
-			onSpawn: (info) => {
-				// record worker pid + starttime so a post-crash recovery
-				// scan can detect + kill an orphan (disk-fresh save; never breaks the run)
-				saveTask({ pid: info.pid, pidStartTime: info.pidStartTime ?? undefined });
-			},
-			onUpdate: opts.onLine,
-			onStats: opts.onStats,
-		});
+		let result;
+		try {
+			result = await runWorker({
+				cwd: plan.repo,
+				sessionPath: sessionFile,
+				name: `task ${task.id}: ${task.title}`,
+				missionPrompt,
+				systemAppend: workerProtocol(cfg),
+				config: cfg,
+				model: opts.model,
+				thinking: opts.thinking,
+				signal: opts.signal,
+				onSpawn: (info) => {
+					// record worker pid + starttime so a post-crash recovery
+					// scan can detect + kill an orphan (disk-fresh save; never breaks the run)
+					saveTask({ pid: info.pid, pidStartTime: info.pidStartTime ?? undefined });
+				},
+				onUpdate: opts.onLine,
+				onStats: opts.onStats,
+			});
+		} catch (spawnErr: unknown) {
+			// C7: worker transport spawn rejected — record failure, write report, return clean
+			const errMsg = spawnErr instanceof Error ? spawnErr.message : String(spawnErr);
+			const failureReason = `spawn_failed: ${errMsg}`;
+			const reportFile = reportPath(plan.id, task.id);
+			ensureTaskDir(plan.id, task.id);
+			writePrivateFile(reportFile, `<!-- failure: ${failureReason} -->\n\nWorker spawn rejected: ${errMsg}\n`);
+			saveTask({
+				status: "failed",
+				failureReason,
+				reportPath: reportFile,
+				sessionPath: sessionFile,
+				endedAt: now(),
+				profile: opts.profile,
+				model: opts.model,
+				thinking: opts.thinking,
+			});
+			return { task, exitCode: null };
+		}
 
 		const extracted = extractReport(result.finalText, cfg);
 		// Graceful-finish rule: a stop at the HARD context ceiling is
@@ -670,7 +691,11 @@ export default function (pi: ExtensionAPI) {
 							},
 							// 'f' in the overlay sends framed plan feedback (RESEARCH.md §4.3)
 							sendFeedback: (text: string) => {
-								void sendPlanFeedback(ctx, text);
+								sendPlanFeedback(ctx, text).catch((err: unknown) => {
+									// C9: never rethrow — surface a visible warning
+									const msg = err instanceof Error ? err.message : String(err);
+									console.warn(`[delegation] plan feedback failed: ${msg}`);
+								});
 							},
 						},
 					),
@@ -875,6 +900,16 @@ function registerTools(pi: ExtensionAPI): void {
 				throw new Error(`Plan ${plan.id} already has a running task — wait for it to finish (serial execution).`);
 			}
 			const cfg = loadConfig(plan.repo);
+
+			// C17: reject empty/whitespace-only missions at the tool boundary
+			if (!params.mission || !params.mission.trim()) {
+				throw new Error("dispatch_task: mission is empty — provide a non-empty mission string.");
+			}
+			// C17: reject invalid thinking levels (must be one of the allowed set)
+			const ALLOWED_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"];
+			if (params.thinking != null && !ALLOWED_THINKING.includes(params.thinking)) {
+				throw new Error(`dispatch_task: invalid thinking level '${params.thinking}' — allowed: ${ALLOWED_THINKING.join("|")}.`);
+			}
 
 			// resolve model/thinking/profile BEFORE creating the task so a
 			// bad profile (or unsupported model/thinking) rejects without leaving a task behind

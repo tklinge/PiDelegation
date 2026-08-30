@@ -168,6 +168,15 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 	cfg.profiles = profiles;
 	cfg.defaultProfile = defaultProfile;
 
+	// C4: fail early if defaultProfile names a nonexistent profile
+	if (defaultProfile && !profiles[defaultProfile]) {
+		throw new Error(
+			`Config error: defaultProfile '${defaultProfile}' does not name a known profile. ` +
+				`Available profiles: ${Object.keys(profiles).join(", ") || "(none)"}. ` +
+				`Fix the config or remove the defaultProfile key.`,
+			);
+	}
+
 	// sanity: loop thresholds must be ordered
 	if (cfg.loopThresholdAbort <= cfg.loopThresholdWarn) cfg.loopThresholdAbort = cfg.loopThresholdWarn + 2;
 	return cfg;
