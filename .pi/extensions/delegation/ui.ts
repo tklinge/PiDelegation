@@ -413,9 +413,10 @@ type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
  *   goal   — read-only pager over the full (wrapped, never truncated) goal (`g`)
  *
  * Keys (main): ↑/↓ or j/k select · r report · m mission · l live · p plan ·
- *              g goal · f feedback · esc/q close.
+ *              g goal · f feedback · esc/ctrl-c close.
  * Keys (report/plan/goal/mission pagers): ↑/↓ scroll · pgup/pgdn page ·
- *              home/end · esc/q back (esc in main closes).
+ *              home/end (also ctrl-a/ctrl-e) · esc/ctrl-c back (esc/ctrl-c in
+ *              main closes). ctrl-c in a sub-view returns to main.
  * Keys (live): same pager keys; stick-to-tail as described above.
  *
  * The overlay never blocks the agent loop: it refreshes on a 500ms interval
@@ -429,6 +430,12 @@ export interface PlanOverlayOptions {
 	/** framed plan-feedback sink (f key); wired to pi.sendUserMessage in index.ts. */
 	sendFeedback?: (text: string) => void;
 }
+
+/** Control characters (C0 + DEL) that the feedback input must never store. */
+const CONTROLS_RE = /[\x00-\x1f\x7f]/;
+/** Bracketed-paste wrapper (single block): strip before the control-char test. */
+const BRACKET_OPEN = "\x1b[200~";
+const BRACKET_CLOSE = "\x1b[201~";
 
 export class PlanOverlayComponent {
 	private view: OverlayView = "main";
@@ -491,11 +498,17 @@ export class PlanOverlayComponent {
 			} else if (data === "\x1b") {
 				this.feedbackInput = null; // esc cancels input (does NOT close the overlay)
 			} else if (data === "\x7f" || data === "\x08" || data === "\b") {
-				this.feedbackInput = this.feedbackInput.slice(0, -1);
-			} else if (data.length === 1 && !data.startsWith("\x1b")) {
-				this.feedbackInput += data;
+				// Backspace removes a FULL code point: never half a surrogate pair.
+				const n = this.feedbackInput.length;
+				const hi = n >= 2 ? this.feedbackInput.charCodeAt(n - 2) : -1;
+				const lo = n >= 1 ? this.feedbackInput.charCodeAt(n - 1) : -1;
+				const pair = hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff;
+				this.feedbackInput = this.feedbackInput.slice(0, n - (pair ? 2 : 1));
 			} else {
-				return;
+				// Append plain text (emoji/CJK/multi-char) or a single bracketed
+				// paste block; anything else (control chars, other escapes) is ignored.
+				const payload = this.appendable(data);
+				if (payload !== null) this.feedbackInput += payload;
 			}
 			try {
 				this.opts.tui.requestRender();
@@ -509,7 +522,7 @@ export class PlanOverlayComponent {
 		const snap = this.safeSnapshot();
 		if (this.view === "main") {
 			const n = snap.plan?.tasks.length ?? 0;
-			if (key === "escape" || key === "q") return this.opts.done();
+			if (key === "escape" || key === "q" || key === "ctrlC") return this.opts.done();
 			if (key === "up" || key === "k") {
 				if (n > 0) this.selected = (this.selected + n - 1) % n;
 				return;
@@ -577,31 +590,31 @@ export class PlanOverlayComponent {
 			return;
 		}
 		if (this.view === "report") {
-			if (key === "escape" || key === "q") return (this.view = "main");
+			if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
 			const total = this.wrapText(this.reportText, this.opts.tui.terminal.columns).length;
 			this.reportOffset = this.scrollPager(this.reportOffset, total, key);
 			return;
 		}
 		if (this.view === "mission") {
-			if (key === "escape" || key === "q") return (this.view = "main");
+			if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
 			const total = this.wrapText(this.missionText, this.opts.tui.terminal.columns).length;
 			this.missionOffset = this.scrollPager(this.missionOffset, total, key);
 			return;
 		}
 		if (this.view === "plan") {
-			if (key === "escape" || key === "q") return (this.view = "main");
+			if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
 			const total = snap.plan ? this.buildEpicLines(snap.plan, this.opts.tui.terminal.columns).length : 0;
 			this.planOffset = this.scrollPager(this.planOffset, total, key);
 			return;
 		}
 		if (this.view === "goal") {
-			if (key === "escape" || key === "q") return (this.view = "main");
+			if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
 			const total = snap.plan ? this.wrapText(snap.plan.goal, this.opts.tui.terminal.columns).length : 0;
 			this.goalOffset = this.scrollPager(this.goalOffset, total, key);
 			return;
 		}
 		// live: head-anchored pager over the wrapped transcript with stick-to-tail
-		if (key === "escape" || key === "q") return (this.view = "main");
+		if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
 		const total = this.liveWrappedTotal(snap);
 		const page = this.pageHeight();
 		const bottom = Math.max(0, total - page);
@@ -625,6 +638,11 @@ export class PlanOverlayComponent {
 	/** Parse raw terminal input into a small key vocabulary. */
 	private parseKey(data: string): string {
 		if (matchesKey(data, "escape")) return "escape";
+		// Raw control bytes (no kitty/CSI wrapper): ctrl-a→home, ctrl-e→end,
+		// ctrl-c→a dedicated close/back key. Checked before the single-char catch-all.
+		if (data === "\x01") return "home";
+		if (data === "\x05") return "end";
+		if (data === "\x03") return "ctrlC";
 		if (matchesKey(data, "up")) return "up";
 		if (matchesKey(data, "down")) return "down";
 		if (matchesKey(data, "pageUp")) return "pageUp";
@@ -633,6 +651,24 @@ export class PlanOverlayComponent {
 		if (matchesKey(data, "end")) return "end";
 		if (data.length === 1 && !data.startsWith("\x1b")) return data.toLowerCase();
 		return "";
+	}
+
+	/**
+	 * Payload the feedback input should append, or null to ignore. Plain text
+	 * (emoji/CJK/multi-char, no control chars, not an ESC sequence) is appended
+	 * verbatim; a single bracketed-paste block is unwrapped then validated.
+	 * Other escape sequences (arrows, etc.) and control chars are never stored.
+	 */
+	private appendable(data: string): string | null {
+		if (data.startsWith("\x1b")) {
+			if (data.startsWith(BRACKET_OPEN) && data.endsWith(BRACKET_CLOSE)) {
+				const payload = data.slice(BRACKET_OPEN.length, data.length - BRACKET_CLOSE.length);
+				return CONTROLS_RE.test(payload) ? null : payload;
+			}
+			return null; // other escape sequences (arrows, etc.) — ignore in input mode
+		}
+		if (CONTROLS_RE.test(data)) return null;
+		return data;
 	}
 
 	private pageHeight(): number {
@@ -649,7 +685,9 @@ export class PlanOverlayComponent {
 		if (key === "pageUp") return Math.max(0, offset - page);
 		if (key === "pageDown") return Math.min(maxOffset, offset + page);
 		if (key === "home") return 0;
-		if (key === "end") return maxOffset;
+		// `end` lands on a FULL last page (window top = max(0, total - page)), not a
+		// one-line page at the very bottom (total - 1).
+		if (key === "end") return Math.max(0, total - page);
 		return offset;
 	}
 
@@ -673,16 +711,37 @@ export class PlanOverlayComponent {
 				}
 			};
 			for (const w of t.split(" ")) {
-				let word = w;
-				while (word.length > max) {
-					push(word.slice(0, max));
-					word = word.slice(max);
-				}
-				push(word);
+				// hard-split over-long words by VISIBLE width (CJK/emoji aware), never
+				// breaking a surrogate pair — replaces the slice-by-code-units loop.
+				for (const piece of this.hardSplit(w, max)) push(piece);
 			}
 			if (cur) lines.push(indent + cur);
 		}
 		return lines;
+	}
+
+	/**
+	 * Split one over-long word into visible-width chunks (each ≤ max cells) that
+	 * never break a surrogate pair. CJK (1 unit, 2 cells) and emoji (2 units,
+	 * 2+ cells) round-trip exactly: concatenating the chunks reproduces the word.
+	 */
+	private hardSplit(word: string, max: number): string[] {
+		const chunks: string[] = [];
+		let cur = "";
+		let curW = 0;
+		for (const ch of word) { // iterate by code point (keeps surrogate pairs whole)
+			const w = visibleWidth(ch);
+			if (cur && curW + w > max) {
+				chunks.push(cur);
+				cur = ch;
+				curW = w;
+			} else {
+				cur += ch;
+				curW += w;
+			}
+		}
+		if (cur) chunks.push(cur);
+		return chunks;
 	}
 
 	/** first substantive digest line — prefers a `-`/`*` bullet, skips heading lines. */
@@ -833,7 +892,7 @@ export class PlanOverlayComponent {
 				"dim",
 				this.feedbackInput !== null
 					? "  enter send · esc cancel"
-					: "  ↑/↓ select · r report · m mission · l live · p plan · g goal · f feedback · esc close",
+					: "  ↑/↓ select · r report · m mission · l live · p plan · g goal · f feedback · ctrl-c/esc close",
 			),
 		);
 		return lines;
@@ -871,7 +930,7 @@ export class PlanOverlayComponent {
 			lines.push(f("muted", body[i]));
 		}
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
-		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
+		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`));
 		return lines;
 	}
 
@@ -891,7 +950,7 @@ export class PlanOverlayComponent {
 			lines.push(f("muted", body[i]));
 		}
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
-		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
+		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`));
 		return lines;
 	}
 
@@ -955,7 +1014,7 @@ export class PlanOverlayComponent {
 		const end = Math.min(total, offset + page);
 		for (let i = offset; i < end; i++) lines.push(f("muted", body[i]));
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
-		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
+		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`));
 		return lines;
 	}
 
@@ -977,7 +1036,7 @@ export class PlanOverlayComponent {
 		const offset = Math.min(this.goalOffset, Math.max(0, total - 1));
 		const end = Math.min(total, offset + page);
 		for (let i = offset; i < end; i++) lines.push(f("muted", body[i]));
-		lines.push(f("dim", `  ${total} line(s) · ↑/↓ j/k pgup/pgdn scroll · esc/q back`));
+		lines.push(f("dim", `  ${total} line(s) · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`));
 		return lines;
 	}
 

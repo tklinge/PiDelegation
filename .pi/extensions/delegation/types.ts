@@ -36,7 +36,7 @@ export interface Task {
 	failureReason: FailureReason;
 	/** graceful-finish: done at/over the hard context ceiling but with a valid final report. */
 	overBudget?: boolean;
-	/** ≤ digestCapBytes. From report `### Digest` (or derived — see digestDerived). */
+	/** ≤ digestCapBytes, plus a short "[truncated: N bytes removed]" marker when capped (AUDIT U8). From report `### Digest` (or derived — see digestDerived). */
 	digest?: string;
 	/** True when the executor had to fall back (worker omitted `### Digest`). */
 	digestDerived?: boolean;

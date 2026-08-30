@@ -537,7 +537,10 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 
 function nextStepNudge(plan: Plan): string {
 	const done = plan.tasks.filter((t) => t.status === "done").length;
-	return `Plan ${plan.id} active: ${plan.outlook.length} outlook item(s), ${done}/${plan.tasks.length} task(s) done, 0 running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying.`;
+	// count, don't hard-code: pi can run sibling tool calls concurrently, so a
+	// plan_status/set_outlook may legitimately observe a running task (AUDIT U16)
+	const running = plan.tasks.filter((t) => t.status === "running").length;
+	return `Plan ${plan.id} active: ${plan.outlook.length} outlook item(s), ${done}/${plan.tasks.length} task(s) done, ${running} running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying.`;
 }
 
 /**
@@ -566,7 +569,9 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	lines.push(`changed files: ${t.changedFiles?.length ? t.changedFiles.join(", ") : "none"}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
 	if (t.reportPath) lines.push(`report: ${t.reportPath}`);
-	if (t.sessionPath) lines.push(`worker session: ${t.sessionPath} (resume with resumeTaskId="${t.id}")`);
+	// resume hint only when the resume guard (IS_RESUMABLE_TASK) will accept it —
+	// a plain done task's session is not resumable (AUDIT U6)
+	if (t.sessionPath) lines.push(`worker session: ${t.sessionPath}${IS_RESUMABLE_TASK(t) ? ` (resume with resumeTaskId="${t.id}")` : ""}`);
 	if (t.overBudget) {
 		lines.push(
 			`Over budget: peak ${t.peakContextTokens} exceeded the ceiling — the report may be incomplete: accept it, or resume via resumeTaskId="${t.id}".`,
@@ -799,7 +804,7 @@ function registerTools(pi: ExtensionAPI): void {
 			const existing = sf ? listRecoverablePlans().find((p) => p.ownerSession === sf) : undefined;
 			if (existing) {
 				throw new Error(
-					`This session already owns active plan ${existing.id} — advance it with plan_status / dispatch_task (one active plan per session, DESIGN.md §6.4).`,
+					`This session already owns active plan ${existing.id} — advance it with plan_status / dispatch_task (one active plan per session).`,
 				);
 			}
 			const repo = params.repo ? path.resolve(ctx.cwd, params.repo) : ctx.cwd;
@@ -853,7 +858,7 @@ function registerTools(pi: ExtensionAPI): void {
 				Type.Array(Type.String(), { description: 'Task ids whose full report.md to attach (e.g. ["t1"])' }),
 			),
 			resumeTaskId: Type.Optional(
-				Type.String({ description: 'Resume a failed/interrupted/cancelled task (e.g. "t2") with its worker session' }),
+				Type.String({ description: 'Resume a failed/interrupted/cancelled task, or a done task that finished over budget (e.g. "t2"), with its worker session' }),
 			),
 			contextBudgetTokens: Type.Optional(
 				Type.Number({ description: "Per-task context HARD-ceiling override (graceful-abort threshold; precedence: dispatch param > profile > global; the wrap-up nudge fires once at 75% of the effective budget)" }),
@@ -867,7 +872,7 @@ function registerTools(pi: ExtensionAPI): void {
 			const plan = getActivePlan();
 			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
 			if (isBusy(plan.id)) {
-				throw new Error(`Plan ${plan.id} already has a running task — wait for it to finish (serial execution, DESIGN.md §4).`);
+				throw new Error(`Plan ${plan.id} already has a running task — wait for it to finish (serial execution).`);
 			}
 			const cfg = loadConfig(plan.repo);
 
@@ -1291,7 +1296,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 			},
 		});
 		if (isBusy(plan.id)) {
-			emit(ctx, `Plan ${plan.id} already has a running task — wait for it to finish (DESIGN.md §4).`);
+			emit(ctx, `Plan ${plan.id} already has a running task — wait for it to finish (serial execution).`);
 			return;
 		}
 		// sanitize the session file before resume (same guard as

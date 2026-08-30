@@ -256,6 +256,16 @@ let planId;
 	}
 	check("dispatch-resume-unknown", /unknown task "t9"/.test(threw ?? ""), threw ?? "no throw");
 
+	// U5: the parameter description must name the guard's FULL resumable set —
+	// a done (over budget) task is resumable, and the description used to omit it
+	{
+		const desc = tools.dispatch_task.parameters?.properties?.resumeTaskId?.description ?? "";
+		check(
+			"dispatch-resume-desc-overbudget", desc.includes("failed/interrupted/cancelled") && /done task that finished over budget/.test(desc),
+			desc,
+		);
+	}
+
 	// attachReports byte-overflow rejection (§7.3): craft a task with a report
 	// larger than maxAttachedReportBytes (32KB default) on disk
 	{
@@ -633,6 +643,13 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 			(captured?.missionPrompt ?? "").includes("I finished part one."),
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("restored")) ?? (captured?.missionPrompt ?? "").slice(0, 100),
 	);
+	// U15: per-status preamble grammar — t1 was failed (not "continues failed task")
+	check(
+		"resume-preamble-phrasing-failed",
+		(captured?.missionPrompt ?? "").includes("This continues task t1 (previous status: failed).") &&
+			!(captured?.missionPrompt ?? "").includes("continues failed task"),
+		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("This continues")) ?? "(none)",
+	);
 	check("resume-task-done", new1.status === "done", new1.status);
 	// the executor stamped a liveness heartbeat while the task ran
 	check("resume-task-heartbeat", Number.isFinite(Date.parse(new1.heartbeatAt ?? "")), new1.heartbeatAt ?? "(none)");
@@ -652,6 +669,35 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 			!(captured?.missionPrompt ?? "").includes("Its session history is restored"),
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("fresh re-run")) ?? (captured?.missionPrompt ?? "").slice(0, 100),
 	);
+	// U15: per-status preamble grammar — t2 was interrupted
+	check(
+		"resume-preamble-phrasing-interrupted",
+		(captured?.missionPrompt ?? "").includes("This continues task t2 (previous status: interrupted).") &&
+			!(captured?.missionPrompt ?? "").includes("continues interrupted task"),
+		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("This continues")) ?? "(none)",
+	);
+
+	// U15: ALL four resumable statuses get grammatical phrasing (unit level —
+	// buildMissionPrompt is the single source of the preamble line)
+	{
+		const promptsMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
+		for (const [status, expectLine] of [
+			["failed", "This continues task t2 (previous status: failed)."],
+			["interrupted", "This continues task t2 (previous status: interrupted)."],
+			["cancelled", "This continues task t2 (previous status: cancelled)."],
+			["done", "This continues task t2 (previous status: done, over budget)."],
+		]) {
+			const mp = promptsMod.buildMissionPrompt({
+				taskId: "t3", title: "T", mission: "m",
+				workingState: { resumedTaskId: "t2", resumedTaskStatus: status },
+			});
+			check(
+				`resume-preamble-status:${status}`,
+				mp.includes(expectLine) && !mp.includes(`continues ${status} task`) && !mp.includes("continues previously"),
+				mp.split("\n").find((l) => l.includes("This continues")) ?? "(none)",
+			);
+		}
+	}
 
 	// non-resume dispatch is unchanged: fresh session file for its own task id
 	// (repo restored to clean so the preamble carries no git block)
@@ -721,6 +767,13 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		resG.content[0].text.includes("(over budget)") && resG.content[0].text.includes("resume via resumeTaskId"),
 		resG.content[0].text.split("\n").slice(0, 2).join(" | "),
 	);
+	// U6: the session-line resume hint IS offered for a done (over budget) task —
+	// the resume guard accepts it
+	check(
+		"resume-hint-overbudget-offered",
+		resG.content[0].text.includes(`worker session: ${gtask.sessionPath} (resume with resumeTaskId="${gtask.id}")`),
+		resG.content[0].text.split("\n").find((l) => l.startsWith("worker session")) ?? "(none)",
+	);
 	// plan_status task lines flag the done task that finished over budget
 	const psG = await tools.plan_status.execute("tg1ps", {}, new AbortController().signal, () => {}, fakeCtx);
 	const psGText = psG.content[0].text;
@@ -735,7 +788,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		lastCfg = opts.config;
 		return ceilingResult("");
 	};
-	await tools.dispatch_task.execute("tg2", { mission: "graceful g2", title: "Graceful g2" }, new AbortController().signal, () => {}, fakeCtx);
+	const resF = await tools.dispatch_task.execute("tg2", { mission: "graceful g2", title: "Graceful g2" }, new AbortController().signal, () => {}, fakeCtx);
 	const ftask = readPlan(secondPlanId).tasks.at(-1);
 	check(
 		"graceful-finish-empty-report-failed",
@@ -750,6 +803,12 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 			frep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
 		);
 	}
+	// U6: the session-line resume hint IS offered for a failed task — the guard accepts it
+	check(
+		"resume-hint-failed-offered",
+		resF.content[0].text.includes(`worker session: ${ftask.sessionPath} (resume with resumeTaskId="${ftask.id}")`),
+		resF.content[0].text.split("\n").find((l) => l.startsWith("worker session")) ?? "(none)",
+	);
 
 	// (c) an over-budget done task is resumable; a plain done task is not
 	workerMod.runWorker = async (opts) => {
@@ -770,6 +829,16 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		"resume-plain-done-still-throws",
 		/only failed\/interrupted\/cancelled/.test(threw ?? ""),
 		threw ?? "no throw",
+	);
+	// U6: a PLAIN done task is NOT offered a resume hint — the guard would reject it
+	const resPlain = await tools.dispatch_task.execute("tg6", { mission: "graceful g6", title: "Graceful g6" }, new AbortController().signal, () => {}, fakeCtx);
+	const plainTask = readPlan(secondPlanId).tasks.at(-1);
+	check(
+		"resume-hint-plain-done-absent",
+		plainTask.status === "done" && plainTask.overBudget !== true &&
+			resPlain.content[0].text.includes(`worker session: ${plainTask.sessionPath}`) &&
+			!resPlain.content[0].text.includes("resume with resumeTaskId="),
+		resPlain.content[0].text.split("\n").find((l) => l.startsWith("worker session")) ?? "(none)",
 	);
 
 	// (d) effective-budget precedence: dispatch param > profile > global
@@ -980,6 +1049,61 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	check("mission-prompt-cap-default", defPrompt.includes("full report ≤ 8KB"), defPrompt.split("\n").find((l) => l.includes("full report")) ?? "");
 	const bigPrompt = buildMissionPrompt({ taskId: "t9", title: "T", mission: "m", reportCapBytes: 16384 });
 	check("mission-prompt-cap-custom", bigPrompt.includes("full report ≤ 16KB") && !bigPrompt.includes("≤ 8KB"), bigPrompt.split("\n").find((l) => l.includes("full report")) ?? "");
+
+	// U8: capToBytes truncation carries an in-text marker with the byte count
+	const { capToBytes } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
+	{
+		const [same, zero] = capToBytes("abc", 100);
+		check("cap-bytes-untouched", same === "abc" && zero === 0 && !same.includes("truncated"), `${JSON.stringify(same)} / ${zero}`);
+		const [capped, removed] = capToBytes("a".repeat(500), 100);
+		check(
+			"cap-bytes-marker", removed === 400 && capped.startsWith("a".repeat(100)) && capped.includes(`[truncated: ${removed} bytes removed]`),
+			capped.slice(-50),
+		);
+		// multi-byte boundary: é is 2 bytes/char — 400 bytes total, cap 100 → cut at
+		// exactly 50 chars, 300 removed, no split surrogate/byte at the boundary
+		const [c2, r2] = capToBytes("é".repeat(200), 100);
+		check(
+			"cap-bytes-multibyte", r2 === 300 && c2.startsWith("é".repeat(50)) && c2.indexOf("\n") === 50 && c2.includes(`[truncated: ${r2} bytes removed]`),
+			`removed=${r2} tail=${JSON.stringify(c2.slice(-40))}`,
+		);
+	}
+	// U8: the digest path keeps the truncation count visible (marker rides in the digest)
+	const { extractReport } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const smallCfg = { reportCapBytes: 8192, digestCapBytes: 64 };
+	{
+		// explicit `### Digest` section, longer than the digest cap
+		const { digest, digestDerived } = extractReport("### Digest\n" + "x".repeat(200), smallCfg);
+		check(
+			"cap-digest-section-marker", !digestDerived && /\[truncated: \d+ bytes removed\]/.test(digest) && digest.includes("[truncated: 136 bytes removed]"),
+			digest.slice(-45),
+		);
+		// derived digest (no `### Digest` section) is capped with the marker too
+		const { digest: d2, digestDerived: dd2 } = extractReport("word ".repeat(100), smallCfg);
+		check("cap-digest-derived-marker", dd2 && /\[truncated: \d+ bytes removed\]/.test(d2), d2.slice(-45));
+	}
+}
+
+// ---------------------------------------------------------------- P8: protocol/mission requirement dedupe (AUDIT U7)
+//
+// Owner decision: the report FORMAT stays in BOTH copies (recency helps local
+// models), but the requirement BULLETS are single-sourced (WORKER_REQUIREMENTS)
+// and must render identically in the system protocol and the mission. This is
+// the regression guard: if either call site drifts back to its own wording, the
+// joined shared text stops appearing verbatim in one of the two rendered copies.
+{
+	const prompts = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
+	const { workerProtocol, buildMissionPrompt, WORKER_REQUIREMENTS, REPORT_FORMAT } = prompts;
+	const cfg = { contextBudgetTokens: 131072, reportCapBytes: 8192 };
+	const proto = workerProtocol(cfg);
+	const mission = buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", reportCapBytes: 8192 });
+	const bullets = WORKER_REQUIREMENTS.join("\n");
+	check("p8-bullets-single-sourced-protocol", proto.includes(bullets), proto.split("\n").slice(0, 8).join(" | ").slice(0, 200));
+	check("p8-bullets-single-sourced-mission", mission.includes(bullets), mission.split("\n").filter((l) => l.startsWith("- ")).join(" | ").slice(0, 200));
+	// the old drifted wording must be gone from both copies
+	check("p8-no-drifted-temp-files-variant", !proto.includes("temp files: /tmp") && !mission.includes("temp files: /tmp"), "");
+	// the report format is kept in BOTH (owner decision — recency)
+	check("p8-format-kept-in-both", proto.includes(REPORT_FORMAT) && mission.includes(REPORT_FORMAT), "");
 }
 
 // ---------------------------------------------------------------- heartbeat liveness + recovery scan
@@ -1245,7 +1369,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		out = comp.render(160).join("\n");
 		check(
 			"overlay-feedback-submitted",
-			JSON.stringify(fb) === JSON.stringify(["hi"]) && !out.includes("feedback>") && out.includes("f feedback · esc close"),
+			JSON.stringify(fb) === JSON.stringify(["hi"]) && !out.includes("feedback>") && out.includes("f feedback · ctrl-c/esc close"),
 			JSON.stringify(fb) + " / hint: " + (out.split("\n").pop() ?? "").slice(0, 80),
 		);
 		// esc cancels input WITHOUT closing the overlay and without sending
@@ -2034,8 +2158,15 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 			check("iw-task-running-on-disk", stamped, "task never reached running on disk");
 
 			// concurrent writer (sibling tool call): set_outlook from a FRESH read
-			await tools.set_outlook.execute("iw3", { titles: ["survivor"] }, sig, () => {}, ctxA);
+			const outlookRes = await tools.set_outlook.execute("iw3", { titles: ["survivor"] }, sig, () => {}, ctxA);
 			check("iw-outlook-fresh-write-landed", JSON.stringify(readPlan(planIdA).outlook) === JSON.stringify(["survivor"]), JSON.stringify(readPlan(planIdA).outlook));
+			// U16: the nudge counts the actually-running task (sibling-call scenario) —
+			// the gated dispatch stamped its task running on disk before this call
+			check(
+				"nudge-counts-running-task",
+				outlookRes.content[0].text.includes("1 running") && !outlookRes.content[0].text.includes("0 running"),
+				outlookRes.content[0].text.split("\n").pop(),
+			);
 
 			// the executor's 10s heartbeat tick fires while its snapshot is stale
 			const tick = cap.hb();

@@ -95,14 +95,17 @@ const COLS = 80;
 const ROWS = 30;
 const PAGE = Math.max(4, Math.min(40, ROWS - 8)); // 22
 
-/** Overlay with a controllable snapshot. */
+/** Overlay with a controllable snapshot. Tracks done() calls and feedback sends. */
 function mkOverlay(snap) {
 	let current = snap;
+	let doneCalls = 0;
+	const sent = [];
 	const ov = new PlanOverlayComponent({
 		tui: { requestRender() {}, terminal: { columns: COLS, rows: ROWS } },
 		theme: { fg: (_c, t) => t, bold: (t) => t },
-		done() {},
+		done() { doneCalls++; },
 		getSnapshot: () => current,
+		sendFeedback: (t) => { sent.push(t); },
 	});
 	return {
 		ov,
@@ -112,6 +115,10 @@ function mkOverlay(snap) {
 		out() {
 			return ov.render(COLS);
 		},
+		done() {
+			return doneCalls;
+		},
+		sent,
 	};
 }
 
@@ -295,6 +302,205 @@ function writeSession(p, texts, startIdx = 0) {
 	const out = h.out();
 	const body = out.slice(1, -1);
 	check("fallback-empty-transcript-uses-buffer", JSON.stringify(body) === JSON.stringify(["early line"]), JSON.stringify(body));
+	h.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 5. key table (ctrl-a / ctrl-e / ctrl-c)
+
+{
+	// Report pager with 50 lines: scroll down, then test home/end/ctrl-c
+	const task = { id: "t1", title: "key table", status: "done", mission: "m" };
+	const reportPath = path.join(tmpHome, ".pi", "plans", plan.id, "tasks", "t1", "report.md");
+	fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+	const lines = Array.from({ length: 50 }, (_, i) => `line ${String(i).padStart(2, "0")} ` + "x".repeat(50));
+	fs.writeFileSync(reportPath, lines.join("\n") + "\n", "utf8");
+	task.reportPath = reportPath;
+	plan.tasks = [task];
+	const h = mkOverlay(baseSnap());
+
+	// Enter report view, scroll down 5 lines
+	h.ov.handleInput("r");
+	for (let i = 0; i < 5; i++) h.ov.handleInput("j");
+	let out = h.out();
+	check("key-table-scrolled", /lines 6–/.test(out[out.length - 1]), out[out.length - 1]);
+
+	// \x01 (ctrl-a / home) → offset returns to 0
+	h.ov.handleInput("\x01");
+	out = h.out();
+	check("key-table-ctrl-a-home", /lines 1–/.test(out[out.length - 1]), out[out.length - 1]);
+
+	// \x05 (ctrl-e / end) → full last page (window top = max(0, total - page))
+	h.ov.handleInput("\x05");
+	out = h.out();
+	const mEnd = /lines (\d+)–(\d+) of (\d+)/.exec(out[out.length - 1]);
+	check("key-table-ctrl-e-reaches-end", mEnd !== null && +mEnd[2] === +mEnd[3], out[out.length - 1]);
+	// Full last page: first visible line = max(1, total - page + 1)
+	if (mEnd) {
+		const total = +mEnd[3];
+		const expectedTop = Math.max(1, total - PAGE + 1);
+		check("key-table-ctrl-e-full-last-page", +mEnd[1] === expectedTop, `total=${total}, expected top=${expectedTop}, got ${mEnd[1]}`);
+	}
+
+	// \x03 (ctrl-c) in sub-view → back to main
+	h.ov.handleInput("\x03");
+	out = h.out();
+	check("key-table-ctrl-c-subview-back", out.some((l) => l.includes("TASKS")), out.slice(0, 2).join(" | "));
+
+	// \x03 (ctrl-c) in main → done() called
+	h.ov.handleInput("\x03");
+	check("key-table-ctrl-c-main-done", h.done() > 0, `done calls: ${h.done()}`);
+
+	h.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 6. end uniformity (report / mission / goal)
+
+{
+	const task = { id: "t1", title: "end test", status: "done", mission: ("m ".repeat(30) + " ").repeat(10).trim() };
+	const reportPath = path.join(tmpHome, ".pi", "plans", plan.id, "tasks", "t1", "report.md");
+	fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+	fs.writeFileSync(reportPath, Array.from({ length: 45 }, (_, i) => `r${String(i).padStart(2, "0")} ` + "y".repeat(60)).join("\n") + "\n", "utf8");
+	task.reportPath = reportPath;
+	plan.tasks = [task];
+	plan.goal = Array.from({ length: 40 }, (_, i) => `goal line ${String(i).padStart(2, "0")} ` + "z".repeat(50)).join(" ");
+	const h = mkOverlay(baseSnap());
+
+	// Report pager: from top, one end → full last page
+	h.ov.handleInput("r");
+	h.ov.handleInput("\x05");
+	let out = h.out();
+	let m = /lines (\d+)–(\d+) of (\d+)/.exec(out[out.length - 1]);
+	check("end-uniform-report", m !== null && +m[1] === Math.max(1, +m[3] - PAGE + 1), out[out.length - 1]);
+	h.ov.handleInput("\x03"); // back to main
+
+	// Mission pager: from top, one end → full last page
+	h.ov.handleInput("m");
+	h.ov.handleInput("\x05");
+	out = h.out();
+	m = /lines (\d+)–(\d+) of (\d+)/.exec(out[out.length - 1]);
+	check("end-uniform-mission", m !== null && +m[1] === Math.max(1, +m[3] - PAGE + 1), out[out.length - 1]);
+	h.ov.handleInput("\x03");
+
+	// Goal pager: from top, one end → body shows the LAST page (goal footer uses
+	// "N line(s)" format, not "lines X–Y of Z", so verify via body content).
+	const goalTop = h.out().slice(1, -1).find((l) => l.includes("goal line 00"));
+	h.ov.handleInput("g");
+	check("end-uniform-goal-entered", goalTop !== undefined, "goal line 00 not visible at top");
+	h.ov.handleInput("\x05");
+	out = h.out();
+	const goalBody = out.slice(1, -1);
+	check("end-uniform-goal-top-gone", !goalBody.some((l) => l.includes("goal line 00")), "goal line 00 still visible after end");
+	check("end-uniform-goal-bottom-shown", goalBody.some((l) => l.includes("goal line 39")), "goal line 39 not visible after end");
+
+	h.ov.dispose();
+	plan.goal = "test goal"; // restore
+}
+
+// ---------------------------------------------------------------- 7. wrapText CJK / emoji
+
+{
+	// 100-CJK-char whitespace-free token at width 80: each CJK char = 2 cells → 200 cells total.
+	// hardSplit chunks by visible width (≤ 80 cells each), never breaking a code point.
+	const cjk = "漢".repeat(100);
+	const task = { id: "t1", title: "cjk", status: "done", mission: cjk };
+	plan.tasks = [task];
+	const h = mkOverlay(baseSnap());
+	h.ov.handleInput("m");
+	const out = h.out();
+	const body = out.slice(1, -1).filter((l) => l.length > 0);
+
+	// Every visible line's width ≤ COLS (80)
+	let maxW = 0;
+	for (const l of body) {
+		// Compute visible width: CJK = 2, ASCII = 1 (matches pi-tui visibleWidth for BMP)
+		let w = 0;
+		for (const ch of l) w += ch.codePointAt(0) > 0xff ? 2 : 1;
+		maxW = Math.max(maxW, w);
+	}
+	check("cjk-width-fits", maxW <= COLS, `max visible width=${maxW}`);
+
+	// Concatenating the body lines reproduces the token exactly (no spaces inserted between chunks
+	// because each chunk is exactly max-width and doesn't fit alongside the next).
+	const rejoined = body.join("");
+	check("cjk-roundtrip", rejoined === cjk, `rejoined=${rejoined.length} chars, original=${cjk.length} chars`);
+	h.ov.dispose();
+
+	// Emoji-containing over-long token: "a🎉b" × 30 (each 🎉 = U+1F389, 2 code units, 2 cells).
+	// No lone surrogates in any output line; pieces re-join to the exact token.
+	const emoji = "a\u{1F389}b".repeat(30);
+	const etask = { id: "t1", title: "emoji", status: "done", mission: emoji };
+	plan.tasks = [etask];
+	const h2 = mkOverlay(baseSnap());
+	h2.ov.handleInput("m");
+	const out2 = h2.out();
+	const body2 = out2.slice(1, -1).filter((l) => l.length > 0);
+
+	// No lone surrogates: every code point in every line is a valid standalone unit
+	let loneSurrogate = false;
+	for (const l of body2) {
+		for (let i = 0; i < l.length; i++) {
+			const cp = l.charCodeAt(i);
+			if (cp >= 0xd800 && cp <= 0xdbff) { // high surrogate
+				const next = l.charCodeAt(i + 1);
+				if (!(next >= 0xdc00 && next <= 0xdfff)) { loneSurrogate = true; break; }
+				i++; // skip low surrogate
+			} else if (cp >= 0xdc00 && cp <= 0xdfff) { loneSurrogate = true; break; }
+		}
+		if (loneSurrogate) break;
+	}
+	check("emoji-no-lone-surrogates", !loneSurrogate, "lone surrogate found in output");
+
+	// Round-trip: body lines re-join to the exact token
+	const rejoined2 = body2.join("");
+	check("emoji-roundtrip", rejoined2 === emoji, `rejoined=${rejoined2.length} chars, original=${emoji.length} chars`);
+	h2.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 8. feedback input mode (emoji / CJK / paste / controls)
+
+{
+	const h = mkOverlay(baseSnap());
+
+	// Open feedback
+	h.ov.handleInput("f");
+	let out = h.out();
+	check("input-feedback-open", out.some((l) => l.includes("feedback>")), out.filter((l) => l.includes("feedback")).join(" | "));
+
+	// Append emoji + CJK: "🎉漢"
+	h.ov.handleInput("\u{1F389}");
+	h.ov.handleInput("漢");
+	out = h.out();
+	check("input-emoji-cjk-stored", out.some((l) => l.includes("\u{1F389}漢")), out.filter((l) => l.includes("feedback")).join(" | "));
+
+	// Backspace after CJK removes exactly the CJK char (not half the emoji)
+	h.ov.handleInput("\x7f");
+	out = h.out();
+	const fbLine = out.find((l) => l.includes("feedback>")) ?? "";
+	check("input-backspace-cjk", fbLine.includes("\u{1F389}") && !fbLine.includes("漢"), fbLine.slice(0, 60));
+
+	// Backspace after emoji removes the FULL emoji (2 code units), not a lone surrogate
+	h.ov.handleInput("\x7f");
+	out = h.out();
+	const fbLine2 = out.find((l) => l.includes("feedback>")) ?? "";
+	check("input-backspace-emoji-full", !fbLine2.includes("\u{1F389}") && !/[\ud800-\udfff]/.test(fbLine2), fbLine2.slice(0, 60));
+
+	// Bracketed paste: "\x1b[200~abc\x1b[201~" appends "abc"
+	h.ov.handleInput("\x1b[200~abc\x1b[201~");
+	out = h.out();
+	const fbLine3 = out.find((l) => l.includes("feedback>")) ?? "";
+	check("input-bracketed-paste", fbLine3.includes("abc"), fbLine3.slice(0, 60));
+
+	// Raw control char \x07 is NOT stored
+	h.ov.handleInput("\x07");
+	out = h.out();
+	const fbLine4 = out.find((l) => l.includes("feedback>")) ?? "";
+	check("input-control-char-rejected", !fbLine4.includes("\x07") && fbLine4.includes("abc"), fbLine4.slice(0, 60));
+
+	// Cancel feedback (esc)
+	h.ov.handleInput("\x1b");
+	out = h.out();
+	check("input-esc-cancel", !out.some((l) => l.includes("feedback>")), "feedback still open");
+
 	h.ov.dispose();
 }
 
