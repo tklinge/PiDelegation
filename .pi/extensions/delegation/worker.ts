@@ -86,6 +86,39 @@ export const NUDGE_MESSAGE = nudgeMessage(
 export const BUDGET_STOP_MESSAGE =
 	"Stop working now. Write your final report immediately in the mandated report format: status, what is done, what remains. Do not start any new reads, edits, or tool calls.";
 
+/** Fallback kill-ladder delays used by `abort()` when the graceful RPC-abort
+ * does not settle the worker in time. SIGTERM at termMs, SIGKILL at killMs. */
+export const ABORT_KILL_DELAYS = { termMs: 10_000, killMs: 15_000 };
+
+/**
+ * Schedule the two-stage fallback kill (SIGTERM → SIGKILL) as unref'd
+ * setTimeouts. Both callbacks are guarded by try/catch (kill on a dead
+ * process is a no-op, but the guard is defensive). Returns the first timer
+ * so the caller can track it (e.g. double-abort guard).
+ */
+export function scheduleKillLadder(
+	kill: (signal: NodeJS.Signals) => void,
+	delays: { termMs: number; killMs: number } = ABORT_KILL_DELAYS,
+): NodeJS.Timeout {
+	const term = setTimeout(() => {
+		try {
+			kill("SIGTERM");
+		} catch {
+			/* already dead */
+		}
+	}, delays.termMs);
+	term.unref?.();
+	const killT = setTimeout(() => {
+		try {
+			kill("SIGKILL");
+		} catch {
+			/* already dead */
+		}
+	}, delays.killMs);
+	killT.unref?.();
+	return term;
+}
+
 interface WorkerTransportOpts {
 	cwd: string;
 	sessionPath: string;
@@ -256,22 +289,7 @@ class RpcTransport implements WorkerTransport {
 			this.send({ type: "abort" });
 		}
 		// 2) fallback: SIGTERM at +10s, SIGKILL at +15s (only if still alive)
-		this.killTimer = setTimeout(() => {
-			try {
-				if (this.running) proc.kill("SIGTERM");
-			} catch {
-				/* already dead */
-			}
-		}, 10_000);
-		this.killTimer.unref?.();
-		const killTimer2 = setTimeout(() => {
-			try {
-				proc.kill("SIGKILL");
-			} catch {
-				/* already dead */
-			}
-		}, 15_000);
-		killTimer2.unref?.();
+		this.killTimer = scheduleKillLadder(proc.kill.bind(proc));
 	}
 }
 

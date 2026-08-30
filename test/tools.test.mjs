@@ -1645,6 +1645,155 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	fs.rmSync(bbSession, { force: true });
 	fs.rmSync(bbRepo, { recursive: true, force: true });
 }
+
+// ---------------------------------------------------------------- T4a: recovery scan — mismatched starttime (live pid, wrong starttime)
+//
+// A live pid with a DIFFERENT starttime (PID-reuse simulation) must NOT be
+// killed. Read plan-store.ts:342-345: the kill path requires `sameProc` to be
+// true, but `task.status = "interrupted"` is stamped UNCONDITIONALLY after the
+// kill check. So the assertions are: process still alive, callback NOT fired,
+// but task IS marked interrupted (that is what the code does).
+{
+	const { spawn: cpSpawn } = await import("node:child_process");
+	const workerModT4 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const { isPidAlive, readProcStartTime } = workerModT4;
+	const planStoreT4 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const { recoverStalePlans } = planStoreT4;
+
+	// spawn a long-lived child; its pid is alive and has a real starttime
+	const liveProc = cpSpawn("sleep", ["300"]);
+	await new Promise((res) => setTimeout(res, 200)); // let /proc/<pid>/stat materialize
+	const livePid = liveProc.pid;
+	const realStart = readProcStartTime(livePid);
+	check("t4a-live-proc-alive", isPidAlive(livePid), `pid ${livePid} alive`);
+	check("t4a-real-starttime-read", typeof realStart === "string" && realStart.length > 0, String(realStart));
+
+	// MUTATE the starttime: a different string (simulate PID reuse)
+	const mutatedStart = String(parseInt(realStart, 10) + 1);
+	check("t4a-starttime-mutated", mutatedStart !== realStart, `real=${realStart} mutated=${mutatedStart}`);
+
+	// write a fake plan: running task with the live pid but WRONG starttime
+	const t4aPlanId = "t4a-mismatch-test";
+	const nowMsT4 = Date.now();
+	const isoT4 = (msAgo) => new Date(nowMsT4 - msAgo).toISOString();
+	const dir = path.join(tmpHome, ".pi", "plans", t4aPlanId);
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(
+		path.join(dir, "plan.json"),
+		JSON.stringify({
+			id: t4aPlanId, version: 1, goal: "T4a mismatch", repo: scratchRepo,
+			createdAt: isoT4(7200_000), updatedAt: isoT4(1000), status: "active",
+			outlook: [],
+			tasks: [{ id: "t1", title: "mismatch task", mission: "m", attachedReports: [], status: "running", failureReason: null, heartbeatAt: isoT4(60_000), pid: livePid, pidStartTime: mutatedStart }],
+		}, null, 2) + "\n",
+	);
+
+	// run the scan; track orphan-killed callback
+	const killedT4 = [];
+	const changedT4 = recoverStalePlans(nowMsT4, 30_000, (info) => killedT4.push(info));
+
+	// assertions:
+	// 1) the live process is STILL ALIVE (not killed — starttime mismatch defeats the kill)
+	check("t4a-proc-still-alive", isPidAlive(livePid), `pid ${livePid} should still be alive after scan`);
+	// 2) the orphan-killed callback was NOT fired
+	check("t4a-no-kill-callback", killedT4.length === 0, `killed=${JSON.stringify(killedT4)}`);
+	// 3) the task IS marked interrupted (plan-store.ts:343 stamps it unconditionally)
+	const t4aPlan = JSON.parse(fs.readFileSync(path.join(dir, "plan.json"), "utf8"));
+	check("t4a-task-interrupted", t4aPlan.tasks[0].status === "interrupted", `status=${t4aPlan.tasks[0].status}`);
+	check("t4a-task-ended-stamped", !!t4aPlan.tasks[0].endedAt, `endedAt=${t4aPlan.tasks[0].endedAt}`);
+	// 4) the plan appeared in the changed list
+	check("t4a-in-changed-list", changedT4.some((p) => p.id === t4aPlanId), `changed=${changedT4.map((p) => p.id).join(",")}`);
+
+	// cleanup: kill the live child + remove the fake plan
+	try { liveProc.kill("SIGKILL"); } catch { /* already gone */ }
+	fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- T4b: scheduleKillLadder ordering (fast, no LLM)
+//
+// Spawn a child that traps SIGTERM (writes a marker file then exits).
+// Call scheduleKillLadder with short delays (200ms / 500ms). Assert: the marker
+// file exists (SIGTERM actually delivered at the first delay) and the child is
+// DEAD within ~1s total (the ladder completed). This asserts the real
+// ordering/scheduling logic in <1s. Note: abort()'s rpc-graceful-first step
+// remains drill-only (covered by m6, which needs a live model server).
+{
+	const { spawn: cpSpawn } = await import("node:child_process");
+	const workerModT4b = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const { scheduleKillLadder, ABORT_KILL_DELAYS } = workerModT4b;
+
+	// verify the exported defaults are correct
+	check("t4b-default-delays", ABORT_KILL_DELAYS.termMs === 10_000 && ABORT_KILL_DELAYS.killMs === 15_000, JSON.stringify(ABORT_KILL_DELAYS));
+
+	const markerPath = path.join(tmpHome, "t4b-TERM-marker");
+	try { fs.unlinkSync(markerPath); } catch { /* not there yet */ }
+
+	// Node child: on SIGTERM, write the marker file and stay alive (so SIGKILL is needed)
+	const child = cpSpawn(process.execPath, ["-e",
+		`const fs=require("fs");process.on("SIGTERM",()=>{fs.writeFileSync("${markerPath}","" )});setInterval(()=>{},1000);`]);
+	await new Promise((res) => setTimeout(res, 200)); // let the child start
+	check("t4b-child-alive-before", child.exitCode === null, `exitCode=${child.exitCode}`);
+
+	// call the ladder with short delays
+	const timer = scheduleKillLadder(child.kill.bind(child), { termMs: 200, killMs: 500 });
+	check("t4b-timer-returned", timer !== undefined && typeof timer.unref === "function", `timer=${typeof timer}`);
+
+	// wait for SIGKILL to fire + process to die (500ms + margin)
+	await new Promise((res) => setTimeout(res, 900));
+
+	// assertions:
+	// 1) the marker file exists — SIGTERM was actually delivered at the first delay
+	check("t4b-term-marker-exists", fs.existsSync(markerPath), `marker=${markerPath} exists=${fs.existsSync(markerPath)}`);
+	// 2) the child is DEAD — SIGKILL at the second delay killed it
+	check("t4b-child-dead", child.exitCode !== null || child.signalCode !== null, `exitCode=${child.exitCode} signalCode=${child.signalCode}`);
+
+	// cleanup
+	try { fs.unlinkSync(markerPath); } catch { /* ok */ }
+	try { child.kill("SIGKILL"); } catch { /* already dead */ }
+}
+
+// ---------------------------------------------------------------- T4c: killProcessLadder SIGKILL escalation (no LLM)
+//
+// Spawn a child that IGNORES SIGTERM (bash traps TERM, then sleeps). Call
+// killProcessLadder and measure elapsed time. The child must die by SIGKILL
+// at the ~5s deadline: elapsed >= 4500 proves the SIGTERM step was ineffective
+// (the orphan ignored it — the escalation, not the first step, is under test),
+// elapsed <= 6500 proves SIGKILL fired at the deadline. This is the only
+// branch of killProcessLadder beyond the initial SIGTERM that was previously
+// untested.
+{
+	const { spawn: cpSpawn } = await import("node:child_process");
+	const workerModT4c = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const { killProcessLadder, isPidAlive } = workerModT4c;
+
+	// Spawn an orphan that ignores SIGTERM
+	const orphan = cpSpawn("bash", ["-c", 'trap "" TERM; sleep 300']);
+	await new Promise((res) => setTimeout(res, 300)); // let bash + sleep start
+	const orphanPid = orphan.pid;
+	check("t4c-orphan-alive-before", orphanPid !== undefined && isPidAlive(orphanPid), `pid=${orphanPid} alive=${isPidAlive(orphanPid)}`);
+
+	// killProcessLadder is synchronous — it blocks up to 5s polling liveness
+	const start = Date.now();
+	const attempted = killProcessLadder(orphanPid);
+	const elapsed = Date.now() - start;
+
+	// let the event loop process the orphan's exit event so the OS reaps it
+	await new Promise((res) => setTimeout(res, 200));
+
+	// assertions:
+	// (a) the ladder attempted a kill (SIGTERM was sent, ESRCH not raised)
+	check("t4c-attempted-true", attempted === true, `attempted=${attempted}`);
+	// (b) elapsed >= 4500 proves SIGTERM was INEFFECTIVE (orphan ignored it);
+	//     elapsed <= 6500 proves SIGKILL fired at the 5s deadline
+	check("t4c-escalation-elapsed", elapsed >= 4500 && elapsed <= 6500, `elapsed=${elapsed}ms`);
+	// (c) the orphan is DEAD after the ladder (SIGKILL reaped it)
+	check("t4c-orphan-dead-after", !isPidAlive(orphanPid), `pid=${orphanPid} alive=${isPidAlive(orphanPid)}`);
+
+	// cleanup: ensure no leaked sleep 300 (killProcessLadder already sent SIGKILL,
+	// this is a belt-and-suspenders fallback for a red test)
+	try { orphan.kill("SIGKILL"); } catch { /* already dead */ }
+}
+
 // ---------------------------------------------------------------- KV-stable always-active tools (full lifecycle)
 //
 // In its own session (fresh session file): start_plan → dispatch (stubbed
