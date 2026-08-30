@@ -285,7 +285,7 @@ conductor-owned.
 | `test/tools.test.mjs` | new cases: profile resolution precedence, unknown-profile error, thinking-vs-capability validation (mock modelRegistry), back-compat (no profiles configured ⇒ inherit session, as today) |
 | `README.md` | requirements/usage notes for profiles |
 
-No new runtime deps. No pi version change (0.84.3 pin stands; `ctx.modelRegistry` and
+No new runtime deps. No pi version change (0.84.4 pin stands; `ctx.modelRegistry` and
 `pi.sendUserMessage` are available there — `sendUserMessage` to be smoke-verified in
 the first implementation step, it's newer API surface).
 

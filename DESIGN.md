@@ -609,7 +609,7 @@ end-to-end.
 
 ## 13. Known Issues
 
-1. **pi version pin.** The extension is pinned to pi 0.84.3; the worker stream
+1. **pi version pin.** The extension is pinned to pi 0.84.4; the worker stream
    parsing is verified against that version's JSON event stream and must be
    re-verified before bumping the pin (see README).
 2. **Local servers underreport `usage.totalTokens`.** The reference local
