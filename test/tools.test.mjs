@@ -19,13 +19,33 @@
  * + guards.test.mjs.
  */
 import { createRequire } from "node:module";
-import { execSync } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// ---------------------------------------------------------------- watchdog (T13b)
+// Hard per-suite wall-clock cap + section tracking. Catches async hangs
+// (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
+// and turns uncaught exceptions into a labeled, non-stack-only failure.
+const WATCHDOG_CAP_MS = 180000;
+let wdSection = "(startup)";
+let wdLastCheck = "(none)";
+let wdChecks = 0;
+let wdFailed = 0;
+const section = (name) => { wdSection = name; };
+const _watchdogTimer = setTimeout(() => {
+	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed}`);
+	process.exit(1);
+}, WATCHDOG_CAP_MS);
+process.on("uncaughtException", (e) => {
+	const msg = e && e.message ? e.message : String(e);
+	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed} :: ${msg}`);
+	process.exit(1);
+});
 
 function findJiti() {
 	const candidates = [];
@@ -42,6 +62,51 @@ function findJiti() {
 	);
 	for (const c of candidates) if (c && fs.existsSync(c)) return c;
 	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
+}
+
+// T9 locator: resolve the pi CLI entry + its package root (drives the P2 pin
+// check and the P9 spawn-smoke). `which pi` first, then the known ~/.local/bin/pi
+// symlink, then the known package dir; each is walked up to its package.json.
+// Returns { pkgRoot, version, cli } or null when pi cannot be located at all.
+function fromPiPkgRoot(pkgRoot) {
+	const pj = path.join(pkgRoot, "package.json");
+	let version = null;
+	let cli = null;
+	try {
+		const meta = JSON.parse(fs.readFileSync(pj, "utf8"));
+		version = meta.version ?? null;
+		const b = meta.bin;
+		const rel = (typeof b === "string" ? b : b && (b.pi ?? Object.values(b)[0])) || null;
+		if (rel) cli = path.join(pkgRoot, rel);
+	} catch {
+		/* unparseable package.json */
+	}
+	return { pkgRoot, version, cli };
+}
+function locatePi() {
+	const candidates = [];
+	try {
+		const piBin = execSync("which pi", { encoding: "utf8" }).trim();
+		if (piBin) candidates.push(piBin);
+	} catch {
+		/* no pi on PATH */
+	}
+	candidates.push(path.join(os.homedir(), ".local", "bin", "pi"));
+	candidates.push(path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent"));
+	for (const c of candidates) {
+		if (!c) continue;
+		let real = c;
+		try {
+			real = fs.realpathSync(c);
+		} catch {
+			/* not resolvable; keep c */
+		}
+		if (fs.existsSync(path.join(real, "package.json"))) return fromPiPkgRoot(real);
+		for (let d = path.dirname(real); d !== path.dirname(d); d = path.dirname(d)) {
+			if (fs.existsSync(path.join(d, "package.json"))) return fromPiPkgRoot(d);
+		}
+	}
+	return null;
 }
 
 const { createJiti } = await import(new URL(`file://${findJiti()}`).href);
@@ -98,6 +163,7 @@ const jiti = createJiti(import.meta.url, {
 const { default: registerExtension } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "index.ts"));
 
 // ---------------------------------------------------------------- fakes
+section("fakes");
 
 const scratchRepo = path.join(tmpHome, "scratch-repo");
 fs.mkdirSync(scratchRepo, { recursive: true });
@@ -174,12 +240,91 @@ registerExtension(fakePi);
 for (const h of eventHandlers.session_start ?? []) await h({}, fakeCtx);
 
 // ---------------------------------------------------------------- checks
+section("checks (lifecycle)");
 
 let failures = 0;
 const check = (name, cond, extra = "") => {
 	console.log(`${cond ? "PASS" : "FAIL"} ${name}${extra ? ` — ${extra}` : ""}`);
 	if (!cond) failures++;
+	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
 };
+
+// ---------------------------------------------------------------- P2: pi version pin-check (T9 locator)
+section("p2-pin-check");
+{
+	const PI_PIN = "0.84.3";
+	const pi = locatePi();
+	const installed = pi ? pi.version : null;
+	const ok = pi != null && installed === PI_PIN;
+	check(
+		"pi-pin-matches",
+		ok,
+		ok
+			? `installed pi ${installed} == pinned ${PI_PIN}`
+			: pi == null
+				? "no pi package.json version found by locator — re-run the four no-LLM suites + load check on the installed pi, then update PI_PIN here and the doc pins (README/DESIGN/RESEARCH)"
+				: `installed pi ${installed} != pinned ${PI_PIN} — re-run the four no-LLM suites + load check on ${installed}, then update PI_PIN here and the doc pins (README/DESIGN/RESEARCH)`,
+	);
+}
+
+// ---------------------------------------------------------------- P9: spawn-smoke (bogus model) — T9 locator + real pi child
+section("p9-spawn-smoke");
+{
+	const P9_TIMEOUT_MS = 30000; // hard cap; bogus-model pi exits in <1s, this is belt-and-braces
+	const pi = locatePi();
+	if (!pi || !pi.cli) {
+		console.log("SKIP p9-spawn-smoke — pi CLI could not be located on this machine");
+	} else {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-p9-"));
+		const session = path.join(tmp, "sess.jsonl");
+		fs.writeFileSync(session, "");
+		let pid = null;
+		let code = null;
+		let writeThrew = false;
+		let killedByTimeout = false;
+		const child = spawn(process.execPath, [pi.cli, "--mode", "rpc", "--session", session, "--model", "bogus/p9-no-such-model"], {
+			cwd: tmp,
+			shell: false,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		pid = child.pid ?? null;
+		child.stdout.on("data", () => {}); // drain
+		child.stderr.on("data", () => {}); // drain
+		child.stdin.on("error", () => {}); // EPIPE when the bogus-model pi exits early — never throw
+		child.on("error", () => {}); // spawn error — never uncaught
+		const killer = setTimeout(() => {
+			killedByTimeout = true;
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				/* gone */
+			}
+		}, P9_TIMEOUT_MS);
+		const exited = new Promise((resolve) => {
+			child.on("close", (c) => {
+				code = c;
+				clearTimeout(killer);
+				resolve();
+			});
+		});
+		try {
+			child.stdin.write(JSON.stringify({ type: "prompt", message: "p9 smoke" }) + "\n");
+		} catch {
+			writeThrew = true;
+		}
+		await exited;
+		check("p9-spawn-pid", typeof pid === "number" && pid > 0, `pid=${pid}`);
+		check("p9-spawn-exited-in-time", !killedByTimeout, `killedByTimeout=${killedByTimeout} code=${code}`);
+		check("p9-spawn-exit-code-is-number", typeof code === "number", `code=${code} type=${typeof code}`);
+		check(
+			"p9-spawn-exit-nonzero",
+			typeof code === "number" && code !== 0,
+			`code=${code} (observed: bogus model → pi exits 1, "Model ... not found" on stderr, no stdout)`,
+		);
+		check("p9-spawn-write-did-not-throw", !writeThrew, writeThrew ? "stdin.write threw" : "write ok");
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+}
 
 const readPlan = (id) => JSON.parse(fs.readFileSync(path.join(tmpHome, ".pi", "plans", id, "plan.json"), "utf8"));
 let secondPlanId = null;
@@ -342,6 +487,7 @@ let planId;
 }
 
 // ---------------------------------------------------------------- /plan overlay + rendering checks
+section("/plan overlay + rendering");
 
 // ui module (same jiti instance → same module cache as index.ts)
 const ui = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "ui.ts"));
@@ -572,6 +718,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 // ---------------------------------------------------------------- resumeTaskId session continuity (DESIGN.md §5.3)
+section("resumeTaskId continuity");
 //
 // Fake transport: swap runWorker on the worker module for a capture-only stub
 // (same jiti instance → same module cache as index.ts), then drive dispatch_task
@@ -719,6 +866,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 // ---------------------------------------------------------------- graceful-finish at the hard ceiling
+section("graceful-finish");
 //
 // Same runWorker-swap harness: the worker module is stubbed to report a stop at
 // the context ceiling; the executor's reclassification to done+overBudget (and
@@ -1480,6 +1628,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	check("plan-status-profile", t0Line.includes(` · coder`), t0Line.slice(0, 120));
 }
 // ---------------------------------------------------------------- interruption resilience (R1–R4, no LLM)
+section("interruption resilience");
 //
 // (a) /proc liveness helpers sanity; (b) R1 REAL orphan kill of a throwaway
 // `sleep 300`; (c) R1 back-compat: no pid (old plan) / dead pid → interrupted,
@@ -1753,6 +1902,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 // ---------------------------------------------------------------- T4c: killProcessLadder SIGKILL escalation (no LLM)
+section("T4c killProcessLadder");
 //
 // Spawn a child that IGNORES SIGTERM (bash traps TERM, then sleeps). Call
 // killProcessLadder and measure elapsed time. The child must die by SIGKILL
@@ -1795,6 +1945,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 // ---------------------------------------------------------------- KV-stable always-active tools (full lifecycle)
+section("KV-stable always-active");
 //
 // In its own session (fresh session file): start_plan → dispatch (stubbed
 // worker) → complete_plan. The extension must NEVER call setActiveTools
@@ -2214,6 +2365,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 // ---------------------------------------------------------------- plan-state integrity (C1/C2/C10/D7, T1/T2)
+section("plan-state integrity");
 //
 // (a) TWO-WRITER (T1): a dispatch holds a plan snapshot while a concurrent
 // set_outlook writes from a fresh read; the executor's heartbeat tick and
@@ -2642,6 +2794,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 // ---------------------------------------------------------------- C7: worker spawn rejection → task failed + report + clean result
+section("C7 worker spawn rejection");
 {
 	const workerModC7 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
 	const realRunWorkerC7 = workerModC7.runWorker;
@@ -2676,6 +2829,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 // ---------------------------------------------------------------- C9: sendPlanFeedback rejection → no unhandled rejection + fallback
+section("C9 sendPlanFeedback rejection");
 {
 	// stub sendUserMessage to throw
 	const origSendUserMessage = fakePi.sendUserMessage;
@@ -2719,6 +2873,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 }
 
 // ---------------------------------------------------------------- cleanup
+section("cleanup");
 
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);
 fs.rmSync(tmpHome, { recursive: true, force: true });

@@ -15,6 +15,26 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+// ---------------------------------------------------------------- watchdog (T13b)
+// Hard per-suite wall-clock cap + section tracking. Catches async hangs
+// (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
+// and turns uncaught exceptions into a labeled, non-stack-only failure.
+const WATCHDOG_CAP_MS = 180000;
+let wdSection = "(startup)";
+let wdLastCheck = "(none)";
+let wdChecks = 0;
+let wdFailed = 0;
+const section = (name) => { wdSection = name; };
+const _watchdogTimer = setTimeout(() => {
+	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed}`);
+	process.exit(1);
+}, WATCHDOG_CAP_MS);
+process.on("uncaughtException", (e) => {
+	const msg = e && e.message ? e.message : String(e);
+	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed} :: ${msg}`);
+	process.exit(1);
+});
+
 function findJiti() {
 	const candidates = [];
 	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
@@ -102,9 +122,11 @@ let failures = 0;
 const check = (name, cond, extra = "") => {
 	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`);
 	if (!cond) failures++;
+	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
 };
 
 // 1. loop detector: 5× identical consecutive calls → loop_detected + abort
+section("1. loop-detector");
 {
 	const t = new FakeTransport([
 		{ type: "session", sessionId: "s1" },
@@ -123,6 +145,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 2. loop reset: alternating / different-args calls never trip
+section("2. loop-reset");
 {
 	const t = new FakeTransport([
 		toolStart({ command: "ls" }),
@@ -140,6 +163,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 3. context watchdog: totalTokens > budget → context_budget_exceeded
+section("3. context-watchdog");
 {
 	const t = new FakeTransport([
 		{ type: "turn", turns: 1, finalText: "x", usage: usage(50000) },
@@ -154,6 +178,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 4. turn cap: 3 assistant messages with maxTurns=2 → max_turns
+section("4. turn-cap");
 {
 	const evs = [];
 	for (let i = 0; i < 3; i++) evs.push({ type: "turn", turns: 1, finalText: `m${i}`, usage: usage(1000) });
@@ -163,6 +188,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 5. user abort (signal) → failureReason "aborted", transport aborted
+section("5. user-abort");
 {
 	const ac = new AbortController();
 	const t = new FakeTransport([{ type: "text_delta", text: "start" }]); // no exit on its own
@@ -177,6 +203,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 6. clean completion: finalText from message_end authoritative, usage summed
+section("6. clean-completion");
 {
 	const t = new FakeTransport([
 		{ type: "text_delta", text: "partial" },
@@ -196,6 +223,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 7. process error: non-zero exit → error
+section("7. process-error");
 {
 	const t = new FakeTransport([]);
 	const p = runWorker({ ...base, transport: t });
@@ -205,6 +233,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 8. no-usage turn counting: assistant message_end with text but NO provider
+section("8. no-usage-turn-counting");
 // usage still counts as a turn (turns:1, usage undefined) and trips max_turns
 {
 	const parsed = parseMessageEnd({
@@ -242,6 +271,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 9. capDiffstat: short text unchanged; long text capped (lines/bytes) with marker
+section("9. capDiffstat");
 {
 	const short = "a.ts | 1 +\nb.ts | 2 -";
 	check("capdiffstat-short-unchanged", capDiffstat(short) === short, capDiffstat(short));
@@ -258,6 +288,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 10. git-state recording (DESIGN.md §10): real git repos in /tmp, no LLM
+section("10. git-state-recording");
 {
 	const makeRepo = (withCommit = true) => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-git-"));
@@ -334,6 +365,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 11. thinking stream: thinking_delta events stream the ACTUAL thinking
+section("11. thinking-stream");
 // text into the live tail with a `◆ ` prefix (mirroring the text-delta path);
 // the old `… thinking` placeholder must be gone on this path; text deltas
 // keep working alongside. The ~1s emit throttle is real-time, so events are
@@ -402,6 +434,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 12. two-tier context watchdog (graceful-finish rule, part 1)
+section("12. two-tier-context-watchdog");
 
 // 12a. 75% nudge does not abort: one nudge, clean finish (budget 128000 → nudgeAt 96000)
 {
@@ -575,6 +608,7 @@ const check = (name, cond, extra = "") => {
 }
 
 // 13. legacy config key: an old config file still carrying the removed warn-tier
+section("13. legacy-config-key");
 // key must load harmlessly (key built at RUNTIME so a repo-wide grep stays clean)
 {
 	const legacyKey = ["context", "Warn", "Tokens"].join("");

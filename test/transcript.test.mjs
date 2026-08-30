@@ -14,6 +14,26 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+// ---------------------------------------------------------------- watchdog (T13b)
+// Hard per-suite wall-clock cap + section tracking. Catches async hangs
+// (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
+// and turns uncaught exceptions into a labeled, non-stack-only failure.
+const WATCHDOG_CAP_MS = 180000;
+let wdSection = "(startup)";
+let wdLastCheck = "(none)";
+let wdChecks = 0;
+let wdFailed = 0;
+const section = (name) => { wdSection = name; };
+const _watchdogTimer = setTimeout(() => {
+	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed}`);
+	process.exit(1);
+}, WATCHDOG_CAP_MS);
+process.on("uncaughtException", (e) => {
+	const msg = e && e.message ? e.message : String(e);
+	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed} :: ${msg}`);
+	process.exit(1);
+});
+
 function findJiti() {
 	const candidates = [];
 	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
@@ -47,9 +67,11 @@ let failures = 0;
 const check = (name, cond, extra = "") => {
 	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`);
 	if (!cond) failures++;
+	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
 };
 
 // ---------------------------------------------------------------- fixture
+section("fixture");
 
 const LONG_PATH = "/very/deep/repository/path/" + "x".repeat(90) + "/worker.ts"; // 100+ chars → 80-char cap
 const LONG_BODY_LINE = "B".repeat(300); // must be truncated to maxResultChars
@@ -91,6 +113,7 @@ const sessionPath = path.join(dir, "session.jsonl");
 fs.writeFileSync(sessionPath, fixtureLines.join("\n") + "\n", "utf8");
 
 // ---------------------------------------------------------------- assertions
+section("assertions");
 
 const MAX = 120;
 const expected = [

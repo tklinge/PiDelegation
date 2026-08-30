@@ -18,6 +18,26 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+// ---------------------------------------------------------------- watchdog (T13b)
+// Hard per-suite wall-clock cap + section tracking. Catches async hangs
+// (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
+// and turns uncaught exceptions into a labeled, non-stack-only failure.
+const WATCHDOG_CAP_MS = 180000;
+let wdSection = "(startup)";
+let wdLastCheck = "(none)";
+let wdChecks = 0;
+let wdFailed = 0;
+const section = (name) => { wdSection = name; };
+const _watchdogTimer = setTimeout(() => {
+	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed}`);
+	process.exit(1);
+}, WATCHDOG_CAP_MS);
+process.on("uncaughtException", (e) => {
+	const msg = e && e.message ? e.message : String(e);
+	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed} :: ${msg}`);
+	process.exit(1);
+});
+
 function findJiti() {
 	const candidates = [];
 	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
@@ -85,9 +105,11 @@ let failures = 0;
 const check = (name, cond, extra = "") => {
 	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`);
 	if (!cond) failures++;
+	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
 };
 
 // ---------------------------------------------------------------- fakes
+section("fakes");
 
 const UP = "\x1b[A";
 const END = "\x1b[F";
@@ -145,6 +167,7 @@ function collectPages(ov, width, maxPages = 30) {
 }
 
 // ---------------------------------------------------------------- fixtures
+section("fixtures");
 
 const plan = {
 	id: "20260825-000000-test",
@@ -184,6 +207,7 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 // ---------------------------------------------------------------- 1. mission wrapping
+section("1. mission wrapping");
 
 {
 	const words = Array.from({ length: 30 }, (_, i) => `word${"x".repeat(5)}${String(i).padStart(2, "0")}`);
@@ -207,6 +231,7 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 // ---------------------------------------------------------------- 2. report wrapping
+section("2. report wrapping");
 
 {
 	// report at its STANDARD location (<planDir>/tasks/<id>/report.md): the
@@ -236,6 +261,7 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 // ---------------------------------------------------------------- 3. live transcript
+section("3. live transcript");
 
 {
 	const sessionPath = path.join(dir, "session.jsonl");
@@ -280,6 +306,7 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 // ---------------------------------------------------------------- 4. liveLines fallback
+section("4. liveLines fallback");
 
 {
 	const snap = { plan: null, recoverable: [], running, liveLines: ["buffer line a", "buffer line b", "buffer line c"] };
@@ -306,6 +333,7 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 // ---------------------------------------------------------------- 5. key table (ctrl-a / ctrl-e / ctrl-c)
+section("5. key table (ctrl-a / ctrl-e / ctrl-c)");
 
 {
 	// Report pager with 50 lines: scroll down, then test home/end/ctrl-c
@@ -354,6 +382,7 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 // ---------------------------------------------------------------- 6. end uniformity (report / mission / goal)
+section("6. end uniformity (report / mission / goal)");
 
 {
 	const task = { id: "t1", title: "end test", status: "done", mission: ("m ".repeat(30) + " ").repeat(10).trim() };
@@ -397,6 +426,7 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 // ---------------------------------------------------------------- 7. wrapText CJK / emoji
+section("7. wrapText CJK / emoji");
 
 {
 	// 100-CJK-char whitespace-free token at width 80: each CJK char = 2 cells → 200 cells total.
@@ -457,6 +487,7 @@ function writeSession(p, texts, startIdx = 0) {
 }
 
 // ---------------------------------------------------------------- 8. feedback input mode (emoji / CJK / paste / controls)
+section("8. feedback input mode (emoji / CJK / paste / controls)");
 
 {
 	const h = mkOverlay(baseSnap());
