@@ -37,7 +37,7 @@ Core design:
 
 ## Requirements
 
-- pi (`@earendil-works/pi-coding-agent`) — **pinned: 0.84.2**. Verified on
+- pi (`@earendil-works/pi-coding-agent`) — **pinned: 0.84.3**. Verified on
   that version: `pi -p --mode json --session <absolute-path>` creates the
   session file on first run and resumes it (stable session id, entries
   appended); the JSON event stream emits `session` / `agent_start` /

@@ -285,7 +285,7 @@ conductor-owned.
 | `test/tools.test.mjs` | new cases: profile resolution precedence, unknown-profile error, thinking-vs-capability validation (mock modelRegistry), back-compat (no profiles configured ⇒ inherit session, as today) |
 | `README.md` | requirements/usage notes for profiles |
 
-No new runtime deps. No pi version change (0.84.2 pin stands; `ctx.modelRegistry` and
+No new runtime deps. No pi version change (0.84.3 pin stands; `ctx.modelRegistry` and
 `pi.sendUserMessage` are available there — `sendUserMessage` to be smoke-verified in
 the first implementation step, it's newer API surface).
 
@@ -375,7 +375,7 @@ are surfaced in task records/mission preambles.
   task, two agents work one tree. Fix: record `pid` + process start time in the task
   record at spawn; the recovery scan, before stamping `interrupted`, checks liveness
   (pid alive *and* start time matches, defeating PID reuse). If alive: **kill it**
-  (SIGTERM → 5s → SIGKILL, same ladder as user abort), mark `interrupted`, `notify`
+  (SIGTERM → ~5s → SIGKILL — a shorter ladder than a user abort, which is 10s SIGTERM / 15s SIGKILL), mark `interrupted`, `notify`
   the user so the decision is never silent. (Adopting a live orphan — waiting for it
   to finish — is a possible v2 nicety; kill-and-resume is deterministic and matches
   existing abort semantics.)

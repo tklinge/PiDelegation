@@ -100,7 +100,7 @@ packages, ~16 candidates) reinforced these choices — see `RESEARCH.md §1`.
 
 - **Serial guarantee:** the executor refuses a second `dispatch_task` while one is running.
 - **Abort propagation:** Esc in the main session aborts the running tool call → the tool's
-  `ctx.signal` fires → SIGTERM (5s) → SIGKILL on the worker.
+  `ctx.signal` fires → RPC `abort` (graceful) → 10s SIGTERM → 15s SIGKILL on the worker.
 - **User messages while a worker runs** queue as steering and reach the conductor at the
   next decision point (task boundary) — native pi message-queue semantics, zero extra code.
 
@@ -160,13 +160,20 @@ above assumes the pi harness itself is alive. After a *sudden death of the main 
   `/proc/<pid>/stat` field 22 (starttime) in the task record at spawn. The recovery scan,
   for a stale-`running` task (missing/stale heartbeat — the grace logic still
   `continue`s on a fresh heartbeat, preserving the cross-session fix), KILLS the
-  orphaned worker (SIGTERM → 5s → SIGKILL, the same ladder as a user abort) **only when
+  orphaned worker (SIGTERM → ~5s → SIGKILL — a shorter ladder than a user abort, which is 10s SIGTERM / 15s SIGKILL) **only when
   its pid is alive AND its starttime matches** (defeats PID reuse); absent pid or
   mismatch → no kill (back-compat). The scan then notifies "killed N orphan worker
   process(es)" — the decision is never silent. Platform nuance: a pi worker whose stdout
   is a pipe to its (dead) conductor dies of EPIPE/SIGPIPE on its next stdout write, so an
   orphan's natural life is bounded by its next event emit; R1's kill path covers the case
   where it is still alive at scan time (e.g. blocked in a long bash command).
+  *R1 v1-accepted nuances:* (a) the orphan kill runs **synchronously** inside the
+  session-start scan — each orphaned worker can freeze the TUI up to ~5s (SIGTERM,
+  poll liveness ~250ms, then SIGKILL); (b) kills are **pid-only** (gated on pid +
+  starttime), so a worker's *grandchildren* (e.g. a long `sleep` inside a bash step)
+  are NOT killed — they are residue until they finish on their own; process-group kill
+  is deferred; (c) on a starttime **mismatch** (PID reuse) the scan still stamps the
+  task `interrupted` (record-keeping) but does not kill.
 - **R2 — session-file sanitization.** Before any `resumeTaskId` spawn,
   `sanitizeSessionFile` drops trailing corrupt JSONL lines from the worker session file
   (warns with bytes dropped) — a power cut mid-append can't poison the resumed session.
@@ -193,7 +200,7 @@ above assumes the pi harness itself is alive. After a *sudden death of the main 
   "goal": "Polish pass over a 20-chapter book",
   "repo": "/path/to/your/repo",
   "createdAt": "...", "updatedAt": "...",
-  "status": "active",                            // active | complete | aborted
+  "status": "active",                            // active | complete  (aborted: back-compat only, never written — a user-Esc abort is task failureReason "aborted" → status "cancelled")
   // Items are bare strings (back-compat) OR "Epic sub-task" objects
   // {title, profile?, detail?, mission?} — pre-drafted missions are ADVISORY
   // (the conductor reuses/adapts them at dispatch, §8.2). Stored pass-through
@@ -370,7 +377,7 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
 | `start_plan` | `goal: string`, `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>` | Creates `~/.pi/plans/<id>/plan.json`, injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. |
-| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: m outlook items, 0 running — dispatch next, update outlook, or complete."). |
+| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
 | `set_outlook` | `titles: Array<string \| {title, profile?, detail?, mission?}>` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). |
 | `complete_plan` | `summary: string` | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits), sets status `complete`, clears widget. Protocol requires independent verification first (§8.3). |
 | `plan_status` | — | Read-only: active plan state (goal, repo, task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). |
@@ -504,7 +511,7 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 
 ### 9.4 Notifications
 
-- Plan start/complete/aborted → `notify`.
+- Plan start/complete → `notify`.
 - Task failure → `notify(warning)` with reason (conductor still gets the tool result).
 - Startup recovery scan finds interrupted plans → `notify(info)` once.
 
@@ -602,7 +609,7 @@ end-to-end.
 
 ## 13. Known Issues
 
-1. **pi version pin.** The extension is pinned to pi 0.84.2; the worker stream
+1. **pi version pin.** The extension is pinned to pi 0.84.3; the worker stream
    parsing is verified against that version's JSON event stream and must be
    re-verified before bumping the pin (see README).
 2. **Local servers underreport `usage.totalTokens`.** The reference local
@@ -639,7 +646,9 @@ end-to-end.
    parameters (RESEARCH.md §7); adding such an entry enables off-profiles
    with no code change.
 9. **Deferred footguns (accepted, not fixed):** the mission + attached reports
-   are passed to the worker via argv (visible in `ps`, ARG_MAX-bounded);
+   ride the worker's stdin as an RPC `prompt` command (not argv — no ARG_MAX bound,
+   no mission text in `ps`; only the `--append-system-prompt` temp-file path is in
+   argv);
    `createPlan` has a TOCTOU on the plan directory; the plan-store→worker
    import layering is pragmatic rather than clean; the notification
    console-log fallback in TUI mode.

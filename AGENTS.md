@@ -44,7 +44,7 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
 
 ## Running the tests
 
-No-LLM (fast, run on every change):
+No-LLM (fast, run on every change — ~17s total):
 
 ```bash
 node test/guards.test.mjs && node test/tools.test.mjs \
@@ -52,12 +52,19 @@ node test/guards.test.mjs && node test/tools.test.mjs \
 pi -p --no-extensions -e .pi/extensions/delegation --thinking off "/delegation-test"   # load check; prints usage
 ```
 
+The four suites also carry a **pi pin-check** (fails loud if the installed pi ≠
+`PI_PIN` — `tools.test.mjs`), a **spawn-smoke** (a real `pi --mode rpc` child with a
+bogus model), **kill-ladder** ordering tests, and a **per-suite watchdog** (hard
+wall-clock cap that fails the suite on an async hang).
+
 LLM crash drills (**need a live local model server**; shape drill missions
-multi-step — gotcha G9):
+multi-step — gotcha G9). Both **self-preflight in ≤30s** (fail fast when the model
+server is down) and are **single-instance** (`flock` on `$BASE/.lock` + a pgrep
+preflight):
 
 ```bash
 bash test/scripts/m4-crash-drill.sh   # kill -9 the whole process group mid-task
-bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill path)
+bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill path); the kill is gated to a fresh pacing-sleep window (FATAL outside it — re-run the drill)
 ```
 
 ## Operational gotchas (learned the hard way — read before debugging)
@@ -73,7 +80,7 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
    TUI. A running `dispatch_task` shows as the widget line
    `⏳ <slug> … t1 running <n>s` — poll for it before sending Esc.
 3. **Esc-abort semantics:** Esc in the TUI mid-tool-call aborts the agent turn
-   → the `dispatch_task` execute signal fires → SIGTERM(5s)→SIGKILL → task
+   → the `dispatch_task` execute signal fires → RPC `abort` (graceful) → 10s SIGTERM → 15s SIGKILL → task
    `cancelled` (`failureReason: aborted`) + partial report. Esc while the
    `/plan` overlay is open is consumed by the overlay (never cancels a
    worker); Esc during a *command* is a no-op by design.
@@ -177,9 +184,9 @@ cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation --thinking off
    ("When the task ends, say 'boundary-steer-ok' before your next action.") —
    it queues and the conductor acts on it at t1's completion.
 4. **Report pager:** once t1 shows `✓`, `/plan`, select t1, `r` → report
-   pager (footer `lines 1–N / M`; j/k, PgUp/PgDown, Ctrl+A/Ctrl+E, Esc/Esc).
+   pager (footer `lines 1–N of M · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`).
 5. **Esc-cancel:** dispatch a second task, then Esc in chat → tool row flips
-   to `↷ t2 … [cancelled: aborted]` + `Warning: Task t2 cancelled`.
+   to `↷ t2 … — cancelled (aborted)` + a warning notify `Task t2 cancelled (aborted) — <plan-id>`.
 6. **Complete:** ask for `complete_plan` with a one-sentence summary →
    `Plan … completed — ~/.pi/plans/<id>/final-report.md` notification,
    widget cleared; `plan_status` now says "No active plan" (intended —
