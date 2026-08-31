@@ -36,6 +36,8 @@ export interface Task {
 	failureReason: FailureReason;
 	/** graceful-finish: done at/over the hard context ceiling but with a valid final report. */
 	overBudget?: boolean;
+	/** graceful-finish: done at/over the turn cap but with a valid handoff report. */
+	overTurns?: boolean;
 	/** ≤ digestCapBytes, plus a short "[truncated: N bytes removed]" marker when capped (AUDIT U8). From report `### Digest` (or derived — see digestDerived). */
 	digest?: string;
 	/** True when the executor had to fall back (worker omitted `### Digest`). */
@@ -153,4 +155,4 @@ export const IS_TERMINAL_PLAN = (p: Plan) => p.status === "complete" || p.status
 
 /** Tasks that can be re-run fresh or resumed via dispatch_task(resumeTaskId). */
 export const IS_RESUMABLE_TASK = (t: Task) =>
-	t.status === "failed" || t.status === "interrupted" || t.status === "cancelled" || (t.status === "done" && !!t.overBudget);
+	t.status === "failed" || t.status === "interrupted" || t.status === "cancelled" || (t.status === "done" && (!!t.overBudget || !!t.overTurns));

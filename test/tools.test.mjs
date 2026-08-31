@@ -1019,6 +1019,102 @@ section("graceful-finish");
 	workerMod.runWorker = realRunWorker;
 }
 
+// ---------------------------------------------------------------- graceful-finish at the turn cap
+section("graceful-finish-turns");
+//
+// Mirror of the over-budget graceful-finish section above, but for the
+// turn-cap variant: failureReason "max_turns" + non-empty finalText →
+// done + overTurns; empty finalText → failed + max_turns. Resume is
+// accepted for done+overTurns tasks (IS_RESUMABLE_TASK).
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realRunWorker = workerMod.runWorker;
+	let lastCfg = null;
+	const usage = { input: 200, output: 80, cacheRead: 10, cacheWrite: 5 };
+	const turnResult = (finalText) => ({
+		exitCode: 0,
+		finalText,
+		turns: 61,
+		usage,
+		peakContextTokens: 50000,
+		failureReason: "max_turns",
+		stderrTail: "",
+	});
+	workerMod.runWorker = async (opts) => {
+		lastCfg = opts.config;
+		return turnResult(
+			"### Digest\n- over turns but done\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+		);
+	};
+
+	// (a) valid handoff report at the turn cap → done + overTurns
+	const resT = await tools.dispatch_task.execute("tt1", { mission: "turn cap t1", title: "Turn cap t1" }, new AbortController().signal, () => {}, fakeCtx);
+	const ttask = readPlan(secondPlanId).tasks.at(-1);
+	check(
+		"turn-cap-done-overturns",
+		ttask.status === "done" && ttask.overTurns === true && ttask.failureReason === null && ttask.turns === 61,
+		JSON.stringify({ id: ttask.id, status: ttask.status, overTurns: ttask.overTurns, fr: ttask.failureReason, turns: ttask.turns }),
+	);
+	{
+		const rep = fs.readFileSync(ttask.reportPath, "utf8");
+		check(
+			"turn-cap-report-marker",
+			rep.includes("<!-- over-turns: 61 turns > cap 60 turns -->") && !rep.includes("<!-- failure:"),
+			rep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
+		);
+	}
+	check("turn-cap-details-flag", resT.details.overTurns === true, JSON.stringify(resT.details.overTurns));
+	check(
+		"turn-cap-content-text",
+		resT.content[0].text.includes("(over turns)") && resT.content[0].text.includes("Over turns:") && resT.content[0].text.includes("resumeTaskId"),
+		resT.content[0].text.split("\n").slice(0, 3).join(" | "),
+	);
+	check(
+		"turn-cap-resume-hint-offered",
+		resT.content[0].text.includes(`worker session: ${ttask.sessionPath} (resume with resumeTaskId="${ttask.id}")`),
+		resT.content[0].text.split("\n").find((l) => l.startsWith("worker session")) ?? "(none)",
+	);
+	const psT = await tools.plan_status.execute("tt1ps", {}, new AbortController().signal, () => {}, fakeCtx);
+	const psTText = psT.content[0].text;
+	check(
+		"turn-cap-plan-status-marker",
+		psTText.includes(`${ttask.id} [done]`) && psTText.includes("⚠ over-turns"),
+		psTText.split("\n").filter((l) => l.includes(ttask.id)).join(" | "),
+	);
+
+	// (b) EMPTY finalText at the turn cap → unchanged failed path
+	workerMod.runWorker = async (opts) => {
+		lastCfg = opts.config;
+		return turnResult("");
+	};
+	const resTF = await tools.dispatch_task.execute("tt2", { mission: "turn cap t2", title: "Turn cap t2" }, new AbortController().signal, () => {}, fakeCtx);
+	const tftask = readPlan(secondPlanId).tasks.at(-1);
+	check(
+		"turn-cap-empty-report-failed",
+		tftask.status === "failed" && tftask.failureReason === "max_turns" && !tftask.overTurns,
+		JSON.stringify({ id: tftask.id, status: tftask.status, fr: tftask.failureReason, overTurns: tftask.overTurns }),
+	);
+	{
+		const frep = fs.readFileSync(tftask.reportPath, "utf8");
+		check(
+			"turn-cap-failure-marker",
+			frep.includes("<!-- failure: max_turns -->") && !frep.includes("over-turns"),
+			frep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
+		);
+	}
+
+	// (c) a done+overTurns task is resumable via resumeTaskId
+	workerMod.runWorker = async (opts) => {
+		lastCfg = opts.config;
+		return { exitCode: 0, finalText: "### Digest\n- resumed ok after turn cap", turns: 2, usage, peakContextTokens: 1000, failureReason: null, stderrTail: "" };
+	};
+	await tools.dispatch_task.execute("tt3", { mission: "turn cap t3 resume", title: "Turn cap t3", resumeTaskId: ttask.id }, new AbortController().signal, () => {}, fakeCtx);
+	const trtask = readPlan(secondPlanId).tasks.at(-1);
+	check("turn-cap-resume-overturns-ok", trtask.status === "done", JSON.stringify({ id: trtask.id, status: trtask.status }));
+
+	workerMod.runWorker = realRunWorker;
+}
+
 // ---------------------------------------------------------------- effective profile echo + booked budget (AUDIT A2/P6, C3, C5, A3)
 //
 // The dispatch_task DESCRIPTION is a frozen GLOBAL-config summary; the

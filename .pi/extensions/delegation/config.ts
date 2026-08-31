@@ -113,7 +113,7 @@ export function renderProfileTable(cfg: DelegationConfig, header = "Available mo
 		lines.push(line);
 	}
 	if (cfg.defaultProfile) lines.push(`Choose the profile per task by nature of the work; default: ${cfg.defaultProfile}.`);
-	lines.push("Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large.");
+	lines.push("Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large. Workers also get a turn nudge at 75% of the turn cap and a graceful handoff checkpoint at the cap.");
 	return lines.join("\n");
 }
 

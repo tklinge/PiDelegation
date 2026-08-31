@@ -127,9 +127,11 @@ user: "Let's do a polish pass over this book repo"
 - Worker exits non-zero / LLM error → `failed` (+`failureReason`). Conductor decides:
   retry fresh (mission may be sharpened), retry with `resumeTaskId` (see below),
   re-scope, or drop from outlook.
-- `context_budget_exceeded`, `max_turns`, `loop_detected` → `failed` with that reason and a
+- `context_budget_exceeded`, `loop_detected` → `failed` with that reason and a
   **partial report** (last assistant text + git state) so the conductor can split the task
   or continue it with a follow-up mission referencing the partial report.
+- `max_turns` → graceful checkpoint: with a valid report → `done` + `overTurns` (resumable
+  via `resumeTaskId` with a fresh turn budget); without a report → `failed` with that reason.
 - No automatic retries — retry policy is the conductor's (it has the context to judge).
 
 ### 5.3 Task continuation
@@ -137,7 +139,9 @@ user: "Let's do a polish pass over this book repo"
 `dispatch_task(resumeTaskId="t7")` spawns a new worker with `--session <t7 session file>`
 and a "continue where you left off" preamble (original mission + partial report + current
 git state). The worker remembers its own prior work. Default for failed tasks is **fresh
-re-run**; resume is available for tasks that made substantial progress.
+re-run**; resume is available for tasks that made substantial progress, including
+`done` + `overBudget` and `done` + `overTurns` tasks (the continuation worker gets a
+fresh context/turn budget — counters reset per dispatch).
 
 ### 5.4 Crash recovery (handoffs)
 
@@ -291,8 +295,9 @@ command on stdin; `agent_settled` on stdout is the completion signal)
 - **Transport is RPC mode** (`RpcTransport`, `--mode rpc`, stdin pipe): JSONL commands
   (`prompt` / `steer` / `abort`) on stdin, events on stdout; the mission is delivered as
   a `prompt` command. `agent_settled` ends the run (process exit remains the fallback for
-  crashes/kills). `steer()` queues a mid-task message (used by the context-watchdog nudge
-  and budget stop); `abort()` is graceful — RPC `abort`, then 10s SIGTERM / 15s SIGKILL
+  crashes/kills). `steer()` queues a mid-task message (used by the context-watchdog nudge,
+  turn nudge, and budget stop); `abort()` is graceful — RPC `abort`, then 10s SIGTERM /
+  15s SIGKILL
   ladder. `pid` is exposed as before, so task bookkeeping and the startup recovery scan's
   orphan kill keep working.
 
@@ -320,10 +325,17 @@ Guards (all configurable):
     **Graceful-finish rule:** if the worker delivered a valid final report, the task is recorded
     `done` + `overBudget: true` (report gains an `<!-- over-budget: … -->` marker and stays
     resumable); empty report → `failed`.
-- **Turn cap:** `turns > maxTurns` (default 60) → abort, `max_turns`.
+- **Turn cap (graceful checkpoint):** `turns > maxTurns` (default 60) → one-shot
+  nudge at `floor(maxTurns × 0.75)` (steering message: start converging, write your
+  final report); at the cap, a graceful handoff checkpoint — steer requests a final
+  report, then RPC abort with `max_turns`. **Graceful-finish rule:** a stop with a
+  valid report is recorded `done` + `overTurns: true` (report gains an
+  `<!-- over-turns: … -->` marker) and is resumable via `resumeTaskId` with a
+  **fresh** turn budget (turns are counted per dispatch); a stop without a report is a
+  plain `failed` task.
 - **Loop detector:** identical (toolName + normalized args) called ≥3× consecutively →
   warn (log + continue); ≥5× → abort, `loop_detected`. (Mid-task injection is available
-  via the RPC transport — used by the context-watchdog nudge.)
+  via the RPC transport — used by the context-watchdog nudge and the turn nudge.)
 - **Abort (Esc/signal):** RPC `abort` (graceful) → 10s SIGTERM → 15s SIGKILL; partial
   report + git state preserved; status `cancelled` (user Esc) or `interrupted`
   (crash-detected).
@@ -495,16 +507,20 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 - `dispatch_task` call: title, mission preview, attached report ids; `profile` shown
   when given.
 - Live (streaming): last tool line + text tail + `◆ `-prefixed worker thinking (the
-  real streamed thinking text replaces the `… thinking` placeholder) + `ctx NNk/NNNk ▓▓▓░░░░░ p% · turn n`
-  — the denominator is the **effective budget** and the line turns warning-colored at/over
-  the **75%-of-budget warning tier**. The fill bar uses k-notation for both numerator and
-  denominator (e.g. `ctx 98k/131k ▓▓▓▓▓▓░░ 75%`); bare `ctx NNk` when the budget is unknown.
+  real streamed thinking text replaces the `… thinking` placeholder) + `ctx NNk/NNNk ▓▓▓░░░░░ p%` followed by a turns segment `N/M ▓▓░░ p%` (e.g. `45/60 ▓▓▓▓▓▓░░ 75%`)
+  — the ctx denominator is the **effective budget**; each segment turns warning-colored
+  at/over **its own 75% tier** (ctx at `floor(budget × 0.75)`, turns at
+  `floor(maxTurns × 0.75)`). The fill bars use k-notation for ctx (e.g.
+  `ctx 98k/131k ▓▓▓▓▓▓░░ 75%`); bare `ctx NNk` when the budget is unknown. The
+  widget line (§9.1), overlay running row, and plain-text summary append the compact
+  `turns N/M (p%)` form.
   The print-mode console fallback stays quiet: only →/✗/⚠ lines stream to the console.
 - Result: status icon, digest, changed-file count, `turns ↑ ↓ R W · ctx peak · duration`,
   report path; **`· <profile> · <thinking|no-thinking>`** appended when a profile was in
   play; expand (Ctrl+O) → full digest + open-issues list. Done tasks that
   finished at the hard ceiling carry a `⚠ over budget` indicator (and `· ⚠over` in the
-  collapsed stats line); task lists flag them `⚠ over-budget`.
+  collapsed stats line); task lists flag them `⚠ over-budget`. Done tasks stopped at the
+  turn cap carry `⚠ over turns` (and `· ⚠over-turns` in the collapsed stats line).
 - The widget line (§9.1) appends the running task's profile (e.g. `… t4 running 2m13s ·
   ctx 41k · coder`); `plan_status` task lines and the `final-report.md` per-task index
   include profile/thinking (all additive — back-compat rows unchanged).
@@ -540,7 +556,7 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
   "reportCapBytes": 8192,         // worker report cap (instructed + enforced-truncate)
   "digestCapBytes": 1536,         // conductor digest cap
   "maxAttachedReportBytes": 32768,// total attached context per dispatch (4× report cap)
-  "maxTurns": 60,                 // per-worker turn cap
+  "maxTurns": 60,                 // per-worker turn cap; nudge at 75%, graceful handoff checkpoint at the cap
   "loopThresholdWarn": 3,         // identical consecutive tool calls
   "loopThresholdAbort": 5,
   "model": null,                  // optional worker model override "provider/id"
@@ -681,7 +697,7 @@ end-to-end.
 |---|---|
 | 27B conductor lapses in the tool loop (does work itself, forgets to dispatch, malformed missions) | Protocol message + explicit next-step nudges in every tool result; tool param validation with actionable errors; pilot measures lapse rate and the prompt is iterated |
 | Worker ignores report format (local-model drift) | Format in *both* system append and mission; executor fallback (derived digest) + flag; failure is never silent |
-| Worker loops / rambles (small-model failure mode) | Turn cap, loop detector, context watchdog — all abort with partial report + reason |
+| Worker loops / rambles (small-model failure mode) | Loop detector + context watchdog abort with partial report + reason; turn cap is a graceful checkpoint (handoff report; `done`+`overTurns` resumable) |
 | pi JSON-stream shape drift across versions | Defensive parsing (unknown events ignored); pin expected pi version in README; re-verify stream parsing before bumping the pin |
 | Long single tool call (minutes) in TUI | Proven pattern (bundled subagent example streams via `onUpdate`); throttled updates |
 | `--session <path>` creation semantics differ from expectation | Verified against the pinned pi version before building on it; fallback: `--session-dir` + session-id capture |

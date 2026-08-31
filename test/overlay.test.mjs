@@ -99,7 +99,7 @@ const jiti = createJiti(import.meta.url, {
 		...(piTuiPath ? { "@earendil-works/pi-tui": piTuiPath } : {}),
 	},
 });
-const { PlanOverlayComponent } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
+const { PlanOverlayComponent, turnBar, turnFill, turnPct, turnWarningTier } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
 
 let failures = 0;
 const check = (name, cond, extra = "") => {
@@ -532,6 +532,48 @@ section("8. feedback input mode (emoji / CJK / paste / controls)");
 	out = h.out();
 	check("input-esc-cancel", !out.some((l) => l.includes("feedback>")), "feedback still open");
 
+	h.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 9. turns bar helpers
+section("9. turns-bar-helpers");
+
+{
+	// turnBar: 8-cell fill, filled cells = round(used/budget * 8) clamped to [0,8]
+	check("turnBar-6-12", turnBar(6, 12) === "▓▓▓▓░░░░", turnBar(6, 12));
+	check("turnBar-45-60", turnBar(45, 60) === "▓▓▓▓▓▓░░", turnBar(45, 60));
+	check("turnBar-0-12", turnBar(0, 12) === "░░░░░░░░", turnBar(0, 12));
+	check("turnBar-12-12", turnBar(12, 12) === "▓▓▓▓▓▓▓▓", turnBar(12, 12));
+	check("turnBar-9-12", turnBar(9, 12) === "▓▓▓▓▓▓░░", turnBar(9, 12));
+
+	// turnFill: `used/budget bar pct%` or bare `used` when budget unknown
+	check("turnFill-6-12", turnFill(6, 12) === "6/12 ▓▓▓▓░░░░ 50%", turnFill(6, 12));
+	check("turnFill-45-60", turnFill(45, 60) === "45/60 ▓▓▓▓▓▓░░ 75%", turnFill(45, 60));
+	check("turnFill-45-nobudget", turnFill(45) === "45", turnFill(45));
+
+	// turnPct: `turns used/budget (pct%)` or bare `turns used`
+	check("turnPct-45-60", turnPct(45, 60) === "turns 45/60 (75%)", turnPct(45, 60));
+	check("turnPct-45-nobudget", turnPct(45) === "turns 45", turnPct(45));
+
+	// turnWarningTier: at/over 75% of budget
+	check("turnWarningTier-45-60", turnWarningTier(45, 60) === true, String(turnWarningTier(45, 60)));
+	check("turnWarningTier-44-60", turnWarningTier(44, 60) === false, String(turnWarningTier(44, 60)));
+	check("turnWarningTier-9-12", turnWarningTier(9, 12) === true, String(turnWarningTier(9, 12)));
+	check("turnWarningTier-8-12", turnWarningTier(8, 12) === false, String(turnWarningTier(8, 12)));
+	check("turnWarningTier-nobudget", turnWarningTier(45) === false, String(turnWarningTier(45)));
+
+	// component-render: live view header shows turnFill for a running task with turns/turnsBudget
+	const h = mkOverlay({
+		...baseSnap(),
+		running: { taskId: "t1", startedAt: new Date().toISOString(), peakContextTokens: 5000, turns: 6, turnsBudget: 12 },
+	});
+	h.ov.handleInput("l");
+	const out = h.out();
+	check(
+		"turnFill-rendered-in-live-header",
+		out.some((l) => l.includes("6/12 ▓▓▓▓░░░░ 50%")),
+		out.filter((l) => l.includes("turn") || l.includes("LIVE")).join(" | "),
+	);
 	h.ov.dispose();
 }
 

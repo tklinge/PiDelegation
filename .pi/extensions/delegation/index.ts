@@ -493,7 +493,8 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		// extracted.report is NOT the "(no final text)" fallback (extractReport
 		// never returns empty; worker.ts:530-532).
 		const overBudgetStop = result.failureReason === "context_budget_exceeded";
-		const gracefulFinish = overBudgetStop && result.finalText.trim() !== "";
+		const overTurnsStop = result.failureReason === "max_turns";
+		const gracefulFinish = (overBudgetStop || overTurnsStop) && result.finalText.trim() !== "";
 		const failed = result.failureReason !== null && !gracefulFinish;
 		const status = !failed ? "done" : result.failureReason === "aborted" ? "cancelled" : "failed";
 
@@ -526,7 +527,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			reportText += extra.join("\n");
 		} else if (gracefulFinish) {
 			// graceful-finish: hard-ceiling stop that still produced a valid report
-			reportText += `\n\n<!-- over-budget: peak ${result.peakContextTokens} tokens > ceiling ${cfg.contextBudgetTokens} tokens -->`;
+			reportText += overBudgetStop
+				? `\n\n<!-- over-budget: peak ${result.peakContextTokens} tokens > ceiling ${cfg.contextBudgetTokens} tokens -->`
+				: `\n\n<!-- over-turns: ${result.turns} turns > cap ${cfg.maxTurns} turns -->`;
 		}
 
 		ensureTaskDir(plan.id, task.id);
@@ -544,7 +547,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			// graceful finish: the done+overBudget distinction is carried by overBudget
 			failureReason: gracefulFinish ? null : result.failureReason,
 			// graceful-finish: hard-ceiling stop that still produced a valid report
-			overBudget: gracefulFinish || undefined,
+			overBudget: gracefulFinish && result.failureReason === "context_budget_exceeded" || undefined,
+			// graceful-finish: turn-cap stop that still produced a valid handoff report
+			overTurns: gracefulFinish && result.failureReason === "max_turns" || undefined,
 			digest: extracted.digest,
 			digestDerived: extracted.digestDerived || undefined,
 			reportPath: reportFile,
@@ -605,7 +610,7 @@ function profileEchoBlock(plan: Plan): string {
 function formatDispatchResult(plan: Plan, t: Task): string {
 	const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
 	const lines: string[] = [];
-	lines.push(`${icon} ${t.id} "${t.title}" — ${t.status}${t.overBudget ? " (over budget)" : t.failureReason ? ` (${t.failureReason})` : ""}`);
+	lines.push(`${icon} ${t.id} "${t.title}" — ${t.status}${t.overBudget ? " (over budget)" : t.overTurns ? " (over turns)" : t.failureReason ? ` (${t.failureReason})` : ""}`);
 	if (t.digest) lines.push(`Digest${t.digestDerived ? " (derived — worker omitted `### Digest`)" : ""}:\n${t.digest}`);
 	lines.push(`changed files: ${t.changedFiles?.length ? t.changedFiles.join(", ") : "none"}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
@@ -616,6 +621,10 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	if (t.overBudget) {
 		lines.push(
 			`Over budget: peak ${t.peakContextTokens} exceeded the ceiling — the report may be incomplete: accept it, or resume via resumeTaskId="${t.id}".`,
+		);
+	} else if (t.overTurns) {
+		lines.push(
+			`Over turns: ${t.turns ?? 0} turns reached the turn cap — the handoff report may be incomplete: accept it, or resume via resumeTaskId="${t.id}" for a fresh turn budget.`,
 		);
 	} else if (t.status !== "done") {
 		lines.push(
@@ -1011,6 +1020,7 @@ function registerTools(pi: ExtensionAPI): void {
 						// honest preamble: only claim restoration when the session file actually exists
 						sessionRestored: fs.existsSync(eff),
 						gitState,
+						resumedTaskOverTurns: t.overTurns || undefined,
 					};
 				}
 				return gitState ? { gitState } : undefined;
@@ -1053,7 +1063,8 @@ function registerTools(pi: ExtensionAPI): void {
 			// resolves from the SELECTED profile name, so a deviated dispatch that still
 			// names a profile books that profile's budget (never the "custom" label)
 			const budget = resolveEffectiveBudget(cfg, resolved.selectedProfile, params.contextBudgetTokens);
-			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile, budgetTokens: budget };
+			const turnsBudget = params.maxTurns ?? cfg.maxTurns;
+			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile, budgetTokens: budget, turnsBudget };
 			let lastWidgetUpdate = 0;
 			// expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
 			overlayState.running = running;
@@ -1102,6 +1113,7 @@ function registerTools(pi: ExtensionAPI): void {
 										peakContextTokens: running.peakContextTokens,
 										budgetTokens: budget,
 										turns: running.turns ?? 0,
+										turnsBudget,
 									},
 								},
 							});
@@ -1158,6 +1170,7 @@ function registerTools(pi: ExtensionAPI): void {
 					durationMs: Date.now() - startedAtMs,
 					openIssues,
 					overBudget: doneTask.overBudget, // graceful-finish: done at the hard ceiling with a valid report
+					overTurns: doneTask.overTurns, // graceful-finish: done at the turn cap with a valid handoff report
 					profile: doneTask.profile, // resolved model info surfaced in the result row
 					thinking: doneTask.thinking,
 				};
@@ -1272,7 +1285,7 @@ function registerTools(pi: ExtensionAPI): void {
 				if (git.isGit) lines.push(`git: HEAD ${git.preSha ?? "?"} · dirty: ${git.dirty ? "yes" : "no"}`);
 				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.profile ? ` · ${t.profile}` : ""}`);
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.profile ? ` · ${t.profile}` : ""}`);
 					if (t.digest) {
 						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);
@@ -1418,6 +1431,7 @@ function emitTaskOutcome(ctx: ExtensionCommandContext, plan: Plan, doneTask: Tas
 		`   digest: ${doneTask.digest?.split("\n").slice(0, 3).join(" ") ?? "(none)"}`,
 	];
 	if (doneTask.overBudget) lines.push("   ⚠ over budget: finished with valid report above the hard ceiling");
+	if (doneTask.overTurns) lines.push("   ⚠ over turns: finished with valid handoff report at the turn cap");
 	if (doneTask.digestDerived) lines.push("   ⚠ digest derived (worker omitted `### Digest`)");
 	lines.push(`   report: ${doneTask.reportPath}`);
 	lines.push(`   session: ${doneTask.sessionPath}`);

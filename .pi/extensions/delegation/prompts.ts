@@ -48,13 +48,16 @@ ${REPORT_FORMAT}`;
  * interrupted/cancelled" read fine as adjectives, but "done" (over-budget
  * resume) does not, so each resumable status gets its own sentence.
  */
-export function resumePreambleLine(id: string, status: string): string {
+export function resumePreambleLine(id: string, status: string, overTurns = false): string {
 	switch (status) {
 		case "failed":
 			return `- This continues task ${id} (previous status: failed). It stopped before finishing — continue where it left off.`;
 		case "cancelled":
 			return `- This continues task ${id} (previous status: cancelled). It was cancelled mid-work — continue where it left off.`;
 		case "done":
+			if (overTurns) {
+				return `- This continues task ${id} (previous status: done, over turns — the turn budget ran out). It stopped at the turn cap with a handoff report, so its work may be incomplete — continue where it left off; you get a fresh turn budget.`;
+			}
 			return `- This continues task ${id} (previous status: done, over budget). It finished but ran past the context budget, so its work may be incomplete — continue where it left off.`;
 		default:
 			return `- This continues task ${id} (previous status: ${status}). It was interrupted mid-work — continue where it left off.`;
@@ -81,6 +84,8 @@ export interface WorkingState {
 	sessionRestored?: boolean;
 	/** git status --porcelain + short diffstat of uncommitted changes (may be ""). */
 	gitState?: string;
+	/** Present when the resumed task is done + overTurns (turn cap hit with valid handoff report). */
+	resumedTaskOverTurns?: boolean;
 }
 
 /** Assemble the worker's user message (DESIGN.md §7.3). */
@@ -108,7 +113,7 @@ export function buildMissionPrompt(opts: {
 	if (ws && (ws.resumedTaskId || ws.gitState)) {
 		const lines: string[] = [];
 		if (ws.resumedTaskId) {
-			lines.push(resumePreambleLine(ws.resumedTaskId, ws.resumedTaskStatus ?? "interrupted"));
+			lines.push(resumePreambleLine(ws.resumedTaskId, ws.resumedTaskStatus ?? "interrupted", ws.resumedTaskOverTurns === true));
 			if (ws.partialReport?.trim()) {
 				lines.push(`- Its last output before stopping:\n${ws.partialReport.trim()}`);
 			}

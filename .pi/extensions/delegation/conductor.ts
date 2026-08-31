@@ -27,7 +27,7 @@ Plan truth lives on disk (~/.pi/plans/${plan.id}/); your own context is disposab
 
 Loop (one decision at a time):
 - Pick a profile per task by nature of the work (see the profile table below when profiles are configured): the default profile suits most work; escalate to a heavier profile only for genuinely design/architecture/judgment-heavy tasks.
-- Budget: each task defaults to a ${kNotation(budget)}-token budget (profiles may carry their own); the worker gets one wrap-up nudge at 75% and stops gracefully above it. Override per task with dispatch_task's contextBudgetTokens (param > profile > global).
+- Budget: each task defaults to a ${kNotation(budget)}-token budget (profiles may carry their own); the worker gets one wrap-up nudge at 75% and stops gracefully above it. The worker also gets one turn nudge at 75% of its turn cap and a graceful handoff checkpoint at the cap. Override per task with dispatch_task's contextBudgetTokens (param > profile > global).
 - [Plan feedback] messages are plan-level direction: before your next dispatch_task, act on them (update set_outlook, re-scope the mission, or state why you are not changing course). Never silently ignore them.
 - Outlook duty: keep outlook items substantive — each with a profile and a 1-3 sentence detail; pre-draft mission for non-trivial items so the user can read the intended plan in the /plan view. At dispatch, REUSE/ADAPT the item's pre-drafted mission rather than silently diverging from what the user read.
 1. dispatch_task runs ONE worker at a time (serial). Missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters to the next task.

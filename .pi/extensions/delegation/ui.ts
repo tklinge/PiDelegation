@@ -33,6 +33,8 @@ export interface RunningInfo {
 	profile?: string; // resolved profile name (surfaced in the widget line)
 	/** Effective context budget (tokens) for this task — denominator for the live fill (back-compat: optional). */
 	budgetTokens?: number;
+	/** Effective turn cap for this task — denominator for the live turn bar (back-compat: optional). */
+	turnsBudget?: number;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -86,6 +88,29 @@ export function ctxWarningTier(usage: number, budget?: number): boolean {
 	return validBudget(budget) && usage / budget >= 0.75;
 }
 
+/** 8-cell turns fill bar: `▓`/`░`, filled cells = round(used/budget * 8) clamped to [0,8]. */
+export function turnBar(used: number, budget: number): string {
+	const cells = Math.max(0, Math.min(8, Math.round((used / budget) * 8)));
+	return "▓".repeat(cells) + "░".repeat(8 - cells);
+}
+
+/** `45/60 ▓▓▓▓▓▓░░ 75%` (live row / live-view header); bare `45` when the budget is unknown. */
+export function turnFill(used: number, budget?: number): string {
+	if (!validBudget(budget)) return String(used);
+	return `${used}/${budget} ${turnBar(used, budget)} ${Math.round((used / budget) * 100)}%`;
+}
+
+/** `45/60 (75%)` (widget line / overlay task-list rows); bare `turns 45` when the budget is unknown. */
+export function turnPct(used: number, budget?: number): string {
+	if (!validBudget(budget)) return `turns ${used}`;
+	return `turns ${used}/${budget} (${Math.round((used / budget) * 100)}%)`;
+}
+
+/** At/over the 75%-of-turn-cap warning tier. */
+export function turnWarningTier(used: number, budget?: number): boolean {
+	return validBudget(budget) && used / budget >= 0.75;
+}
+
 export function usageString(u?: Usage): string {
 	if (!u) return "tokens -";
 	return `tokens ${formatTokensK(u.input)}↑ ${formatTokensK(u.output)}↓ R${formatTokensK(u.cacheRead)} W${formatTokensK(u.cacheWrite)}`;
@@ -130,8 +155,9 @@ export function widgetLines(plan: Plan, running: RunningInfo | null): string[] {
 	if (running) {
 		const elapsed = formatDuration(Date.now() - new Date(running.startedAt).getTime());
 		const ctx = running.peakContextTokens > 0 ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : "";
+		const turns = running.turns != null ? ` · ${turnPct(running.turns, running.turnsBudget)}` : "";
 		const profile = running.profile ? ` · ${running.profile}` : "";
-		return [`⏳ ${base} · ${running.taskId} running ${elapsed}${ctx}${profile}`];
+		return [`⏳ ${base} · ${running.taskId} running ${elapsed}${ctx}${turns}${profile}`];
 	}
 	return [`⏳ ${base} · idle`];
 }
@@ -222,7 +248,7 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 	lines.push(`repo: ${plan.repo}`);
 	const run = running[0];
 	const runDesc = run
-		? `${run.id} running${run.peakContextTokens ? ` · ctx ${ctxPct(run.peakContextTokens, liveRunning?.budgetTokens)}` : ""}`
+		? `${run.id} running${run.peakContextTokens ? ` · ctx ${ctxPct(run.peakContextTokens, liveRunning?.budgetTokens)}` : ""}${run.turns != null ? ` · ${turnPct(run.turns, liveRunning?.turnsBudget)}` : ""}`
 		: "idle";
 	lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done) · ${runDesc}`);
 	for (const t of plan.tasks) {
@@ -274,6 +300,8 @@ export interface DispatchLiveDetails {
 	peakContextTokens?: number;
 	/** Effective context budget (tokens) — denominator for the live fill bar. */
 	budgetTokens?: number;
+	/** Effective turn cap — denominator for the live turn bar. */
+	turnsBudget?: number;
 	turns?: number;
 }
 
@@ -298,6 +326,8 @@ export interface DispatchResultDetails {
 	openIssues?: string[];
 	/** graceful-finish: done at/over the hard context ceiling with a valid report. */
 	overBudget?: boolean;
+	/** graceful-finish: done at/over the turn cap with a valid handoff report. */
+	overTurns?: boolean;
 }
 
 export function dispatchRenderResult(result: unknown, options: { expanded?: boolean; isPartial?: boolean }, theme: Theme) {
@@ -313,8 +343,12 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 			if (live.tail) lines.push(paint(theme, "dim", `  ${live.tail.slice(-140)}`));
 			// Single-budget system: denominator is the effective budget; warning-colored at/over the 75% tier
 			const peak = live.peakContextTokens ?? 0;
+			const turnsUsed = live.turns ?? 0;
+			const ctxWarn = ctxWarningTier(peak, live.budgetTokens);
+			const turnWarn = turnWarningTier(turnsUsed, live.turnsBudget);
+			const color = ctxWarn || turnWarn ? "warning" : "dim";
 			lines.push(
-				paint(theme, ctxWarningTier(peak, live.budgetTokens) ? "warning" : "dim", `  ctx ${ctxFill(peak, live.budgetTokens)} · turn ${live.turns ?? 0}`),
+				paint(theme, color, `  ctx ${ctxFill(peak, live.budgetTokens)} · turn ${turnFill(turnsUsed, live.turnsBudget)}`),
 			);
 			return new Text(lines.join("\n"), 0, 0);
 		}
@@ -346,6 +380,9 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 	if (options.expanded && d.overBudget) {
 		text += "\n" + paint(theme, "warning", `  ⚠ over budget: peak ${formatTokensK(d.peakContextTokens ?? 0)} > ceiling — accept the report or resume`);
 	}
+	if (options.expanded && d.overTurns) {
+		text += "\n" + paint(theme, "warning", `  ⚠ over turns: reached the turn cap with a valid handoff report — accept it or resume`);
+	}
 	// resolved model info appended when a profile was in play
 	const modelInfo = d.profile
 		? ` · ${d.profile} · ${d.thinking ? `thinking ${d.thinking}` : "no-thinking"}`
@@ -354,6 +391,7 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 		(d.usage ? ` ${formatTokensK(d.usage.input)}↑ ${formatTokensK(d.usage.output)}↓ R${formatTokensK(d.usage.cacheRead)} W${formatTokensK(d.usage.cacheWrite)}` : "") +
 		` · ctx peak ${formatTokensK(d.peakContextTokens ?? 0)} · ${d.changedFiles?.length ?? 0} file(s)` +
 		(d.overBudget ? " · ⚠over" : "") +
+		(d.overTurns ? " · ⚠over-turns" : "") +
 		modelInfo +
 		(d.durationMs != null ? ` · ${formatDuration(d.durationMs)}` : "");
 	text += "\n" + paint(theme, "dim", `  ${stats}`);
@@ -795,7 +833,7 @@ export class PlanOverlayComponent {
 			const done = plan.tasks.filter((t) => t.status === "done").length;
 			const running = snap.running;
 			const state = running
-				? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}${running.peakContextTokens ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : ""}`
+				? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}${running.peakContextTokens ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : ""}${running.turns != null ? ` · ${turnPct(running.turns, running.turnsBudget)}` : ""}`
 				: "idle";
 			lines.push(f("accent", this.opts.theme.bold(`PLAN ${plan.id} — ${plan.status}`)));
 			lines.push(`${f("muted", "goal: ")}${plan.goal}`);
@@ -1089,10 +1127,13 @@ export class PlanOverlayComponent {
 		const headerMain = `LIVE — ${running ? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}` : "no task running"}`;
 		const headerCtx =
 			running?.peakContextTokens ? ` · ctx ${ctxFill(running.peakContextTokens, running.budgetTokens)}` : "";
+		const headerTurns =
+			running?.turns != null ? ` · ${turnFill(running.turns, running.turnsBudget)}` : "";
 		lines.push(
 			f("accent", this.opts.theme.bold(headerMain)) +
 				// single-budget system: the ctx segment turns warning-colored at/over the 75% tier
-				(headerCtx ? f(ctxWarningTier(running.peakContextTokens, running.budgetTokens) ? "warning" : "accent", this.opts.theme.bold(headerCtx)) : ""),
+				(headerCtx ? f(ctxWarningTier(running.peakContextTokens, running.budgetTokens) ? "warning" : "accent", this.opts.theme.bold(headerCtx)) : "") +
+				(headerTurns ? f(turnWarningTier(running.turns ?? 0, running.turnsBudget) ? "warning" : "accent", this.opts.theme.bold(headerTurns)) : ""),
 		);
 		const wrapped = this.wrapText(this.liveBody(snap).join("\n"), width);
 		const page = this.pageHeight();

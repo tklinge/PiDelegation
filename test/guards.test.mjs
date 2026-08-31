@@ -58,7 +58,7 @@ function findJiti() {
 
 const { createJiti } = await import(pathToFileSafe(findJiti()));
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, mapEventLine, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, mapEventLine, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 
 function pathToFileSafe(p) {
 	return new URL(`file://${p}`).href;
@@ -553,6 +553,102 @@ section("12. two-tier-context-watchdog");
 		"context-watchdog-no-report-unchanged",
 		r.failureReason === "context_budget_exceeded" && r.finalText === "" && t.aborted,
 		`reason=${r.failureReason} final=${JSON.stringify(r.finalText)}`,
+	);
+}
+
+// 12h. turn watchdog — soft tier: one-shot nudge at 75% of the effective turn cap
+{
+	const evs = [];
+	for (let i = 0; i < 8; i++) evs.push({ type: "turn", turns: 1, finalText: `m${i}`, usage: usage(1000) });
+	const lines = [];
+	const t = new FakeTransport(evs);
+	const r = await runWorker({ ...base, config: { ...CFG, maxTurns: 10 }, transport: t, onUpdate: (l) => lines.push(l) });
+	check(
+		"turn-watchdog-nudge-at-75",
+		r.failureReason === null &&
+			!t.aborted &&
+			t.steered.length === 1 &&
+			t.steered[0].includes("8 of 10 turns") &&
+			t.steered[0].includes("80%") &&
+			t.steered[0].includes("handoff report") &&
+			lines.some((l) => l.startsWith("⚠ turns")) &&
+			lines.some((l) => l.includes("nudging worker")),
+		`steered=${JSON.stringify(t.steered)} reason=${r.failureReason} lines=${JSON.stringify(lines)}`,
+	);
+}
+
+// 12i. turn watchdog — hard cap: graceful handoff (steer stop, worker delivers handoff report)
+{
+	class TurnGracefulFake extends FakeTransport {
+		constructor(script, finalReport) {
+			super(script);
+			this.finalReport = finalReport;
+		}
+		abort() {
+			this.aborted = true;
+			this.abortSent = true;
+			this.push({ type: "turn", turns: 1, finalText: this.finalReport });
+			this.finish(0);
+		}
+	}
+	const evs = [];
+	for (let i = 0; i < 11; i++) evs.push({ type: "turn", turns: 1, finalText: `work${i}`, usage: usage(1000) });
+	const lines = [];
+	const t = new TurnGracefulFake(evs, "### Digest\n- handoff at cap");
+	const r = await runWorker({ ...base, config: { ...CFG, maxTurns: 10 }, transport: t, onUpdate: (l) => lines.push(l) });
+	check(
+		"turn-watchdog-graceful-cap",
+		r.failureReason === "max_turns" &&
+			t.aborted &&
+			t.abortSent &&
+			t.steered.length === 2 &&
+			t.steered[0].includes("8 of 10 turns") &&
+			t.steered[1].includes("Stop working now") &&
+			t.steered[1].includes("turn budget") &&
+			t.steered[1].includes("handoff report") &&
+			r.finalText === "### Digest\n- handoff at cap" &&
+			r.turns === 12 &&
+			r.exitCode === 0 &&
+			lines.some((l) => l.startsWith("✗ turn budget")),
+		`reason=${r.failureReason} steered=${t.steered.length} final=${JSON.stringify(r.finalText)} turns=${r.turns} exit=${r.exitCode} lines=${JSON.stringify(lines)}`,
+	);
+}
+
+// 12j. turn watchdog — hard cap with no assistant text → failed path (graceful finish is index-level)
+{
+	const evs = [];
+	for (let i = 0; i < 11; i++) evs.push({ type: "turn", turns: 1, finalText: "", usage: usage(1000) });
+	const t = new FakeTransport(evs);
+	const r = await runWorker({ ...base, config: { ...CFG, maxTurns: 10 }, transport: t });
+	check(
+		"turn-watchdog-no-report-failed",
+		r.failureReason === "max_turns" && r.finalText === "" && t.aborted,
+		`reason=${r.failureReason} final=${JSON.stringify(r.finalText)}`,
+	);
+}
+
+// 12k. turn message constants: text content checks
+{
+	const nm = turnNudgeMessage(45, 60);
+	check(
+		"turn-nudge-message-text",
+		nm.includes("45 of 60 turns") && nm.includes("75%") && nm.includes("handoff report"),
+		nm.slice(0, 60),
+	);
+	check(
+		"turn-nudge-message-default",
+		typeof TURN_NUDGE_MESSAGE === "string" &&
+			TURN_NUDGE_MESSAGE.includes("45") &&
+			TURN_NUDGE_MESSAGE.includes("60") &&
+			TURN_NUDGE_MESSAGE === turnNudgeMessage(Math.floor(60 * 0.75), 60),
+		TURN_NUDGE_MESSAGE.slice(0, 60),
+	);
+	check(
+		"turn-stop-message-text",
+		TURN_STOP_MESSAGE.startsWith("Stop working now") &&
+			TURN_STOP_MESSAGE.includes("turn budget") &&
+			TURN_STOP_MESSAGE.includes("handoff report"),
+		TURN_STOP_MESSAGE.slice(0, 60),
 	);
 }
 

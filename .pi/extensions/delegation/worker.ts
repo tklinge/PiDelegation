@@ -82,9 +82,25 @@ export const NUDGE_MESSAGE = nudgeMessage(
 	DEFAULT_CONFIG.contextBudgetTokens,
 );
 
+/** Turn-budget nudge: one-shot steer at 75% of the effective turn cap. */
+export function turnNudgeMessage(turns: number, budget: number): string {
+	const pct = Math.round((turns / budget) * 100);
+	return `You have used ${turns} of ${budget} turns (${pct}%). You are running low on turns — converge: finish what you are doing and prepare to hand off. If the work genuinely cannot be finished in the remaining turns, say so explicitly in your handoff report.`;
+}
+
+/** Reference turn nudge for the default turn cap, at its 75% tier. */
+export const TURN_NUDGE_MESSAGE = turnNudgeMessage(
+	Math.floor(DEFAULT_CONFIG.maxTurns * 0.75),
+	DEFAULT_CONFIG.maxTurns,
+);
+
 /** Final instruction at the hard ceiling, sent just before the graceful abort. */
 export const BUDGET_STOP_MESSAGE =
 	"Stop working now. Write your final report immediately in the mandated report format: status, what is done, what remains. Do not start any new reads, edits, or tool calls.";
+
+/** Final instruction at the turn cap, sent just before the graceful abort (handoff). */
+export const TURN_STOP_MESSAGE =
+	"Stop working now. You have reached your turn budget. Write your handoff report immediately in the mandated report format: status, what you completed, what remains, state of any in-flight files. Do not start any new reads, edits, or tool calls.";
 
 /** Fallback kill-ladder delays used by `abort()` when the graceful RPC-abort
  * does not settle the worker in time. SIGTERM at termMs, SIGKILL at killMs. */
@@ -473,6 +489,8 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	const cfg = opts.config;
 	// single-budget watchdog: one-shot nudge at 75% of the effective budget, hard stop above it
 	const nudgeAt = Math.floor(cfg.contextBudgetTokens * 0.75);
+	// turn-budget watchdog: one-shot nudge at 75% of the effective turn cap, graceful handoff at the cap
+	const turnNudgeAt = Math.floor(cfg.maxTurns * 0.75);
 	// model/thinking are resolved upstream (resolveWorkerModel); opts carry the final values.
 	const model = opts.model;
 	const thinking = opts.thinking;
@@ -501,6 +519,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 
 	let guardReason: Exclude<FailureReason, null> | null = null;
 	let ctxWarned = false; // one-shot soft-tier latch (graceful-finish rule)
+	let turnsWarned = false; // one-shot turn-budget soft-tier latch
 	let userAborted = false;
 	let tailText = ""; // current assistant message text (live)
 	let tailThinking = ""; // current assistant message thinking (live)
@@ -557,6 +576,16 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 		guardReason = "context_budget_exceeded";
 		emit(`✗ context budget ${cfg.contextBudgetTokens} exceeded (peak ${peak}) — graceful stop: final report requested`);
 		const steered = safeSteer(BUDGET_STOP_MESSAGE);
+		if (!steered) emit(`⚠ steering unavailable — hard abort fallback`);
+		transport.abort();
+	};
+
+	// Turn-cap stop: steer for the handoff report first, then abort (same ladder).
+	const abortForTurns = () => {
+		if (guardReason) return;
+		guardReason = "max_turns";
+		emit(`✗ turn budget ${cfg.maxTurns} reached — graceful handoff: final report requested`);
+		const steered = safeSteer(TURN_STOP_MESSAGE);
 		if (!steered) emit(`⚠ steering unavailable — hard abort fallback`);
 		transport.abort();
 	};
@@ -641,8 +670,15 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				tailText = "";
 				tailThinking = "";
 				emitStats();
-				if (result.turns > cfg.maxTurns) {
-					abortFor("max_turns");
+				// turn watchdog — soft tier: one-shot nudge at 75% of the effective turn cap
+				if (!turnsWarned && !guardReason && result.turns > turnNudgeAt) {
+					turnsWarned = true;
+					emit(`⚠ turns ${result.turns} of ${cfg.maxTurns} — nudging worker to hand off soon`);
+					safeSteer(turnNudgeMessage(result.turns, cfg.maxTurns));
+				}
+				// turn watchdog — hard cap: graceful handoff (final report first)
+				if (!guardReason && result.turns > cfg.maxTurns) {
+					abortForTurns();
 				}
 				break;
 			}
