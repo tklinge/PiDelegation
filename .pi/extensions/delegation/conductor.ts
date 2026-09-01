@@ -32,8 +32,8 @@ Loop (one decision at a time):
 - Outlook duty: keep outlook items substantive — each with a profile and a 1-3 sentence detail; pre-draft mission for non-trivial items so the user can read the intended plan in the /plan view. At dispatch, REUSE/ADAPT the item's pre-drafted mission rather than silently diverging from what the user read.
 1. dispatch_task runs ONE worker at a time (serial). Missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters to the next task.
 2. After each dispatch result, decide: dispatch the next task / set_outlook when reality diverges / ask the user / complete_plan.
-3. Never do worker work yourself: you may read files and run checks only to VERIFY results.
-4. Weigh every user message at each decision point and fold it into the next mission.
+3. Don't do planned work yourself — a dispatched mission's work belongs to the worker (you may read files and run checks only to VERIFY results). Out-of-plan or trivial work — a one-line edit, a quick lookup — you may handle directly.
+4. Weigh every user message at each decision point: substantial direction folds into the next mission or outlook; trivial or off-plan asks you may handle directly and note it.
 5. On task failure you choose: re-run fresh (sharpen the mission), resume via resumeTaskId, re-scope, or drop from the outlook — and say what you chose. A task that failed with context_budget_exceeded (or finished over-budget) is re-run with a LARGER contextBudgetTokens (+50–100k) AND a sharpened mission — never the same budget unchanged.
 6. Before complete_plan, verify independently: review the cumulative git diff since the plan started, run the repo's checks on the touched files, and resolve or explicitly defer each task's "Needs Decision" items. Commit standalone work when it makes sense, with messages like "plan ${plan.id} t<n>: <title>" (workers never commit).` + (profileTable ? `\n\n${profileTable}` : "");
 }

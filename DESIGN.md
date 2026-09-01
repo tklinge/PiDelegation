@@ -388,7 +388,7 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
-| `start_plan` | `goal: string`, `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>` | Creates `~/.pi/plans/<id>/plan.json`, injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. |
+| `start_plan` | `goal: string`, `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>` | Creates `~/.pi/plans/<id>/plan.json`, injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. The description/guidelines scope plans to work that genuinely spans 2+ tasks or would bloat the session's context (trivial one-shot edits are done directly, not planned); a 0-1-item outlook triggers a note in the result suggesting direct handling plus a one-line `complete_plan` to clear the vestigial plan. |
 | `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
 | `set_outlook` | `titles: Array<string \| {title, profile?, detail?, mission?}>` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). |
 | `complete_plan` | `summary: string` | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits), sets status `complete`, clears widget. Protocol requires independent verification first (§8.3). |
@@ -428,8 +428,11 @@ tokens):
   paths and acceptance criteria; attach prior reports when their content matters.
 - After each dispatch result, decide: dispatch next / `set_outlook` when reality
   diverges / ask the user / `complete_plan`.
-- Never perform worker work yourself (you may read files and run checks to *verify*).
-- Weigh user messages at every decision point; fold their feedback into missions.
+- Never do *planned* work yourself — a dispatched mission's work belongs to the
+  worker (you may read files and run checks to *verify*). Trivial or off-plan work —
+  a one-line edit, a quick lookup — may be handled directly.
+- Weigh user messages at every decision point: substantial direction folds into the
+  next mission or outlook; trivial or off-plan asks may be handled directly.
 - On failure: re-run fresh (sharpen the mission), resume via `resumeTaskId`,
   re-scope, or drop — your call; say what you chose. A task that failed with
   `context_budget_exceeded` (or finished over-budget) is re-run with a **larger**
@@ -615,7 +618,8 @@ machinery holds: the full 20-chapter pass on the same book repo.
 - Total tokens (in/out/cache) per arm.
 - Quality: human review of diffs (fixes made, regressions introduced, missed issues).
 - Recovery drill: `kill -9` mid-task in arm 2 → restart → resume → verify clean continuation.
-- Conductor reliability: count of protocol lapses (conductor doing worker work, missed
+- Conductor reliability: count of protocol lapses (conductor doing planned work
+  directly, missed
   dispatches, malformed missions) — informs protocol-prompt iteration.
 
 **Success bar (proposed):** arm 2 finishes the scope with peak contexts under the

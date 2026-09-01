@@ -844,10 +844,10 @@ function registerTools(pi: ExtensionAPI): void {
 		name: "start_plan",
 		label: "Start Plan",
 		description:
-			"Start a delegation plan in this session: creates ~/.pi/plans/<id>/plan.json with a goal, target repo and an advisory outlook. One active plan per session. Workers then run one at a time via dispatch_task.",
+			"Start a delegation plan in this session: creates ~/.pi/plans/<id>/plan.json with a goal, target repo and an advisory outlook. One active plan per session. Workers then run one at a time via dispatch_task. Only for work that genuinely spans multiple tasks or would bloat this session's context — trivial one-shot edits should be done directly, not planned.",
 		promptSnippet: "Start a delegation plan for this session (goal + advisory outlook)",
 		promptGuidelines: [
-			"Use start_plan to begin delegated multi-task work (one active plan per session); advance it with dispatch_task.",
+			"Use start_plan ONLY when the work genuinely spans 2+ tasks or would bloat this session's context (long research, many files). For trivial one-shot work — version bumps, typo fixes, single small edits — do it directly with edit/bash and do NOT create a plan. One active plan per session; advance it with dispatch_task.",
 		],
 		parameters: Type.Object({
 			goal: Type.String({ description: "What the plan accomplishes (1-2 sentences)" }),
@@ -893,6 +893,9 @@ function registerTools(pi: ExtensionAPI): void {
 								? `outlook (${plan.outlook.length}):\n${outlookEchoLines(plan.outlook)}\n`
 								: "outlook (0): (none)\n") +
 							profileEchoBlock(plan) +
+							(plan.outlook.length < 2
+								? "Note: 0-1 item plan — if the underlying request is a trivial one-shot edit, do it directly instead of dispatching, then clear this plan with a one-line complete_plan.\n"
+								: "") +
 							`Now dispatch the first task: dispatch_task(mission=...) — the mission must name exact file paths and acceptance criteria. One task at a time (serial).`,
 					},
 				],
