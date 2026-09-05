@@ -481,10 +481,14 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 - **Goal view:** `g` → read-only pager of the full goal text, never truncated.
 - **Live view:** `l` while a task runs → less-like, read-only pager over the
   running task's **full session transcript** (`~/.pi/plans/<id>/tasks/<t>/
-  session.jsonl`, re-read per refresh and size-cached; rendered via
-  `transcriptLines()`: assistant text, the worker's real thinking with a `◆ `
-  prefix — the `… thinking` placeholder is gone —, tool lines, one-line
-  tool results, bash executions). Word-wrapped at the terminal width;
+  session.jsonl`; rendered via `transcriptLines()`: assistant text, tool
+  lines, one-line tool results, bash executions, and the worker's thinking —
+  shown by default as the raw per-line `◆ …` dump; `T` in the live view
+  collapses each thinking block to one `◆ thinking (N lines)` marker and
+  re-sticks at the tail). The
+  parse is size-cached and the word-wrapped output cached per width, so the
+  500ms refreshes are pure cache hits unless the session file grew or the
+  terminal was resized. Word-wrapped at the terminal width;
   **head-anchored with stick-to-tail**: pinned to the tail while new output
   streams; `↑`/`k` (also pageUp/home) releases the tail and holds position;
   `↓`/`j` (pageDown) or `end` re-sticks at the tail. The in-flight assistant

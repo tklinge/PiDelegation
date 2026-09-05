@@ -145,6 +145,26 @@ const got50 = transcriptLines(sessionPath, { maxResultChars: 50 });
 check("custom-maxresultchars", got50[5] === `  ✓ read: ${"B".repeat(50)}…`, JSON.stringify(got50[5]));
 check("custom-maxresultchars-leaves-short-alone", got50[6] === "  ✗ bash: command not found", JSON.stringify(got50[6]));
 
+// collapseThinking: each thinking block → one marker line; everything else identical
+const collapsed = transcriptLines(sessionPath, { collapseThinking: true });
+const expectedCollapsed = [
+	"◆ thinking (2 lines)",
+	"Here is the answer.",
+	"Second paragraph line.",
+	`→ read ${LONG_PATH.slice(0, 80)}`,
+	`  ✓ read: ${"B".repeat(MAX)}…`,
+	"  ✗ bash: command not found",
+	"→ $ echo hello (exit 0)",
+	"custom visible line",
+];
+check("collapse-thinking-marker", JSON.stringify(collapsed) === JSON.stringify(expectedCollapsed), `got=${JSON.stringify(collapsed)}`);
+check("collapse-leaves-nonthinking-untouched", JSON.stringify(collapsed.slice(1)) === JSON.stringify(expected.slice(2)), `got=${JSON.stringify(collapsed.slice(1))}`);
+// empty thinking block → no marker at all
+const emptyThinkPath = path.join(dir, "emptythink.jsonl");
+fs.writeFileSync(emptyThinkPath, JSON.stringify({ type: "message", id: "00000001", parentId: null, timestamp: "2026-08-25T00:00:00.000Z", message: { role: "assistant", content: [ { type: "thinking", thinking: "   \n\n" }, { type: "text", text: "only text" } ] } }) + "\n", "utf8");
+check("collapse-empty-thinking-no-marker", JSON.stringify(transcriptLines(emptyThinkPath, { collapseThinking: true })) === JSON.stringify(["only text"]), JSON.stringify(transcriptLines(emptyThinkPath, { collapseThinking: true })));
+check("uncompressed-empty-thinking-no-lines", JSON.stringify(transcriptLines(emptyThinkPath)) === JSON.stringify(["only text"]), JSON.stringify(transcriptLines(emptyThinkPath)));
+
 // missing file → []
 check("missing-file-empty-array", JSON.stringify(transcriptLines("/nonexistent")) === "[]", JSON.stringify(transcriptLines("/nonexistent")));
 // empty file → []

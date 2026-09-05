@@ -455,7 +455,9 @@ type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
  * Keys (report/plan/goal/mission pagers): ↑/↓ scroll · pgup/pgdn page ·
  *              home/end (also ctrl-a/ctrl-e) · esc/ctrl-c back (esc/ctrl-c in
  *              main closes). ctrl-c in a sub-view returns to main.
- * Keys (live): same pager keys; stick-to-tail as described above.
+ * Keys (live): same pager keys; stick-to-tail as described above; `T` toggles
+ *              raw thinking (`◆ ` lines, shown by default) vs collapsed
+ *              `◆ thinking (N lines)` markers.
  *
  * The overlay never blocks the agent loop: it refreshes on a 500ms interval
  * by re-reading plan state through getSnapshot() and requesting a re-render.
@@ -485,7 +487,9 @@ export class PlanOverlayComponent {
 	// stick-to-tail flag (less-like: pinned to the tail until scrolled back)
 	private liveOffset = 0;
 	private liveStick = true;
-	private liveCache: { path: string; size: number; lines: string[] } | null = null; // size-cached transcript
+	private liveCache: { path: string; size: number; lines: string[]; wrapped: Map<number, string[]> } | null = null; // size- AND width-cached transcript
+	/** Live view: show raw `◆ ` thinking lines (default) instead of collapsed markers (`T` toggle). */
+	private showThinking = true;
 	// framed feedback input (f) + mission view (m)
 	private feedbackInput: string | null = null; // null = not in input mode
 	private missionText = ""; // raw mission text; wrapped at render time
@@ -669,6 +673,14 @@ export class PlanOverlayComponent {
 		} else if (key === "end") {
 			this.liveOffset = bottom;
 			this.liveStick = true;
+		} else if (key === "t") {
+			// Toggle raw thinking: per-line `◆ …` dump ↔ collapsed markers.
+			// The body length changes a lot, so re-stick at the tail.
+			this.showThinking = !this.showThinking;
+			this.liveCache = null; // thinking rendering changed → re-parse
+			this.liveStick = true;
+			this.liveOffset = 0;
+			this.setFlash(this.showThinking ? "thinking shown raw" : "thinking collapsed");
 		}
 		return;
 	}
@@ -1081,24 +1093,38 @@ export class PlanOverlayComponent {
 	// -- live view (transcript-backed, less-like, stick-to-tail) -------------
 
 	/**
-	 * Live view body lines: the worker's full session transcript via
-	 * transcriptLines(livePath) — size-cached, re-read on each render — or, when
-	 * livePath is absent or the transcript is still empty (run just started),
-	 * the legacy liveLines buffer. The in-flight partial tail line is appended
-	 * last when present.
+		/**
+	 * Wrapped, ready-to-print body of the live view: the transcript (size-cached
+	 * parse + per-width wrapped cache) or the liveLines fallback, with the
+	 * in-flight partial line appended last. Wrapping the full transcript is the
+	 * expensive part and the session file only grows when the worker appends a
+	 * message, so the 500ms refreshes normally hit the wrap cache and cost ~0.
+	 * The partial changes every stream tick and is never cached.
 	 */
-	private liveBody(snap: PlanSnapshot): string[] {
-		let base: string[] = [];
-		if (snap.livePath) base = this.readLiveTranscript(snap.livePath);
-		if (base.length === 0) base = snap.liveLines ?? [];
+	private liveWrapped(snap: PlanSnapshot, width: number): string[] {
+		const w = Math.max(4, width);
+		let base: string[];
+		const lines = snap.livePath ? this.readLiveTranscript(snap.livePath) : [];
+		if (lines.length === 0) {
+			base = this.wrapText((snap.liveLines ?? []).join("\n"), w);
+		} else {
+			let wrapped = this.liveCache!.wrapped.get(w);
+			if (!wrapped) {
+				wrapped = this.wrapText(lines.join("\n"), w);
+				this.liveCache!.wrapped.set(w, wrapped);
+			}
+			base = wrapped;
+		}
 		const partial = (snap.livePartial ?? "").trim();
-		return partial ? [...base, partial] : base;
+		return partial ? [...base, ...this.wrapText(partial, w)] : base;
 	}
 
 	/**
 	 * transcriptLines with a size cache: stat the file first and skip re-parsing
-	 * when its byte length is unchanged since the last read. Defensive — never
-	 * throws (missing/deleted file → previous lines or []).
+	 * when its byte length is unchanged since the last read. Thinking blocks are
+	 * collapsed to marker lines only when `showThinking` is off (`T` in the live
+	 * view — which also invalidates this cache). Defensive — never throws
+	 * (missing/deleted file → previous lines or []).
 	 */
 	private readLiveTranscript(sessionPath: string): string[] {
 		try {
@@ -1106,8 +1132,8 @@ export class PlanOverlayComponent {
 			if (this.liveCache && this.liveCache.path === sessionPath && this.liveCache.size === size) {
 				return this.liveCache.lines;
 			}
-			const lines = transcriptLines(sessionPath);
-			this.liveCache = { path: sessionPath, size, lines };
+			const lines = transcriptLines(sessionPath, { collapseThinking: !this.showThinking });
+			this.liveCache = { path: sessionPath, size, lines, wrapped: new Map() };
 			return lines;
 		} catch {
 			return this.liveCache?.lines ?? [];
@@ -1116,8 +1142,7 @@ export class PlanOverlayComponent {
 
 	/** Wrapped length of the live body at the given width (page math for input). */
 	private liveWrappedTotal(snap: PlanSnapshot, width?: number): number {
-		const w = Math.max(4, width ?? this.opts.tui.terminal.columns);
-		return this.wrapText(this.liveBody(snap).join("\n"), w).length;
+		return this.liveWrapped(snap, width ?? this.opts.tui.terminal.columns).length;
 	}
 
 	private renderLive(snap: PlanSnapshot, width: number): string[] {
@@ -1135,7 +1160,7 @@ export class PlanOverlayComponent {
 				(headerCtx ? f(ctxWarningTier(running.peakContextTokens, running.budgetTokens) ? "warning" : "accent", this.opts.theme.bold(headerCtx)) : "") +
 				(headerTurns ? f(turnWarningTier(running.turns ?? 0, running.turnsBudget) ? "warning" : "accent", this.opts.theme.bold(headerTurns)) : ""),
 		);
-		const wrapped = this.wrapText(this.liveBody(snap).join("\n"), width);
+		const wrapped = this.liveWrapped(snap, width);
 		const page = this.pageHeight();
 		const total = wrapped.length;
 		const bottom = Math.max(0, total - page);
@@ -1152,7 +1177,7 @@ export class PlanOverlayComponent {
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push(
 			this.liveStick
-				? f("dim", `  ${total} line(s) · at tail${running ? " · live" : ""} · esc/q back`)
+				? f("dim", `  ${total} line(s) · at tail${running ? " · live" : ""} · T thinking ${this.showThinking ? "on" : "off"} · esc/q back`)
 				: f("warning", `  line ${Math.min(total, top + 1)} of ${total} · scrolled back — ↓/end to return to tail`),
 		);
 		return lines;

@@ -15,6 +15,12 @@ import { summarizeToolCall } from "./worker.ts";
 export interface TranscriptOptions {
 	/** Max chars kept from a tool-result body (default 120). */
 	maxResultChars?: number;
+	/**
+	 * Collapse each thinking block to a single `◆ thinking (N lines)` marker
+	 * instead of one `◆ ` line per thinking line (long thinking blocks can
+	 * dwarf the actual work lines in the live view).
+	 */
+	collapseThinking?: boolean;
 }
 
 /** First non-empty line of a message's text content, or "". */
@@ -71,8 +77,14 @@ export function transcriptLines(sessionPath: string, opts?: TranscriptOptions): 
 				const blocks = Array.isArray(m.content) ? m.content : [];
 				for (const b of blocks) {
 					if (b?.type === "thinking") {
-						for (const t of String(b.thinking ?? "").split("\n")) {
-							if (t.trim()) lines.push(`◆ ${t}`);
+						const t = String(b.thinking ?? "").split("\n");
+						if (opts?.collapseThinking) {
+							const n = t.filter((l) => l.trim()).length;
+							if (n > 0) lines.push(`◆ thinking (${n} line${n === 1 ? "" : "s"})`);
+						} else {
+							for (const l of t) {
+								if (l.trim()) lines.push(`◆ ${l}`);
+							}
 						}
 					} else if (b?.type === "text") {
 						for (const t of String(b.text ?? "").split("\n")) lines.push(t);

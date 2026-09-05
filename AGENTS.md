@@ -178,7 +178,9 @@ cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation --thinking off
 2. **While it runs:** `/plan` (double-Enter — gotcha 2) → overlay: tasks
    pane `⏳ t1 …`, outlook, hint line. `l` → live transcript view
    (word-wrapped, stick-to-tail; `↑`/`k` releases, `↓`/`end` re-sticks; the
-   worker's real `◆ ` thinking is visible). `p` → plan "Epic" view, `g` →
+   worker's thinking is shown raw per-line with a `◆ ` prefix by default —
+   `T` collapses each thinking block to one `◆ thinking (N lines)` marker). `p` → plan
+   "Epic" view, `g` →
    goal view. `Esc` back, `Esc` close (never cancels the worker).
 3. **Steer at the boundary:** while t1 runs, send a normal chat message
    ("When the task ends, say 'boundary-steer-ok' before your next action.") —

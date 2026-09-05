@@ -305,6 +305,41 @@ section("3. live transcript");
 	h.ov.dispose();
 }
 
+// ---------------------------------------------------------------- 3b. live thinking collapse + T toggle
+section("3b. live thinking collapse");
+
+{
+	const sessionPath = path.join(dir, "think.jsonl");
+	const thinkMsg = { type: "message", id: "00000001", parentId: "root", timestamp: "2026-08-25T00:02:00.000Z", message: { role: "assistant", content: [
+		{ type: "thinking", thinking: "step one of the plan\nstep two of the plan\nstep three of the plan" },
+		{ type: "text", text: "work line A" },
+		{ type: "text", text: "work line B" },
+		{ type: "text", text: "work line C" },
+	] } };
+	fs.writeFileSync(sessionPath, JSON.stringify(thinkMsg) + "\n", "utf8");
+	const snap = { ...baseSnap(), livePath: sessionPath, livePartial: null };
+	const h = mkOverlay(snap);
+	h.ov.handleInput("l");
+	let out = h.out();
+	// default: raw per-line `◆ …` dump
+	check("live-thinking-raw-default", out.filter((l) => l.startsWith("◆ ")).length === 3 && out.some((l) => l.includes("step one of the plan")), JSON.stringify(out.filter((l) => l.startsWith("◆ "))));
+	check("live-thinking-count-raw", /6 line\(s\) · at tail/.test(out[out.length - 1]), out[out.length - 1]);
+	check("live-thinking-footer-on-default", out[out.length - 1].includes("T thinking on"), out[out.length - 1]);
+	// T → collapsed marker
+	h.ov.handleInput("t");
+	out = h.out();
+	check("live-thinking-collapsed-on-toggle", out.includes("◆ thinking (3 lines)") && !out.some((l) => l.includes("step one of the plan")), JSON.stringify(out));
+	check("live-thinking-count-collapsed", /4 line\(s\) · at tail/.test(out[out.length - 1]), out[out.length - 1]);
+	check("live-thinking-footer-off", out[out.length - 1].includes("T thinking off"), out[out.length - 1]);
+	// T again → raw (cache invalidated, body back to per-line form)
+	h.ov.handleInput("t");
+	out = h.out();
+	check("live-thinking-back-to-raw", out.filter((l) => l.startsWith("◆ ")).length === 3 && /6 line\(s\) · at tail/.test(out[out.length - 1]), out[out.length - 1]);
+	// perf fix: wrapped output is cached per width, so 500ms refreshes skip re-wrapping
+	check("live-wrap-cache-populated", Array.isArray(h.ov.liveCache?.wrapped?.get?.(COLS)), `widths=${JSON.stringify(h.ov.liveCache ? [...h.ov.liveCache.wrapped.keys()] : null)}`);
+	h.ov.dispose();
+}
+
 // ---------------------------------------------------------------- 4. liveLines fallback
 section("4. liveLines fallback");
 
