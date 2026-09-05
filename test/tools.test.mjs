@@ -252,7 +252,7 @@ const check = (name, cond, extra = "") => {
 // ---------------------------------------------------------------- P2: pi version pin-check (T9 locator)
 section("p2-pin-check");
 {
-	const PI_PIN = "0.84.4";
+	const PI_PIN = "0.85.0";
 	const pi = locatePi();
 	const installed = pi ? pi.version : null;
 	const ok = pi != null && installed === PI_PIN;
