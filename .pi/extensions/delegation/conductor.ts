@@ -15,7 +15,7 @@ import { kNotation } from "./config.ts";
 
 export const PROTOCOL_CUSTOM_TYPE = "delegation-protocol";
 
-/** The conductor protocol (~300 tokens, DESIGN.md §8.2). `globalBudget` is the
+/** The conductor protocol (~700-800 tokens incl. profile table, DESIGN.md §8.2). `globalBudget` is the
  * configured (repo-merged) context budget — rendered into the budget bullet
  * instead of a hard-coded default (AUDIT A3). */
 export function conductorProtocolText(plan: Plan, profileTable?: string, globalBudget?: number): string {

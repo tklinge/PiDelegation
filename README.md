@@ -10,11 +10,6 @@ power loss, or session loss resumes trivially.
 
 Core design:
 
-- **Small contexts, enforced.** Every worker runs under a single per-task
-  context budget (default 131_072 tokens ≈ half a 262k window): one-shot
-  wrap-up nudge at 75%, graceful stop above it (a task that already produced a
-  valid report is kept `done` + `overBudget`). Overridable per profile and per
-  dispatch (precedence: dispatch param > profile > global).
 - **Reactive planning, no upfront DAG.** The conductor writes one mission at a
   time, after seeing every prior digest; an advisory "outlook" list gives
   progress and a readable intended plan (items can carry `profile`, `detail`,
@@ -25,6 +20,80 @@ Core design:
   files, heartbeat liveness, orphan-worker kill, partial-report and git-state
   backfill after a hard crash.
 
+## Quickstart
+
+The extension is used in-place from this repo (TypeScript, no build step — pi
+loads it via jiti). There is no published npm package to install yet.
+
+```
+.pi/extensions/delegation/          # the extension (TypeScript, no build step)
+.pi/delegation.example.json         # example repo config
+```
+
+```bash
+# 1. try the extension without installing (from this repo):
+pi -e .pi/extensions/delegation
+#    — or auto-discover by running pi inside this repo (project trust required)
+
+# 2. create a repo config from the example and set YOUR models:
+cp .pi/delegation.example.json .pi/delegation.json
+
+# 3. in a pi session: start a plan with `start_plan`, watch it in `/plan`
+```
+
+Configuration: `~/.pi/agent/delegation.json` (global) overlaid key-by-key by
+`<repo>/.pi/delegation.json` — budgets, caps, and named model profiles. See
+[DESIGN.md §11](./DESIGN.md). Plan state is stored in
+`~/.pi/plans/<plan-id>/` (never inside the target repo).
+
+> **Gotcha (AGENTS.md, gotcha 12):** `pi -e <path>` conflicts with a *global*
+> extension symlink — if the extension is also linked into pi's global
+> auto-discovery dir, its tools get registered twice (`Tool "start_plan"
+> conflicts with …`). For in-repo dev runs, move the global symlink aside or
+> rely on project discovery without `-e` (the `--no-extensions` load check is
+> conflict-free).
+
+## Security and trust
+
+Read this before pointing a worker at a repository:
+
+- **A worker is a full pi agent.** Each task spawns a child
+  `pi --mode rpc --no-extensions` process (`.pi/extensions/delegation/worker.ts`)
+  with the normal pi tools — bash, file read/edit/write — operating directly
+  in the target repo.
+- **There is no sandboxing and no permission layer.** The worker can do
+  anything the pi user can do in that directory. Run it only on repos you are
+  prepared to let it modify.
+- **Workers never commit.** The worker's prompt requirements forbid git
+  commits (`.pi/extensions/delegation/prompts.ts`); committing standalone work
+  is the conductor's job.
+- **Plan state is plain JSON** under `~/.pi/plans/` — readable and auditable
+  while a plan runs.
+- **Worker output re-enters the conductor's context as untrusted text.** A
+  worker that ran arbitrary commands could craft its report or digest; budgets
+  (context/turn) bound cost and length, not access.
+- Workers load no pi extensions (`--no-extensions`), so they cannot pick up
+  other tooling or trigger project-trust prompts.
+
+## Platforms
+
+- **Linux:** full behavior. The recovery scan uses a PID-reuse guard (the
+  process start time from `/proc/<pid>/stat`) to confirm an orphaned worker's
+  identity before killing it after a crash.
+- **macOS / other systems without `/proc`:** everything else works, but the
+  guard is disabled — the scan will stamp an orphaned worker `interrupted`
+  but **cannot kill it**; the worker process may keep running. The extension
+  prints a one-time warning about this degradation
+  (`.pi/extensions/delegation/worker.ts`).
+
+## Known limitations
+
+- **Strictly serial** — one worker at a time, by design (the conductor acts on
+  each digest before dispatching the next mission).
+- **Pinned to a specific pi release** (see Requirements). The test suite
+  enforces the pin: upgrading pi means re-verifying, then bumping the pin.
+- Tuned for local LLM inference, but works with any pi model configuration.
+
 ## Documentation
 
 - [`DESIGN.md`](./DESIGN.md) — the full specification: concepts, lifecycle,
@@ -32,12 +101,12 @@ Core design:
   configuration, known issues, future direction. Read this first.
 - [`AGENTS.md`](./AGENTS.md) — developer guidance: repo layout, how to run the
   test suites, code conventions, operational gotchas.
-- [`RESEARCH.md`](./RESEARCH.md) — research archive: pi-package ecosystem
-  survey and the design decisions behind multi-model dispatch + plan review.
+- Maintainer checkouts also carry a research archive
+  (`local/RESEARCH.md`) — gitignored, not shipped in a public clone.
 
 ## Requirements
 
-- pi (`@earendil-works/pi-coding-agent`) — **pinned: 0.85.0**. Verified on
+- pi (`@earendil-works/pi-coding-agent`) — **pinned: 0.85.1**. Verified on
   that version: `pi -p --mode json --session <absolute-path>` creates the
   session file on first run and resumes it (stable session id, entries
   appended); the JSON event stream emits `session` / `agent_start` /
@@ -48,23 +117,6 @@ Core design:
   bumping this pin.**
 - A local OpenAI-compatible model server (e.g. llama.cpp/unsloth, 27B-class
   GGUF with a large context window) configured via `~/.pi/agent/models.json`.
-
-## Install / layout
-
-```
-.pi/extensions/delegation/   # the extension (TypeScript, no build step)
-```
-
-```bash
-# from this repo, try the extension without installing:
-pi -e .pi/extensions/delegation
-# or auto-discover by running pi inside this repo (project trust required)
-```
-
-Plan state is stored in `~/.pi/plans/<plan-id>/` (never inside the target
-repo). Configuration: `~/.pi/agent/delegation.json` (global) overlaid by
-`<repo>/.pi/delegation.json` — budgets, caps, and named model profiles; see
-[DESIGN.md §11](./DESIGN.md).
 
 ## Tests
 
@@ -92,3 +144,7 @@ live local model server** (they dispatch a real paced worker, then `kill -9`):
 - `test/scripts/m6-crash-drill.sh` — kills the conductor *only*; verifies the
   orphaned worker is killed by the recovery scan and the task resumes
   cleanly.
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

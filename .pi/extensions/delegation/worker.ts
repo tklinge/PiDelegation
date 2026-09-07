@@ -145,6 +145,32 @@ interface WorkerTransportOpts {
 	missionPrompt: string;
 }
 
+/**
+ * Line reassembly for the worker RPC stdout stream (rpc.md: one JSON object
+ * per line). Feed arbitrary chunks — only complete lines are emitted, in
+ * order; the tail is held until its newline arrives (or the stream closes).
+ * On EOF, a pending partial line is emitted, mirroring the transport's close
+ * handler. Extracted verbatim from RpcTransport's stdout handling so the
+ * wire layer can be byte-fed in tests (test/guards.test.mjs `rpc-wire-*`);
+ * behavior is byte-identical to the inlined version.
+ */
+export class LineBuffer {
+	private buf = "";
+
+	/** Consume one chunk of text; emit every complete line it contains. */
+	feed(text: string, onLine: (line: string) => void): void {
+		this.buf += text;
+		const lines = this.buf.split("\n");
+		this.buf = lines.pop() ?? "";
+		for (const line of lines) onLine(line);
+	}
+
+	/** EOF (stream close): emit the pending partial line, if any. */
+	flush(onLine: (line: string) => void): void {
+		if (this.buf.trim()) onLine(this.buf);
+	}
+}
+
 class RpcTransport implements WorkerTransport {
 	private proc: ChildProcess | null = null;
 	private killTimer: NodeJS.Timeout | null = null;
@@ -184,7 +210,7 @@ class RpcTransport implements WorkerTransport {
 		// mission is delivered as a `prompt` command on stdin (rpc.md).
 
 		const invocation = getPiInvocation(args);
-		let buffer = "";
+		const lineBuffer = new LineBuffer();
 		let exited = false;
 
 		const finish = (code: number | null) => {
@@ -260,10 +286,7 @@ class RpcTransport implements WorkerTransport {
 			/* EPIPE/ECONNRESET when the worker dies before we close the pipe — never throw */
 		});
 		this.proc.stdout?.on("data", (data: Buffer) => {
-			buffer += data.toString();
-			const lines = buffer.split("\n");
-			buffer = lines.pop() ?? "";
-			for (const line of lines) processLine(line);
+			lineBuffer.feed(data.toString(), processLine);
 		});
 		this.proc.stderr?.on("data", (data: Buffer) => {
 			this.stderr += data.toString();
@@ -273,7 +296,7 @@ class RpcTransport implements WorkerTransport {
 			finish(null);
 		});
 		this.proc.on("close", (code) => {
-			if (buffer.trim()) processLine(buffer);
+			lineBuffer.flush(processLine);
 			finish(code); // fallback: crash before any agent_settled, or the kill timers
 		});
 	}
@@ -788,8 +811,42 @@ export function readProcStartTime(pid: number): string | null {
 		const v = fields[19];
 		return v && /^\d+$/.test(v) ? v : null;
 	} catch {
+		// a missing /proc (non-Linux) silently degrades the PID-reuse guard —
+		// surface that once (R11); an ordinary dead pid on Linux must not warn
+		warnProcUnavailableOnce();
 		return null;
 	}
+}
+
+// ---------------------------------------------------------------- R11: /proc availability
+
+let procUnavailableWarned = false;
+
+/** True when the proc root (default "/proc") is not accessible — i.e. non-Linux. */
+export function isProcUnavailable(root: string = "/proc"): boolean {
+	try {
+		fs.accessSync(root);
+		return false;
+	} catch {
+		return true;
+	}
+}
+
+/**
+ * One-time (per process) visibility for the R11 degradation: on non-Linux
+ * systems /proc/<pid>/stat cannot be read, so the recovery scan's PID-reuse
+ * guard can never confirm an orphaned worker's identity and will NOT kill it
+ * (the task is stamped interrupted, but the worker process may keep running).
+ * A dead pid on Linux does NOT trigger the warning (/proc exists). Returns
+ * true only when the warning is emitted now.
+ */
+export function warnProcUnavailableOnce(root: string = "/proc"): boolean {
+	if (procUnavailableWarned || !isProcUnavailable(root)) return false;
+	procUnavailableWarned = true;
+	console.warn(
+		"delegation: /proc is not available (non-Linux) — worker PID-reuse guard degraded: the recovery scan cannot confirm orphan workers by starttime and will not kill them (they are stamped interrupted but may keep running).",
+	);
+	return true;
 }
 
 /** Synchronous sleep (the recovery scan is synchronous). */

@@ -7,3 +7,6 @@ node_modules/
 # OS cruft
 .DS_Store
 Thumbs.db
+
+# Maintainer-only (never published)
+local/

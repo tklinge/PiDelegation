@@ -190,6 +190,29 @@ export function savePlan(plan: Plan): void {
 	}
 }
 
+/**
+ * Disk-fresh read-merge-write for a single plan: reload the plan from disk,
+ * apply `patch` to the FRESH copy, persist it, and return the saved plan
+ * (null when the plan is missing/corrupt on disk — callers keep their legacy
+ * snapshot behavior in that case).
+ *
+ * Why: pi executes the sibling tool calls of one assistant message in PARALLEL
+ * (Promise.all over toolUseBlocks in pi-coding-agent). A tool handler that
+ * writes back the snapshot it loaded at entry clobbers a concurrent sibling
+ * write whenever the interleaving is entry-load(A) → entry-load(B) → save(A) →
+ * save(B). Merging against the current on-disk state at write time makes
+ * concurrent tool-side writes merge instead of clobber. The load→patch→save
+ * sequence is fully synchronous (no await), so it is atomic with respect to
+ * pi's single-threaded tool execution.
+ */
+export function savePlanMerged(planId: string, patch: (plan: Plan) => void): Plan | null {
+	const fresh = loadPlan(planId);
+	if (!fresh) return null;
+	patch(fresh);
+	savePlan(fresh);
+	return fresh;
+}
+
 export function ensureTaskDir(planId: string, taskId: string): void {
 	const dir = taskDir(planId, taskId);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -534,12 +557,26 @@ function durationLabel(t: Task): string | null {
 	return `${m}m${s % 60}s`;
 }
 
-/** Write final-report.md, mark the plan complete, persist. Returns the report path. */
+/**
+ * Write final-report.md, mark the plan complete, persist. Returns the report
+ * path. Disk-fresh (savePlanMerged pattern): the report is built and the
+ * status written against the CURRENT on-disk plan, so a concurrent sibling
+ * tool call (pi runs sibling tool calls in parallel) is not clobbered by
+ * this write. Falls back to the caller's snapshot when the disk plan is
+ * missing/corrupt (legacy behavior).
+ */
 export function completePlan(plan: Plan, summary: string): string {
-	atomicWrite(finalReportPath(plan.id), buildFinalReport(plan, summary));
-	plan.status = "complete";
-	plan.updatedAt = new Date().toISOString();
-	savePlan(plan);
+	const fresh = loadPlan(plan.id) ?? plan;
+	atomicWrite(finalReportPath(plan.id), buildFinalReport(fresh, summary));
+	fresh.status = "complete";
+	fresh.updatedAt = new Date().toISOString();
+	savePlan(fresh);
+	if (fresh !== plan) {
+		// keep the caller's entry snapshot consistent (status/updatedAt only —
+		// mirrors what the old code stamped on the in-memory plan)
+		plan.status = "complete";
+		plan.updatedAt = fresh.updatedAt;
+	}
 	return finalReportPath(plan.id);
 }
 

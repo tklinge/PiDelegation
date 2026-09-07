@@ -58,7 +58,7 @@ function findJiti() {
 
 const { createJiti } = await import(pathToFileSafe(findJiti()));
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, mapEventLine, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 
 function pathToFileSafe(p) {
 	return new URL(`file://${p}`).href;
@@ -738,6 +738,162 @@ export const getAgentDir = () => path.join("${dir}", "agent"); // empty: no glob
 		`err=${err} budget=${c && c.contextBudgetTokens}`,
 	);
 	fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// 14. RPC wire layer: byte-feeding through the REAL transport logic —
+// LineBuffer (RpcTransport's stdout line reassembly, extracted into
+// worker.ts) + mapEventLine (the per-line mapper processLine calls for
+// every non-settled line). No copies: the helper below only threads chunks
+// through those two real functions, exactly like the transport's `stdout
+// data` handler (feed per chunk) and `close` handler (flush). Note:
+// processLine's `agent_settled` interception is transport state and is not
+// exercised here; mapEventLine itself ignores settle/unknown lines.
+section("14. rpc-wire");
+{
+	const wire = (chunks, { flush = false } = {}) => {
+		const buf = new LineBuffer();
+		const events = [];
+		const onLine = (line) => mapEventLine(line, (ev) => events.push(ev));
+		for (const c of chunks) buf.feed(c, onLine);
+		if (flush) buf.flush(onLine);
+		return events;
+	};
+
+	// (i) One complete line split across THREE chunks, the middle one cutting
+	// mid-JSON (the "type" key left unterminated in chunk 1): nothing emits
+	// until the newline arrives, then exactly one well-formed event.
+	{
+		const line =
+			JSON.stringify({
+				type: "message_end",
+				message: { role: "assistant", content: [{ type: "text", text: "hello wire" }], usage: { totalTokens: 42 } },
+			}) + "\n";
+		const buf = new LineBuffer();
+		const events = [];
+		const onLine = (l) => mapEventLine(l, (ev) => events.push(ev));
+		buf.feed(line.slice(0, 6), onLine); // '{"type'
+		const n1 = events.length;
+		buf.feed(line.slice(6, 20), onLine); // ':"message_end"' — mid-JSON
+		const n2 = events.length;
+		buf.feed(line.slice(20), onLine); // remainder incl. trailing \n
+		check(
+			"rpc-wire-split-chunk",
+			n1 === 0 && n2 === 0 && events.length === 1 &&
+				events[0].type === "turn" && events[0].finalText === "hello wire" &&
+				events[0].usage?.totalTokens === 42,
+			`n1=${n1} n2=${n2} ${JSON.stringify(events)}`,
+		);
+	}
+
+	// (ii) Several complete lines in ONE chunk: all mapped, in order.
+	{
+		const l1 = JSON.stringify({ type: "session", id: "sess-a" });
+		const l2 = JSON.stringify({ type: "tool_execution_start", toolName: "bash", args: { command: "ls -la" } });
+		const l3 = JSON.stringify({ type: "tool_execution_end", toolName: "bash", isError: false });
+		const evs = wire([`${l1}\n${l2}\n${l3}\n`]);
+		check(
+			"rpc-wire-multi-line",
+			evs.length === 3 &&
+				evs[0].type === "session" && evs[0].sessionId === "sess-a" &&
+				evs[1].type === "tool_start" && evs[1].toolName === "bash" &&
+				evs[2].type === "tool_end" && evs[2].toolName === "bash" && evs[2].text === "→ bash (ok)",
+			JSON.stringify(evs),
+		);
+	}
+
+	// (iii) CRLF endings — pins ACTUAL behavior: each line's trailing \r is
+	// stripped by mapEventLine (rpc.md "accept CRLF input"), so CRLF-terminated
+	// lines map exactly like their LF twins; the CRLF-only blank line left by
+	// a trailing "\r\n\r\n" trims to empty and is silently ignored.
+	{
+		const l1 = JSON.stringify({ type: "session", id: "sess-crlf" });
+		const l2 = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "crlf ok" }] } });
+		const evs = wire([`${l1}\r\n${l2}\r\n\r\n`]);
+		check(
+			"rpc-wire-crlf",
+			evs.length === 2 &&
+				evs[0].type === "session" && evs[0].sessionId === "sess-crlf" &&
+				evs[1].type === "turn" && evs[1].finalText === "crlf ok",
+			JSON.stringify(evs),
+		);
+	}
+
+	// (iv) EOF while a partial line is buffered: held until the stream closes,
+	// then the close handler's `if (buffer.trim()) processLine(buffer)` emits
+	// it — a last line without a trailing newline is NOT lost (fed here in
+	// two chunks, neither carrying a newline).
+	{
+		const line = JSON.stringify({ type: "session", id: "sess-eof" }); // no trailing \n
+		const buf = new LineBuffer();
+		const events = [];
+		const onLine = (l) => mapEventLine(l, (ev) => events.push(ev));
+		buf.feed(line.slice(0, 12), onLine);
+		buf.feed(line.slice(12), onLine);
+		const nMid = events.length; // still 0 — newline never arrived
+		buf.flush(onLine); // = the transport's close handler
+		check(
+			"rpc-wire-eof-partial",
+			nMid === 0 && events.length === 1 && events[0].type === "session" && events[0].sessionId === "sess-eof",
+			JSON.stringify(events),
+		);
+	}
+
+	// (iv-b) EOF with a TRUNCATED (invalid-JSON) pending tail — pins ACTUAL
+	// behavior: the close path's defensive JSON.parse (processLine / 
+	// mapEventLine) silently drops it — no throw, no event (a worker killed
+	// mid-write leaves its partial line untraced).
+	{
+		const evs = wire([JSON.stringify({ type: "session", id: "x" }).slice(0, 9)], { flush: true });
+		check("rpc-wire-eof-truncated-tail", evs.length === 0, JSON.stringify(evs));
+	}
+
+	// (v) Graceful abort while a line is pending — pins ACTUAL behavior:
+	// RpcTransport.abort() (worker.ts) sends an "abort" RPC command and
+	// schedules the kill ladder; it NEVER touches the stdout line buffer. So
+	// a line pending at abort time is neither dropped nor emitted early — it
+	// is processed only when the process actually closes (EOF flush).
+	{
+		const line = JSON.stringify({ type: "session", id: "sess-abort" }); // no trailing \n
+		const buf = new LineBuffer();
+		const events = [];
+		const onLine = (l) => mapEventLine(l, (ev) => events.push(ev));
+		buf.feed(line.slice(0, 12), onLine);
+		buf.feed(line.slice(12), onLine);
+		// (graceful abort happens here — abort() never touches the buffer)
+		const nAtAbort = events.length;
+		buf.flush(onLine); // process closes (kill ladder) → EOF
+		check(
+			"rpc-wire-abort-partial",
+			nAtAbort === 0 && events.length === 1 && events[0].type === "session" && events[0].sessionId === "sess-abort",
+			JSON.stringify(events),
+		);
+	}
+
+	// (vi) Malformed JSON line — pins ACTUAL behavior (defensive; NOT fixed
+	// here if one argues it should be surfaced): non-JSON lines are silently
+	// ignored (mapEventLine's JSON.parse catch), no throw, no event, and the
+	// stream continues — the next well-formed line still maps. A truncated
+	// JSON object (cut mid-write, newline-terminated) is ignored the same way.
+	{
+		const good = JSON.stringify({ type: "session", id: "sess-after-bad" });
+		const evs = wire([`garbage: not json at all\n{"type":"sess\n${good}\n`]);
+		check(
+			"rpc-wire-bad-json",
+			evs.length === 1 && evs[0].type === "session" && evs[0].sessionId === "sess-after-bad",
+			JSON.stringify(evs),
+		);
+	}
+
+	// Blank lines — bare LF and CRLF-only alike — emit nothing.
+	{
+		const good = JSON.stringify({ type: "session", id: "sess-blank" });
+		const evs = wire([`\n${good}\r\n\n\n`]);
+		check(
+			"rpc-wire-blank-lines",
+			evs.length === 1 && evs[0].type === "session" && evs[0].sessionId === "sess-blank",
+			JSON.stringify(evs),
+		);
+	}
 }
 
 console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);

@@ -9,8 +9,9 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
   `DESIGN.md` §16 for per-file notes).
 - `test/` — 4 no-LLM node test suites + `test/scripts/` with 2 LLM
   crash-drill scripts.
-- `DESIGN.md`, `README.md`, `RESEARCH.md` — docs. No package.json, no build
+- `DESIGN.md`, `README.md` — docs. No package.json, no build
   step.
+- `local/` — maintainer-only (audits, eval, research); gitignored.
 
 ## Code conventions
 
@@ -134,8 +135,14 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
 14. **Git noise:** any `git` call in a non-repo dir must be spawned with
     `stdio: ["ignore","pipe","ignore"]` on `execFileSync` to silence
     `fatal: not a git repository` (worker.ts does this).
-15. **Workers run with `--no-extensions`** (deliberate, in the transport):
-    no recursion into the delegation extension, no project-trust prompt
+15. **Workers are child `pi --mode rpc` processes driven over a JSONL stdio channel**
+    (RpcTransport, `worker.ts`): spawn is `pi --mode rpc --no-extensions --session <…>
+    --name <…> [--model …] [--thinking …] [--append-system-prompt <tmp>]`; the mission
+    is the FIRST command on the worker's stdin (`{"type":"prompt","message":…}` — no
+    `-p`, no positional prompt); completion is the `agent_settled` event on stdout
+    (process exit is only the crash/kill fallback); mid-task `steer` and graceful
+    `abort` ride the same stdin channel. The `--no-extensions` flag is deliberate (in
+    the transport): no recursion into the delegation extension, no project-trust prompt
     hangs. Don't "fix" this.
 16. **Local-model serving efficiency:** switching to a conductor session with
     a large context re-prefills its KV cache — size the llama.cpp KV cache

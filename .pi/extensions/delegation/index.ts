@@ -35,6 +35,7 @@ import {
 	reportPath,
 	sanitizeSessionFile,
 	savePlan,
+	savePlanMerged,
 	sessionPath,
 	setOutlook,
 	verifyTaskFilePath,
@@ -1050,7 +1051,18 @@ function registerTools(pi: ExtensionAPI): void {
 				thinking: resolved.thinking,
 			};
 			ensureTaskDir(plan.id, taskId);
-			addTask(plan, task);
+			// Disk-fresh merge write (savePlanMerged): a concurrent sibling tool call (pi
+			// runs sibling calls in parallel) may have written the plan since the entry
+			// snapshot was loaded — merge the new task against the current on-disk state
+			// instead of clobbering its fields with this entry snapshot.
+			const savedTask = savePlanMerged(plan.id, (p) => {
+				p.tasks.push(task);
+			});
+			if (savedTask) {
+				plan.tasks.push(task); // keep the entry snapshot in sync (widget, executor context, result formatting)
+			} else {
+				addTask(plan, task); // legacy: disk plan missing/corrupt → snapshot save (old behavior)
+			}
 
 			const missionPrompt = buildMissionPrompt({
 				taskId,
@@ -1213,8 +1225,16 @@ function registerTools(pi: ExtensionAPI): void {
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const plan = getActivePlan();
 			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
-			setOutlook(plan, params.titles);
-			setPlanWidget(ctx, plan, null);
+			// Disk-fresh merge write (savePlanMerged): a concurrent sibling tool call (pi
+			// runs sibling calls in parallel) may have written the plan since the entry
+			// snapshot was loaded — merge the new outlook against the current on-disk
+			// state instead of clobbering its fields with this entry snapshot.
+			const savedOutlook = savePlanMerged(plan.id, (p) => {
+				p.outlook = [...params.titles];
+			});
+			plan.outlook = [...params.titles]; // keep the entry snapshot in sync (widget + nextStepNudge below)
+			if (!savedOutlook) setOutlook(plan, params.titles); // legacy: disk plan missing/corrupt → snapshot save (old behavior)
+			setPlanWidget(ctx, savedOutlook ?? plan, null);
 			return {
 				content: [
 					{

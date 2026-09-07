@@ -1,0 +1,23 @@
+{
+  "name": "pi-delegation",
+  "version": "0.1.0",
+  "description": "Multi-model plan delegation for the pi coding agent: a conductor session dispatches narrow worker subagents under enforced context/turn budgets, with on-disk plan state and crash recovery.",
+  "license": "MIT",
+  "author": "titus",
+  "keywords": [
+    "pi",
+    "pi-coding-agent",
+    "earendil-works",
+    "extension",
+    "delegation",
+    "subagents",
+    "multi-model",
+    "planning"
+  ],
+  "files": [
+    ".pi/extensions/delegation",
+    ".pi/delegation.example.json",
+    "README.md",
+    "LICENSE"
+  ]
+}

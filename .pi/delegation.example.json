@@ -1,0 +1,35 @@
+{
+  "contextBudgetTokens": 131072,
+  "reportCapBytes": 8192,
+  "digestCapBytes": 1536,
+  "maxAttachedReportBytes": 32768,
+  "maxTurns": 60,
+  "loopThresholdWarn": 3,
+  "loopThresholdAbort": 5,
+  "model": null,
+  "thinking": null,
+  "gitRecord": true,
+  "defaultProfile": "main",
+  "profiles": {
+    "main": {
+      "model": "your-provider/your-model",
+      "thinking": "medium",
+      "description": "Strong all-round quality at moderate speed; default for general tasks, spot-checks, and verification."
+    },
+    "deep": {
+      "model": "your-provider/your-model",
+      "thinking": "xhigh",
+      "description": "Slowest, deepest reasoning; design, architecture, and hard judgment calls."
+    },
+    "coder": {
+      "model": "your-provider/your-coder-model",
+      "thinking": null,
+      "description": "Fast coding model, no thinking; well-scoped implementation missions."
+    },
+    "fast": {
+      "model": "your-provider/your-small-fast-model",
+      "thinking": null,
+      "description": "Very fast; bulk mechanical work, scans, and simple passes."
+    }
+  }
+}

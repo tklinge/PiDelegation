@@ -56,7 +56,7 @@ reactive soft-outlook execution; conductor = the user's main session; recovery a
 in `~/.pi/plans/`.
 
 A survey of the pi-package ecosystem (plan/todo/subagent/multi-model
-packages, ~16 candidates) reinforced these choices — see `RESEARCH.md §1`.
+packages, ~16 candidates) reinforced these choices — see `local/RESEARCH.md §1`.
 
 ## 3. Core concepts
 
@@ -137,8 +137,11 @@ user: "Let's do a polish pass over this book repo"
 ### 5.3 Task continuation
 
 `dispatch_task(resumeTaskId="t7")` spawns a new worker with `--session <t7 session file>`
-and a "continue where you left off" preamble (original mission + partial report + current
-git state). The worker remembers its own prior work. Default for failed tasks is **fresh
+and a WORKING STATE continuation block on top of the resume's **new** mission (not the
+original one): a per-status line (previous status: interrupted / done+overBudget /
+done+overTurns — the last with a fresh turn budget), the task's last output before
+stopping, a session-restored (or fresh-re-run) note, and any uncommitted git changes
+(prompts.ts `resumePreambleLine` + working-state assembly). The worker remembers its own prior work. Default for failed tasks is **fresh
 re-run**; resume is available for tasks that made substantial progress, including
 `done` + `overBudget` and `done` + `overTurns` tasks (the continuation worker gets a
 fresh context/turn budget — counters reset per dispatch).
@@ -278,7 +281,7 @@ session's own active plan is drivable.
 ### 7.1 Invocation
 
 ```
-pi --mode rpc \
+pi --mode rpc --no-extensions \
    --session <planDir>/tasks/<id>/session.jsonl \
    --name "task <id>: <title>" \
    [--model <provider/id>] [--thinking <level>] \
@@ -354,9 +357,13 @@ CONTEXT FROM PRIOR TASKS                 ← one block per attachReports entry (
 <…>                                      ←   overflow → dispatch rejected with an actionable error
 
 WORKING STATE                            ← only on resumeTaskId / dirty-tree continuation
-- This continues interrupted task t7. Its partial report:
+- This continues task t7 (previous status: interrupted). It was interrupted mid-work —
+  continue where it left off.
+- Its last output before stopping:
 <partial report>
-- The repo has uncommitted changes from that task:
+- Its session history is restored: do not repeat work it already did.
+  (or: no saved worker session was found — fresh re-run; the output above is your only memory)
+- The repo has uncommitted changes (possibly from that task):
 <git status --porcelain + short diffstat>
 
 REQUIREMENTS
@@ -401,8 +408,8 @@ Tool descriptions + `promptGuidelines` teach the conductor the loop. Long-runnin
 
 While a plan is active, the extension ensures one persistent custom message
 (`customType: "delegation-protocol"`, display off) exists in the session; it is
-re-injected if compaction removes it (checked in `before_agent_start`). Content (~300
-tokens):
+re-injected if compaction removes it (checked in `before_agent_start`). Content (~700–800
+tokens including the profile table):
 
 - **Pick a profile per task by nature of the work** (when profiles are configured):
   the default profile suits most work; escalate to a heavier profile only for
@@ -420,10 +427,6 @@ tokens):
   user can read the intended plan in the /plan `p` view. Pre-drafted missions are
   **advisory** — at dispatch, **reuse/adapt** the item's pre-drafted mission rather
   than silently diverging from what the user read.
-- **`start_plan` / `set_outlook` results echo the stored outlook shape** (compact
-  line + field-presence suffix per item) — check it against what you intended and
-  self-correct with `set_outlook` if fields were dropped or mangled (observed
-  local-model failure mode).
 - `dispatch_task` runs **one worker at a time** (serial). Missions must name exact
   paths and acceptance criteria; attach prior reports when their content matters.
 - After each dispatch result, decide: dispatch next / `set_outlook` when reality
@@ -439,7 +442,8 @@ tokens):
   `contextBudgetTokens` (+50–100k) **and** a sharpened mission — never the same
   budget unchanged.
 
-When no plan is active, the session is 100% normal (no injected message, no guidelines).
+When no plan is active, the session is normal apart from the five always-active tools
+(§8.1): no protocol message is injected and no guidelines are added until a plan exists.
 
 ### 8.3 Review gate (completion discipline)
 
@@ -457,7 +461,6 @@ While a plan is active (updated on task start/end + throttled during runs):
 
 ```
 ⏳ thinkpython-polish · 3 done · 12 planned · t4 running 2m13s · ctx 41k
-   → Polish chapter04 (functions)
 ```
 
 Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan`.
@@ -529,8 +532,7 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
   collapsed stats line); task lists flag them `⚠ over-budget`. Done tasks stopped at the
   turn cap carry `⚠ over turns` (and `· ⚠over-turns` in the collapsed stats line).
 - The widget line (§9.1) appends the running task's profile (e.g. `… t4 running 2m13s ·
-  ctx 41k · coder`); `plan_status` task lines and the `final-report.md` per-task index
-  include profile/thinking (all additive — back-compat rows unchanged).
+  ctx 41k · coder`); `plan_status` task lines append the profile tag only (no thinking — that stays in the report); the `final-report.md` per-task index records profile/model/thinking (all additive — back-compat rows unchanged).
 
 ### 9.4 Notifications
 
@@ -633,7 +635,7 @@ end-to-end.
 
 ## 13. Known Issues
 
-1. **pi version pin.** The extension is pinned to pi 0.85.0; the worker stream
+1. **pi version pin.** The extension is pinned to pi 0.85.1; the worker stream
    parsing is verified against that version's JSON event stream and must be
    re-verified before bumping the pin (see README).
 2. **Local servers underreport `usage.totalTokens`.** The reference local
@@ -667,7 +669,7 @@ end-to-end.
    record.
 8. **True thinking-`off` needs dedicated model entries.** No profile uses
    `off` today: it requires a dedicated `-nt` model entry with tuned server
-   parameters (RESEARCH.md §7); adding such an entry enables off-profiles
+   parameters (local/RESEARCH.md §7); adding such an entry enables off-profiles
    with no code change.
 9. **Deferred footguns (accepted, not fixed):** the mission + attached reports
    ride the worker's stdin as an RPC `prompt` command (not argv — no ARG_MAX bound,
@@ -718,7 +720,7 @@ PiDelegation/
 ├── README.md                  entry point: what/why, requirements, tests, links
 ├── DESIGN.md                  this document
 ├── AGENTS.md                  dev guidance: layout, test suites, conventions, gotchas
-├── RESEARCH.md                research archive (ecosystem survey + design decisions)
+├── local/                     maintainer-only (audits, eval, research); gitignored
 ├── .pi/
 │   └── extensions/
 │       └── delegation/
@@ -752,7 +754,7 @@ pi packages only); `package.json` added only when packaging for sharing.
 - Conductor = hidden spawned session (pi-conductor style) → **rejected** in favor of
   conductor = user's main session (direct conversation; native steer/cancel).
 - Subprocess workers (JSON mode) over in-process SDK (simpler v1; serial makes overhead
-  negligible; server-side model means no reload cost). RPC interface reserved for v1.1.
+  negligible; server-side model means no reload cost). RPC interface reserved for v1.1. — *superseded: the RPC transport (`--mode rpc`) is the delivered worker transport (§7.1); only user-driven interactive steering remains v1.1 (§14).*
 - Auto-commit → **rejected**; conductor-decided commits + standardized git-state recording.
 - Reports in repo (`editorial-pass/` style) → **rejected**; `~/.pi/plans/` per user
   preference (recoverable, out of git).

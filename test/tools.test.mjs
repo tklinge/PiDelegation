@@ -252,7 +252,7 @@ const check = (name, cond, extra = "") => {
 // ---------------------------------------------------------------- P2: pi version pin-check (T9 locator)
 section("p2-pin-check");
 {
-	const PI_PIN = "0.85.0";
+	const PI_PIN = "0.85.1";
 	const pi = locatePi();
 	const installed = pi ? pi.version : null;
 	const ok = pi != null && installed === PI_PIN;
@@ -368,6 +368,19 @@ let planId;
 		threw = e.message;
 	}
 	check("start-plan-ownership", /already owns active plan/.test(threw ?? ""), threw ?? "no throw");
+}
+
+// R9 (audit): the rejected second start_plan must be a CLEAN refusal — pin the
+// actual behavior: no fresh plan appears on disk and the first plan is untouched.
+{
+	const planDirs = fs.readdirSync(path.join(tmpHome, ".pi", "plans"));
+	check("r9-refused-start-leaves-one-plan", planDirs.length === 1 && planDirs[0] === planId, planDirs.join(","));
+	const untouched = readPlan(planId);
+	check(
+		"r9-original-plan-untouched",
+		untouched.status === "active" && untouched.goal === "Tools unit test" && untouched.outlook.length === 2,
+		JSON.stringify({ status: untouched.status, goal: untouched.goal, outlook: untouched.outlook }),
+	);
 }
 
 // plan_status shows the active plan
@@ -3000,6 +3013,182 @@ section("C9 sendPlanFeedback rejection");
 		fakePi.sendUserMessage = origSendUserMessage;
 		console.warn = origWarn;
 	}
+}
+
+// ---------------------------------------------------------------- concurrency: parallel sibling tool calls
+section("concurrency-outlook-vs-complete");
+//
+// pi executes the sibling tool calls of one assistant message in PARALLEL
+// (Promise.all over toolUseBlocks in pi-coding-agent). Tool handlers used to
+// write back the plan.json snapshot they loaded at entry (getActivePlan), so
+// an interleaved sibling write (entry-load A → entry-load B → save A → save B)
+// let the later save clobber the earlier sibling's fields (README risk R3).
+// The tool-side write sites now merge against the current on-disk state at
+// write time (plan-store savePlanMerged; completePlan is disk-fresh), so
+// concurrent tool-side writes merge instead of clobber.
+//
+// Drives the two tool-side writes (set_outlook + complete_plan) with
+// Promise.all against the SAME on-disk plan — each handler loads its own
+// entry snapshot via getActivePlan(); NO in-memory plan object is shared
+// between the two calls. Both writes must survive in the final plan.json:
+// the new outlook AND complete_plan's status (with the summary in
+// final-report.md).
+{
+	const concCtx = { ...fakeCtx, sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "concurrency.jsonl"), buildContextEntries: () => [] } };
+	for (const h of eventHandlers.session_start ?? []) await h({}, concCtx);
+	const concStart = await tools.start_plan.execute("conc1", { goal: "concurrency guard", outlook: ["initial item"] }, new AbortController().signal, () => {}, concCtx);
+	const concId = concStart.details.planId;
+
+	const [concOut, concComplete] = await Promise.all([
+		tools.set_outlook.execute("conc2", { titles: ["concurrent A", "concurrent B"] }, new AbortController().signal, () => {}, concCtx),
+		tools.complete_plan.execute("conc3", { summary: "concurrency summary" }, new AbortController().signal, () => {}, concCtx),
+	]);
+
+	const concPlan = readPlan(concId);
+	check(
+		"tool-concurrency-outlook-vs-complete-both-resolve",
+		typeof concOut?.content?.[0]?.text === "string" && typeof concComplete?.content?.[0]?.text === "string",
+		`outlook=${String(concOut?.content?.[0]?.text).slice(0, 40)} · complete=${String(concComplete?.content?.[0]?.text).slice(0, 40)}`,
+	);
+	check(
+		"tool-concurrency-outlook-vs-complete-status-complete",
+		concPlan.status === "complete",
+		`status=${concPlan.status}`,
+	);
+	check(
+		"tool-concurrency-outlook-vs-complete-outlook-survived",
+		JSON.stringify(concPlan.outlook) === JSON.stringify(["concurrent A", "concurrent B"]),
+		JSON.stringify(concPlan.outlook),
+	);
+	check(
+		"tool-concurrency-outlook-vs-complete-tasks-unchanged",
+		Array.isArray(concPlan.tasks) && concPlan.tasks.length === 0,
+		`tasks=${concPlan.tasks?.length}`,
+	);
+	const concReport = path.join(tmpHome, ".pi", "plans", concId, "final-report.md");
+	check(
+		"tool-concurrency-outlook-vs-complete-final-report-summary",
+		fs.existsSync(concReport) && fs.readFileSync(concReport, "utf8").includes("concurrency summary"),
+		concReport,
+	);
+}
+
+// ---------------------------------------------------------------- serial execution: busy rejection
+section("serial-busy-rejection");
+//
+// The executor is serial per plan (DESIGN §4, invariant "Serial execution" —
+// flagged "no named test" in 02-testing §6): while a task is running, a
+// second dispatch_task must be rejected AND must not create a second task
+// record in plan.json. The runner is gated the way the existing dispatch
+// tests fake the worker (swap workerMod.runWorker for a stub awaiting a
+// deferred).
+{
+	const busyCtx = { ...fakeCtx, sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "busy.jsonl"), buildContextEntries: () => [] } };
+	for (const h of eventHandlers.session_start ?? []) await h({}, busyCtx);
+	const busyStart = await tools.start_plan.execute("busy1", { goal: "serial busy guard", outlook: ["t"] }, new AbortController().signal, () => {}, busyCtx);
+	const busyId = busyStart.details.planId;
+
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realRunWorker = workerMod.runWorker;
+	let releaseGate = null;
+	const gate = new Promise((r) => { releaseGate = r; });
+	workerMod.runWorker = async () => {
+		await gate;
+		return { exitCode: 0, finalText: "### Digest\n- gated\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone", turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, peakContextTokens: 100, failureReason: null, stderrTail: "" };
+	};
+
+	const busyDispatch = tools.dispatch_task.execute("busy2", { mission: "first (gated) mission", title: "First gated" }, new AbortController().signal, () => {}, busyCtx);
+	// the dispatch handler runs synchronously up to its first await — by the
+	// time execute() has been called, the t1 task record is already on disk
+	// (status "running") and the plan is marked busy in-memory
+	await new Promise((r) => setImmediate(r));
+	const busyPlanRunning = readPlan(busyId);
+	check(
+		"serial-busy-rejection-first-task-running",
+		busyPlanRunning.tasks?.length === 1 && busyPlanRunning.tasks[0].id === "t1" && busyPlanRunning.tasks[0].status === "running",
+		JSON.stringify(busyPlanRunning.tasks?.map((t) => [t.id, t.status])),
+	);
+
+	let busyErr = null;
+	try {
+		await tools.dispatch_task.execute("busy3", { mission: "second mission", title: "Second" }, new AbortController().signal, () => {}, busyCtx);
+	} catch (e) {
+		busyErr = e.message;
+	}
+	check(
+		"serial-busy-rejection-second-rejected",
+		busyErr === `Plan ${busyId} already has a running task — wait for it to finish (serial execution).`,
+		busyErr ?? "no throw",
+	);
+	const busyPlanAfter = readPlan(busyId);
+	check(
+		"serial-busy-rejection-no-second-task-record",
+		busyPlanAfter.tasks?.length === 1 && busyPlanAfter.tasks[0].id === "t1",
+		JSON.stringify(busyPlanAfter.tasks?.map((t) => t.id)),
+	);
+
+	// cleanup: release the gate so the gated dispatch completes, then restore
+	releaseGate();
+	try {
+		await busyDispatch;
+	} catch {
+		/* the gated dispatch's outcome is not under test */
+	}
+	workerMod.runWorker = realRunWorker;
+	const busyPlanDone = readPlan(busyId);
+	check("serial-busy-rejection-task-finished", busyPlanDone.tasks?.[0]?.status === "done", `status=${busyPlanDone.tasks?.[0]?.status}`);
+}
+
+// ---------------------------------------------------------------- R11: /proc degradation warning
+section("r11: /proc availability warning");
+{
+	const workerMod11 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const { isProcUnavailable, warnProcUnavailableOnce, readProcStartTime } = workerMod11;
+
+	// the root probe must agree with the filesystem (platform-agnostic)
+	check(
+		"r11-proc-probe-matches-fs",
+		isProcUnavailable("/proc") === !fs.existsSync("/proc"),
+		`probe=${isProcUnavailable("/proc")} exists=${fs.existsSync("/proc")}`,
+	);
+	check("r11-missing-root-unavailable", isProcUnavailable("/nonexistent-r11-root") === true, "expected true");
+
+	// one-time emission for an unavailable root (fresh module instance → flag unset)
+	const warnings = [];
+	const origWarn = console.warn;
+	console.warn = (msg) => warnings.push(String(msg));
+	let emitted = null;
+	let second = null;
+	try {
+		emitted = warnProcUnavailableOnce("/nonexistent-r11-root");
+		second = warnProcUnavailableOnce("/nonexistent-r11-root");
+	} finally {
+		console.warn = origWarn;
+	}
+	check(
+		"r11-warn-emitted-once",
+		emitted === true && second === false && warnings.length === 1 && /\/proc/.test(warnings[0]) && /PID-reuse/.test(warnings[0]),
+		JSON.stringify({ emitted, second, warnings }),
+	);
+	// an available root never emits, even after the flag is already set
+	check("r11-warn-suppressed-when-proc-present", warnProcUnavailableOnce("/proc") === false && warnings.length === 1, `count=${warnings.length}`);
+
+	// production path: readProcStartTime on a confirmed-dead pid warns exactly
+	// when /proc is absent (the R11 degradation), never on an ordinary Linux death
+	const { spawn: cpSpawn11 } = await import("node:child_process");
+	const deadProc11 = cpSpawn11(process.execPath, ["-e", "setTimeout(()=>{},50)"]);
+	await new Promise((res) => deadProc11.on("exit", res));
+	const expectWarn = fs.existsSync("/proc") ? 0 : 1;
+	let prodWarns = 0;
+	const origWarn2 = console.warn;
+	console.warn = () => prodWarns++;
+	let st11 = null;
+	try {
+		st11 = readProcStartTime(deadProc11.pid);
+	} finally {
+		console.warn = origWarn2;
+	}
+	check("r11-dead-pid-warning-matches-platform", st11 === null && prodWarns === expectWarn, `st=${st11} warns=${prodWarns} expect=${expectWarn}`);
 }
 
 // ---------------------------------------------------------------- cleanup
