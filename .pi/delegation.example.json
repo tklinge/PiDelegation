@@ -9,6 +9,10 @@
   "model": null,
   "thinking": null,
   "gitRecord": true,
+  "reviewGate": "hard",
+  "reviewDocDir": ".pi/plan-review",
+  "reviewReReview": "explicit",
+  "planDocPointer": true,
   "defaultProfile": "main",
   "profiles": {
     "main": {

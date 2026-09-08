@@ -97,6 +97,8 @@ export function buildMissionPrompt(opts: {
 	workingState?: WorkingState;
 	/** Report size cap in bytes rendered into the report-format instruction (default 8192). */
 	reportCapBytes?: number;
+	/** Plan-of-record + prior-report paths (paths only — the worker reads files itself). */
+	planContext?: { planDocPath?: string; priorReportPaths?: string[] };
 }): string {
 	const parts: string[] = [];
 	parts.push(`Task ${opts.taskId}: ${opts.title}`);
@@ -127,6 +129,17 @@ export function buildMissionPrompt(opts: {
 			lines.push("- The repo has uncommitted changes (possibly from that task):\n" + ws.gitState.trim());
 		}
 		parts.push(`\nWORKING STATE\n${lines.join("\n")}`);
+	}
+
+	const pc = opts.planContext;
+	if (pc && (pc.planDocPath || (pc.priorReportPaths && pc.priorReportPaths.length > 0))) {
+		const lines: string[] = [];
+		if (pc.planDocPath) lines.push(`Plan of record: ${pc.planDocPath} — read for context.`);
+		if (pc.priorReportPaths && pc.priorReportPaths.length > 0)
+			lines.push(
+				`Prior task reports: ${pc.priorReportPaths.join(", ")} — attach-reports content was inlined above; read further detail from these files.`,
+			);
+		parts.push(`\nPLAN OF RECORD\n${lines.join("\n")}`);
 	}
 
 	parts.push(`\nREQUIREMENTS

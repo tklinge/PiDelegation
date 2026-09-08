@@ -35,6 +35,10 @@ const KNOWN_KEYS: (keyof DelegationConfig)[] = [
 	"model",
 	"thinking",
 	"gitRecord",
+	"reviewGate",
+	"reviewDocDir",
+	"reviewReReview",
+	"planDocPointer",
 ];
 
 function coerceNumber(v: unknown, fallback: number): number {
@@ -151,6 +155,15 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 				}
 			} else if (key === "gitRecord") {
 				if (typeof value === "boolean") cfg.gitRecord = value;
+			} else if (key === "reviewGate") {
+				if (value === "hard" || value === "advisory" || value === "off") cfg.reviewGate = value;
+			} else if (key === "reviewDocDir") {
+				if (typeof value === "string" && value.trim() && !path.isAbsolute(value) && !value.split("/").includes(".."))
+					cfg.reviewDocDir = value.trim();
+			} else if (key === "reviewReReview") {
+				if (value === "never" || value === "explicit" || value === "always") cfg.reviewReReview = value;
+			} else if (key === "planDocPointer") {
+				if (typeof value === "boolean") cfg.planDocPointer = value;
 			} else {
 				(cfg as Record<string, number>)[key] = coerceNumber(value, cfg[key] as number);
 			}

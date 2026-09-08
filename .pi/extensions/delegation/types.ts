@@ -2,7 +2,24 @@
  * PiDelegation — shared types (DESIGN.md §3, §6).
  */
 
-export type PlanStatus = "active" | "complete" | "aborted";
+export type PlanStatus = "active" | "complete" | "aborted" | "superseded";
+
+/** Evidence for the pre-execution review cycle (plan doc §2.2). */
+export interface PlanReview {
+	status: "pending" | "approved";
+	source?: "plannotator" | "manual";
+	/** Plan-of-record path (repo-relative; plan-dir copy for workers). */
+	file: string;
+	/** sha256 hex of the approved doc. */
+	contentHash?: string;
+	approvedAt?: string;
+	/** Latest denial feedback / approval notes. */
+	feedback?: string;
+	/** Pending shared-API review (restart recovery). */
+	reviewId?: string;
+	/** plan.version at approval (drift indicator). */
+	reviewedVersion: number;
+}
 
 export type TaskStatus = "running" | "done" | "failed" | "cancelled" | "interrupted";
 
@@ -93,6 +110,10 @@ export interface Plan {
 	createdAt: string;
 	updatedAt: string;
 	status: PlanStatus;
+	/** Pre-execution review evidence; absent on legacy plans → unrestricted. */
+	review?: PlanReview;
+	/** Tier-2 successor plan id (set when this plan is superseded). */
+	supersededBy?: string;
 	/** Advisory ordered list of intended-but-undispatched tasks (string back-compat | OutlookItem). */
 	outlook: Array<string | OutlookItem>;
 	/** pi session file that owns this plan (one-active-plan-per-session, §6.4; recovered from disk). */
@@ -134,6 +155,14 @@ export interface DelegationConfig {
 	profiles: Record<string, Profile>;
 	/** Default profile used when dispatch_task omits `profile`; undefined = none. */
 	defaultProfile?: string;
+	/** Pre-execution review gate: hard = dispatch requires approval evidence; advisory = review offered, never blocks; off = no review. */
+	reviewGate: "hard" | "advisory" | "off";
+	/** Repo-relative dir for rendered plan-of-record docs (no-planFile path); must stay in-cwd. */
+	reviewDocDir: string;
+	/** Post-approval outlook drift re-opening review: never / explicit (only set_outlook(reReview:true)) / always. */
+	reviewReReview: "never" | "explicit" | "always";
+	/** Prepend the plan-of-record + prior-reports path block to dispatched missions. */
+	planDocPointer: boolean;
 }
 
 export const DEFAULT_CONFIG: DelegationConfig = {
@@ -149,9 +178,13 @@ export const DEFAULT_CONFIG: DelegationConfig = {
 	gitRecord: true,
 	profiles: {},
 	defaultProfile: undefined,
+	reviewGate: "hard",
+	reviewDocDir: ".pi/plan-review",
+	reviewReReview: "explicit",
+	planDocPointer: true,
 };
 
-export const IS_TERMINAL_PLAN = (p: Plan) => p.status === "complete" || p.status === "aborted";
+export const IS_TERMINAL_PLAN = (p: Plan) => p.status === "complete" || p.status === "aborted" || p.status === "superseded";
 
 /** Tasks that can be re-run fresh or resumed via dispatch_task(resumeTaskId). */
 export const IS_RESUMABLE_TASK = (t: Task) =>

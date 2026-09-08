@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import type { Plan, Task, OutlookItem } from "./types.ts";
+import type { Plan, Task, OutlookItem, PlanReview } from "./types.ts";
 import { IS_TERMINAL_PLAN } from "./types.ts";
 import { loadConfig } from "./config.ts";
 import {
@@ -138,6 +138,24 @@ export function verifyTaskFilePath(
  * array entries) are repaired so plan_status/complete_plan degrade gracefully
  * instead of throwing in result formatting (AUDIT T2/C18). The id + tasks
  * validation is the hard gate; this is not a schema validator. */
+/** Defensively normalize the optional review-evidence block (malformed → dropped). */
+function parseReviewField(v: unknown): PlanReview | undefined {
+	if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+	const r = v as Record<string, unknown>;
+	const status = r.status === "approved" ? "approved" : r.status === "pending" ? "pending" : undefined;
+	if (!status) return undefined;
+	if (typeof r.file !== "string" || !r.file.trim()) return undefined;
+	if (typeof r.reviewedVersion !== "number" || !Number.isFinite(r.reviewedVersion)) return undefined;
+	const out: PlanReview = { status, file: r.file.trim(), reviewedVersion: r.reviewedVersion };
+	const source = r.source === "plannotator" ? "plannotator" : r.source === "manual" ? "manual" : undefined;
+	if (source) out.source = source;
+	if (typeof r.contentHash === "string" && r.contentHash) out.contentHash = r.contentHash;
+	if (typeof r.approvedAt === "string" && r.approvedAt) out.approvedAt = r.approvedAt;
+	if (typeof r.feedback === "string" && r.feedback) out.feedback = r.feedback;
+	if (typeof r.reviewId === "string" && r.reviewId) out.reviewId = r.reviewId;
+	return out;
+}
+
 export function loadPlan(planId: string): Plan | null {
 	try {
 		const raw = fs.readFileSync(planJsonPath(planId), "utf8");
@@ -149,7 +167,9 @@ export function loadPlan(planId: string): Plan | null {
 			: [];
 		if (typeof parsed.goal !== "string") parsed.goal = "";
 		if (typeof parsed.repo !== "string") parsed.repo = "";
-		if (parsed.status !== "active" && parsed.status !== "complete" && parsed.status !== "aborted") parsed.status = "active";
+		if (parsed.status !== "active" && parsed.status !== "complete" && parsed.status !== "aborted" && parsed.status !== "superseded") parsed.status = "active";
+		if (typeof parsed.supersededBy !== "string") parsed.supersededBy = undefined;
+		parsed.review = parseReviewField(parsed.review);
 		if (!Number.isFinite(parsed.version)) parsed.version = 1;
 		if (typeof parsed.createdAt !== "string") parsed.createdAt = new Date(0).toISOString();
 		if (typeof parsed.updatedAt !== "string") parsed.updatedAt = new Date(0).toISOString();
