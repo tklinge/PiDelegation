@@ -469,6 +469,10 @@ export interface PlanOverlayOptions {
 	getSnapshot: () => PlanSnapshot;
 	/** framed plan-feedback sink (f key); wired to pi.sendUserMessage in index.ts. */
 	sendFeedback?: (text: string) => void;
+	/** manual review-approval sink (a key) — records manual evidence in index.ts. */
+	approveReview?: () => void;
+	/** open-in-plannotator sink (o key): target "task:<id>" | "finalReport" | "plan". */
+	openInPlannotator?: (target: string) => void;
 }
 
 /** Control characters (C0 + DEL) that the feedback input must never store. */
@@ -499,6 +503,8 @@ export class PlanOverlayComponent {
 	// snapshot on every render; only the scroll offset is kept
 	private planOffset = 0;
 	private goalOffset = 0;
+	/** review approve (a key): double-press confirm timestamp (0 = not armed). */
+	private confirmApproveAt = 0;
 	private flashMsg = "";
 	private flashUntil = 0;
 	private timer: ReturnType<typeof setInterval> | null = null;
@@ -627,6 +633,33 @@ export class PlanOverlayComponent {
 				if (!snap.plan) return this.setFlash("no active plan");
 				this.goalOffset = 0;
 				this.view = "goal";
+				return;
+			}
+			if (key === "a") {
+				const review = snap.plan?.review;
+				if (!review) return this.setFlash("no review state on this plan");
+				if (review.status !== "pending") return this.setFlash("review already approved");
+				if (this.confirmApproveAt > 0 && Date.now() - this.confirmApproveAt < 5000) {
+					this.confirmApproveAt = 0;
+					const cb = this.opts.approveReview;
+					if (cb) {
+						cb();
+						this.setFlash("review approved (manual) — dispatch unblocked");
+					} else {
+						this.setFlash("manual approval not available");
+					}
+					return;
+				}
+				this.confirmApproveAt = Date.now();
+				this.setFlash("press a again to approve (manual evidence)");
+				return;
+			}
+			if (key === "o") {
+				const cb = this.opts.openInPlannotator;
+				if (!cb) return this.setFlash("open-in-plannotator not available");
+				const task = snap.plan ? snap.plan.tasks[this.selected] : undefined;
+				const target = task ? `task:${task.id}` : snap.plan?.status === "complete" ? "finalReport" : "plan";
+				cb(target);
 				return;
 			}
 			return;
@@ -851,6 +884,14 @@ export class PlanOverlayComponent {
 			lines.push(`${f("muted", "goal: ")}${plan.goal}`);
 			lines.push(`${f("muted", "repo: ")}${plan.repo}`);
 			lines.push(f("muted", `tasks: ${plan.tasks.length} total (${done} done) · outlook: ${plan.outlook.length} · ${state}`));
+			if (plan.review) {
+				if (plan.review.status === "pending") {
+					lines.push(f("warning", `review: PENDING — ${plan.review.file} (a approve · o open in plannotator)`));
+				} else {
+					const drift = plan.review.reviewedVersion < plan.version ? ` (reviewed@v${plan.review.reviewedVersion}, now v${plan.version})` : "";
+					lines.push(f("success", `review: approved${drift} — ${plan.review.file}`));
+				}
+			}
 			lines.push("");
 			// tasks pane
 			lines.push(f("toolTitle", this.opts.theme.bold("TASKS")));
@@ -942,7 +983,9 @@ export class PlanOverlayComponent {
 				"dim",
 				this.feedbackInput !== null
 					? "  enter send · esc cancel"
-					: "  ↑/↓ select · r report · m mission · l live · p plan · g goal · f feedback · ctrl-c/esc close",
+					: snap.plan?.review?.status === "pending"
+						? "  ↑/↓ select · r report · m mission · l live · p plan · g goal · a approve · o open · f feedback · ctrl-c/esc close"
+						: "  ↑/↓ select · r report · m mission · l live · p plan · g goal · f feedback · ctrl-c/esc close",
 			),
 		);
 		return lines;

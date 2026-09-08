@@ -145,6 +145,8 @@ export interface EvidenceStore {
 	record(entry: ReviewEvidence): void;
 	latest(planId: string): ReviewEvidence | undefined;
 	all(planId: string): ReviewEvidence[];
+	/** Most recent approval (any plan) for a doc hash — satisfies the gate immediately on restart of an identical plan. */
+	findApprovedByHash(hash: string): ReviewEvidence | undefined;
 }
 
 /**
@@ -172,6 +174,15 @@ export function createEvidenceStore(appendEntry?: (customType: string, data: unk
 		},
 		all(planId: string): ReviewEvidence[] {
 			return [...(byPlan.get(planId) ?? [])];
+		},
+		findApprovedByHash(hash: string): ReviewEvidence | undefined {
+			let found: ReviewEvidence | undefined;
+			for (const list of byPlan.values()) {
+				for (const e of list) {
+					if (e.event === "approved" && e.contentHash === hash) found = e;
+				}
+			}
+			return found;
 		},
 	};
 }

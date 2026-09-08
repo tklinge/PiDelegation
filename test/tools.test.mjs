@@ -139,6 +139,9 @@ export const getAgentDir = () => path.join(os.homedir(), CONFIG_DIR_NAME, "agent
 	fs.writeFileSync(
 		path.join(agentDir, "delegation.json"),
 		JSON.stringify({
+			// T2: keep this suite's pre-gate behavior as-is (regression baseline);
+			// the review gate itself is tested explicitly in the "t2-review-gate" section.
+			reviewGate: "off",
 			profiles: { glob: { model: "unsloth/global-only-model", thinking: null, contextBudgetTokens: 111000 } },
 		}),
 	);
@@ -204,6 +207,7 @@ const fakePi = {
 	registerCommand: (name, def) => {
 		commands[name] = def;
 	},
+	events: { on: () => {} }, // plannotator bridge listeners (no-op in the fake)
 	getActiveTools: () => [...activeTools],
 	setActiveTools: (names) => {
 		setActiveCalls.push([...names]);
@@ -3189,6 +3193,84 @@ section("r11: /proc availability warning");
 		console.warn = origWarn2;
 	}
 	check("r11-dead-pid-warning-matches-platform", st11 === null && prodWarns === expectWarn, `st=${st11} warns=${prodWarns} expect=${expectWarn}`);
+}
+
+// ---------------------------------------------------------------- T2 review gate
+section("t2-review-gate");
+{
+	const gateCfgFile = path.join(scratchRepo, ".pi", "delegation.json");
+	// A prior section leaves an active plan with non-terminal tasks (one per
+	// session, not completable via the tool) — mark it aborted on disk (direct
+	// plan.json surgery, the same technique earlier sections use).
+	{
+		const plansDir = path.join(tmpHome, ".pi", "plans");
+		for (const id of (fs.existsSync(plansDir) ? fs.readdirSync(plansDir) : [])) {
+			const pj = path.join(plansDir, id, "plan.json");
+			try {
+				const p = JSON.parse(fs.readFileSync(pj, "utf8"));
+				if (p.status === "active") {
+					p.status = "aborted";
+					fs.writeFileSync(pj, JSON.stringify(p, null, 2));
+				}
+			} catch { /* unreadable — ignore */ }
+		}
+	}
+	// D1: default hard — dispatch is blocked until a human approves the review
+	fs.writeFileSync(gateCfgFile, JSON.stringify({ reviewGate: "hard" }));
+	let gateErr = null;
+	let gatePlanId;
+	try {
+		const res = await tools.start_plan.execute("tg1", { goal: "Review gate drill", outlook: ["G1"] }, new AbortController().signal, () => {}, fakeCtx);
+		gatePlanId = res.details.planId;
+	} catch (e) {
+		gateErr = e.message;
+	}
+	check("gate-plan-created", gateErr === null && !!gatePlanId, gateErr ?? "");
+	const gatePlan = gatePlanId ? readPlan(gatePlanId) : null;
+	check(
+		"gate-plan-pending",
+		!!gatePlan?.review && gatePlan.review.status === "pending" && (gatePlan.review.contentHash?.length ?? 0) >= 16,
+		JSON.stringify(gatePlan?.review ?? null),
+	);
+	gateErr = null;
+	try {
+		await tools.dispatch_task.execute("tg2", { mission: "should be blocked" }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		gateErr = e.message;
+	}
+	check("gate-dispatch-blocked", /awaiting human review/.test(gateErr ?? ""), gateErr ?? "no throw");
+
+	// manual approval via the /planreview command (fallback path, no Plannotator in fake HOME)
+	await commands.planreview.handler("approve", fakeCtx);
+	const approvedPlan = readPlan(gatePlanId);
+	check(
+		"gate-manual-approve",
+		approvedPlan.review.status === "approved" && approvedPlan.review.source === "manual" && !!approvedPlan.review.approvedAt,
+		JSON.stringify(approvedPlan.review),
+	);
+
+	// approved evidence unblocks dispatch
+	gateErr = null;
+	try {
+		await tools.dispatch_task.execute("tg3", { mission: "m" }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		gateErr = e.message;
+	}
+	check("gate-dispatch-after-approve", gateErr === null, gateErr ?? "");
+	await tools.complete_plan.execute("tg6", { summary: "Gate drill complete." }, new AbortController().signal, () => {}, fakeCtx);
+
+	// advisory: dispatch proceeds, the human is only notified
+	fs.writeFileSync(gateCfgFile, JSON.stringify({ reviewGate: "advisory" }));
+	await tools.start_plan.execute("tg4", { goal: "Advisory gate drill", outlook: ["A1"] }, new AbortController().signal, () => {}, fakeCtx);
+	gateErr = null;
+	try {
+		await tools.dispatch_task.execute("tg5", { mission: "m" }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		gateErr = e.message;
+	}
+	check("gate-advisory-not-blocked", gateErr === null, gateErr ?? "");
+	await tools.complete_plan.execute("tg7", { summary: "Advisory drill complete." }, new AbortController().signal, () => {}, fakeCtx);
+	fs.rmSync(gateCfgFile, { force: true });
 }
 
 // ---------------------------------------------------------------- cleanup
