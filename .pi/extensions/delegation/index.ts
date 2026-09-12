@@ -1777,6 +1777,84 @@ function registerTools(pi: ExtensionAPI): void {
 			return { content: [{ type: "text", text: lines.join("\n") }], details: {} };
 		},
 	});
+
+	// dispatch_scout (plan doc §2.10): one-off research worker in a SCRATCH plan —
+	// no plan required, distinct from dispatch_task (which is plan-bound and
+	// review-gated). The scratch plan is marked complete right after the run, so
+	// it is terminal and invisible to the recovery scan; the report stays on disk.
+	pi.registerTool({
+		name: "dispatch_scout",
+		label: "Dispatch Scout",
+		description:
+			"One-off scout worker: runs a single self-contained research mission in a SCRATCH plan (never the active plan) and returns status + digest + report path. No plan required; works with an active plan. Advisory result — distinct from dispatch_task, which dispatches into the active plan.",
+		promptSnippet: "Run a one-off scout worker (no plan needed)",
+		promptGuidelines: ["Use dispatch_scout for quick, self-contained research that should not touch the active plan (e.g. 'how does repo X do Y')."],
+		parameters: Type.Object({
+			mission: Type.String({ description: "Self-contained mission: exact question, paths to inspect, what to report" }),
+			title: Type.Optional(Type.String({ description: "Short title (default: first words of the mission)" })),
+			profile: Type.Optional(Type.String({ description: "Model profile name (see available profiles)" })),
+			model: Type.Optional(Type.String({ description: 'Explicit model override "provider/id" (wins over profile)' })),
+			thinking: Type.Optional(Type.String({ description: "Explicit thinking-level override: off|minimal|low|medium|high|xhigh (wins over profile)" })),
+			contextBudgetTokens: Type.Optional(Type.Number({ description: "Per-run context HARD-ceiling override (param > profile > global)" })),
+			maxTurns: Type.Optional(Type.Number({ description: "Per-run turn cap override" })),
+		}),
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			const repo = ctx.cwd;
+			const cfg = loadConfig(repo);
+			const resolved = resolveWorkerModel(ctx, { profile: params.profile, model: params.model, thinking: params.thinking }, cfg);
+			const plan = createPlan(`scout: ${params.title ?? params.mission.split(/\s+/).slice(0, 6).join(" ")}`, repo, []);
+			const taskId = nextTaskId(plan);
+			const task: Task = {
+				id: taskId,
+				title: params.title ?? params.mission.split(/\s+/).slice(0, 8).join(" "),
+				mission: params.mission,
+				attachedReports: [],
+				status: "running",
+				failureReason: null,
+				reportPath: reportPath(plan.id, taskId),
+				sessionPath: sessionPath(plan.id, taskId),
+			};
+			ensureTaskDir(plan.id, taskId);
+			addTask(plan, task);
+
+			runningPlans.add(plan.id);
+			try {
+				const { task: doneTask } = await executeTask({
+					plan,
+					task,
+					model: resolved.model,
+					thinking: resolved.thinking,
+					profile: resolved.profile,
+					selectedProfile: resolved.selectedProfile,
+					signal,
+					overrides: {
+						contextBudgetTokens: params.contextBudgetTokens,
+						maxTurns: params.maxTurns,
+					},
+				});
+				// terminal the scratch plan (its final report records the scout outcome) —
+				// it must never surface in the recovery scan (listRecoverablePlans)
+				const firstBullet = doneTask.digest?.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
+				completePlan(plan, `Scout [${doneTask.status}] ${doneTask.title} — ${firstBullet ?? "(no digest)"}`);
+				return {
+					content: [
+						{
+							type: "text",
+							text: [
+								`scout ${doneTask.id} [${doneTask.status}${doneTask.failureReason ? `: ${doneTask.failureReason}` : ""}] ${doneTask.title}`,
+								doneTask.digest ? `digest:\n${doneTask.digest.trim()}` : "digest: (none)",
+								`report: ${doneTask.reportPath}`,
+								`turns ${doneTask.turns ?? 0} · ctx peak ${doneTask.peakContextTokens ?? 0}`,
+							].join("\n"),
+						},
+					],
+					details: { status: doneTask.status, reportPath: doneTask.reportPath, scratchPlan: plan.id },
+				};
+			} finally {
+				runningPlans.delete(plan.id);
+			}
+		},
+	});
 }
 
 // ---------------------------------------------------------------- dev command (/delegation-test)

@@ -3273,6 +3273,44 @@ section("t2-review-gate");
 	fs.rmSync(gateCfgFile, { force: true });
 }
 
+// ---------------------------------------------------------------- T3 dispatch_scout
+section("t3-dispatch-scout");
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const planStore = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const realRunWorker = workerMod.runWorker;
+	workerMod.runWorker = async () => ({
+		exitCode: 0,
+		finalText: "### Digest\n- scouted ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+		turns: 5,
+		usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 },
+		peakContextTokens: 4200,
+		failureReason: null,
+		stderrTail: "",
+	});
+	let scoutErr = null;
+	let scoutRes = null;
+	try {
+		scoutRes = await tools.dispatch_scout.execute("ts1", { mission: "Check how X is implemented", title: "Scout check" }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		scoutErr = e.message;
+	}
+	check("scout-runs", scoutErr === null && scoutRes?.details?.status === "done", scoutErr ?? JSON.stringify(scoutRes?.details));
+	const scoutText = scoutRes?.content?.[0]?.text ?? "";
+	check("scout-result-shape", /scout t1 \[done\]/.test(scoutText) && scoutText.includes("- scouted ok") && /report: .*report\.md/.test(scoutText), scoutText.slice(0, 160));
+	const sp = scoutRes?.details?.scratchPlan;
+	const spj = sp ? readPlan(sp) : null;
+	check("scout-scratch-terminal", !!spj && spj.status === "complete", JSON.stringify({ id: sp, status: spj?.status }));
+	check(
+		"scout-scratch-not-recoverable",
+		!planStore.listRecoverablePlans().some((p) => p.id === sp),
+		JSON.stringify(planStore.listRecoverablePlans().map((p) => p.id)),
+	);
+	const finalRep = sp ? fs.readFileSync(path.join(tmpHome, ".pi", "plans", sp, "final-report.md"), "utf8") : "";
+	check("scout-final-report", finalRep.includes("Scout [done]"), finalRep.slice(0, 120));
+	workerMod.runWorker = realRunWorker;
+}
+
 // ---------------------------------------------------------------- cleanup
 section("cleanup");
 
