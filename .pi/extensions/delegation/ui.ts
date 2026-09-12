@@ -152,14 +152,16 @@ export function widgetLines(plan: Plan, running: RunningInfo | null): string[] {
 	const done = plan.tasks.filter((t) => t.status === "done").length;
 	const planned = plan.outlook.length;
 	const base = `${planSlug(plan)} · ${done} done · ${planned} planned`;
+	const superseded = plan.status === "superseded" ? " · ↪ superseded" : "";
+	const review = plan.review?.status === "pending" ? " · ⏸ review pending" : plan.review ? " · review ✓" : "";
 	if (running) {
 		const elapsed = formatDuration(Date.now() - new Date(running.startedAt).getTime());
 		const ctx = running.peakContextTokens > 0 ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : "";
 		const turns = running.turns != null ? ` · ${turnPct(running.turns, running.turnsBudget)}` : "";
 		const profile = running.profile ? ` · ${running.profile}` : "";
-		return [`⏳ ${base} · ${running.taskId} running ${elapsed}${ctx}${turns}${profile}`];
+		return [`⏳ ${base}${superseded}${review} · ${running.taskId} running ${elapsed}${ctx}${turns}${profile}`];
 	}
-	return [`⏳ ${base} · idle`];
+	return [`⏳ ${base}${superseded}${review} · idle`];
 }
 
 export function setPlanWidget(ctx: UiCtx, plan: Plan, running: RunningInfo | null): void {

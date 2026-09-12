@@ -88,11 +88,14 @@ EOF
 rm -f "$S1"
 rm -f "$REPO/drill.txt"
 mkdir -p "$BASE" "$REPO"
+# automated drill: no human to approve the plan review — disable the gate
+mkdir -p "$REPO/.pi"
+echo '{"reviewGate":"off"}' > "$REPO/.pi/delegation.json"
 
 # --- Phase 1: session 1, conductor in its own process group
 log "Phase 1: launching session 1 (conductor)"
 cd "$REPO"
-setsid timeout 600 pi -p -e "$EXT" --thinking off --session "$S1" "$PROMPT1" \
+setsid timeout 600 pi -p -e "$EXT" --thinking medium --session "$S1" "$PROMPT1" \
     > "$BASE/s1.log" 2>&1 < /dev/null &
 CPID=$!
 sleep 2
@@ -201,7 +204,7 @@ if [ -n "$HB" ]; then
   sleep "$WAIT"
 fi
 cd "$REPO"
-timeout 600 pi -p -e "$EXT" --thinking off --session "$S1" "$PROMPT2" \
+timeout 600 pi -p -e "$EXT" --thinking medium --session "$S1" "$PROMPT2" \
     > "$BASE/s2.log" 2>&1 < /dev/null
 S2_RC=$?
 log "session 2 exited rc=$S2_RC"

@@ -156,6 +156,28 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
     `len(out)` *before* the triggering keypress and check new bytes with an
     offset window (`saw(marker, since)` pattern), not a second sequential
     `wait_for`.
+19. **Plannotator integration facts:** the delegation extension talks to
+    Plannotator ONLY over the plain-string pi event bus
+    (`plannotator:request` / `plannotator:review-result` /
+    `plannotator:plan-approved`) — no imports, no package.json deps, no build
+    step. The bridge (`plannotator-bridge.ts`) emits a `(channel, payload)`
+    FUNCTION via `plannotatorEmit()`; passing the pi object instead silently
+    no-ops (the request helper catches the throw and resolves null) — the
+    review UI then never opens and only "not available" fallbacks appear.
+    **Re-verify on Plannotator upgrade:** the event contract and the
+    `plan-review` / `review-status` / `annotate` actions are from
+    v0.27.x (`plannotator-events.ts`); check `npm view @plannotator/pi-extension
+    time` cadence and the bundled `plannotator-events.ts` before assuming
+    compatibility. **CLI/skill confusion:** the Plannotator *skill* is
+    CLI-first — in pi sessions use the `/plannotator-*` slash commands
+    (`plannotator annotate <f>` → `/plannotator-annotate <f>`,
+    `plannotator last` → `/plannotator-last`; plan review → planning mode or
+    the delegation `start_plan` flow; `plannotator sessions` → no pi
+    equivalent). The `plannotator` binary exists only if the full multi-agent
+    installer was run. Per repo, Plannotator must run in
+    `{"executionMode":"external"}` (`.pi/plannotator.json`) — otherwise
+    approving via `/plannotator-plan-mode` hands execution to Plannotator's
+    own executor (the extension warns once at `start_plan`/`session_start`).
 
 ## Known issues & future direction
 
@@ -176,28 +198,50 @@ echo hi > README.md && git add -A && git commit -qm init
 cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation --thinking off
 ```
 
-1. **Start a plan + long task:** ask the conductor to call `start_plan` (goal
-   "Manual check", outlook `["Long append drill"]`) then immediately
-   `dispatch_task` with a multi-step mission (e.g. "create drill.txt by
-   appending lines 1..400 in EIGHT 50-line seq commands, each followed by a
-   `wc -l` check"). Expect: start notification, widget
+1. **Start a plan (review gate):** ask the conductor to call `start_plan`
+   (goal "Manual check", outlook `["Long append drill"]`). Expect: the review
+   doc written (`.pi/plan-review/<id>.md`), a review line in the widget
+   (`⏸ review pending`), and — with Plannotator installed — the browser review
+   opening; **`dispatch_task` is BLOCKED until approval** (`reviewGate: hard`
+   default). Approve via the Plannotator UI, the `/plan` overlay key `a`
+   (inline confirm), or `/planreview approve`. (Drill shortcut: set
+   `{"reviewGate":"off"}` in the scratch repo's `.pi/delegation.json`.)
+2. **Long task:** now `dispatch_task` with a multi-step mission (e.g. "create
+   drill.txt by appending lines 1..400 in EIGHT 50-line seq commands, each
+   followed by a `wc -l` check"). Expect: start notification, widget
    `⏳ … · t1 running …`, live tool row.
-2. **While it runs:** `/plan` (double-Enter — gotcha 2) → overlay: tasks
-   pane `⏳ t1 …`, outlook, hint line. `l` → live transcript view
+3. **While it runs:** `/plan` (double-Enter — gotcha 2) → overlay: review
+   line (`review: approved …`), tasks pane `⏳ t1 …`, outlook, hint line
+   (adds `a approve · o open` while a review is pending). `l` → live transcript view
    (word-wrapped, stick-to-tail; `↑`/`k` releases, `↓`/`end` re-sticks; the
    worker's thinking is shown raw per-line with a `◆ ` prefix by default —
    `T` collapses each thinking block to one `◆ thinking (N lines)` marker). `p` → plan
    "Epic" view, `g` →
    goal view. `Esc` back, `Esc` close (never cancels the worker).
-3. **Steer at the boundary:** while t1 runs, send a normal chat message
+4. **Open in Plannotator (`o`):** with a task selected, `o` opens its report
+   (or the inline mission text) in the Plannotator browser UI; closing without
+   submitting injects nothing; without Plannotator → built-in pager fallback
+   flash.
+5. **Steer at the boundary:** while t1 runs, send a normal chat message
    ("When the task ends, say 'boundary-steer-ok' before your next action.") —
    it queues and the conductor acts on it at t1's completion.
-4. **Report pager:** once t1 shows `✓`, `/plan`, select t1, `r` → report
+6. **Report pager:** once t1 shows `✓`, `/plan`, select t1, `r` → report
    pager (footer `lines 1–N of M · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`).
-5. **Esc-cancel:** dispatch a second task, then Esc in chat → tool row flips
+7. **Esc-cancel:** dispatch a second task, then Esc in chat → tool row flips
    to `↷ t2 … — cancelled (aborted)` + a warning notify `Task t2 cancelled (aborted) — <plan-id>`.
-6. **Complete:** ask for `complete_plan` with a one-sentence summary →
-   `Plan … completed — ~/.pi/plans/<id>/final-report.md` notification,
-   widget cleared; `plan_status` now says "No active plan" (intended —
-   DESIGN.md Known Issues). Inspect the plan dir, then `rm -rf` the scratch
-   plan.
+8. **Scout:** `dispatch_scout(mission=…)` with no (or an active) plan →
+   scratch worker runs, result = status + digest + report path; the scratch
+   plan is `complete` and absent from `listRecoverablePlans` / recovery scans.
+9. **Mid-plan Tier 1:** `set_outlook(…, reReview: true)` after editing the
+   plan doc → review re-opens (widget `⏸ review pending`), dispatch blocked
+   until re-approval; `/planreview status|show|resubmit` for headless control.
+10. **Complete:** ask for `complete_plan` with a one-sentence summary →
+    `Plan … completed — ~/.pi/plans/<id>/final-report.md` notification,
+    widget cleared; `plan_status` now says "No active plan" (intended —
+    DESIGN.md Known Issues). `openForReview: true` additionally opens the
+    final report for an advisory review (annotations return as
+    `[Plan review · final report] …`); `/planreview final status|show|resubmit`
+    drives it headless. Tier 2: `complete_plan(superseded: true, reason,
+    successorPlanFile?)` → status `superseded` + `↪ superseded` in `/plan` +
+    "Superseded — <reason>" report section. Inspect the plan dir, then
+    `rm -rf` the scratch plan.

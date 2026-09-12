@@ -99,7 +99,7 @@ const jiti = createJiti(import.meta.url, {
 		...(piTuiPath ? { "@earendil-works/pi-tui": piTuiPath } : {}),
 	},
 });
-const { PlanOverlayComponent, turnBar, turnFill, turnPct, turnWarningTier } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
+const { PlanOverlayComponent, turnBar, turnFill, turnPct, turnWarningTier, widgetLines } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
 
 let failures = 0;
 const check = (name, cond, extra = "") => {
@@ -558,6 +558,31 @@ section("9. turns-bar-helpers");
 		out.filter((l) => l.includes("turn") || l.includes("LIVE")).join(" | "),
 	);
 	h.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 10. widget review suffix (t6)
+section("10. widget-review-suffix");
+
+{
+	const mkPlan = (extra) => ({
+		id: "20260912-000000-widget",
+		goal: "Widget test",
+		repo: "/tmp/r",
+		status: "active",
+		outlook: ["A"],
+		tasks: [],
+		...extra,
+	});
+	const wPlain = widgetLines(mkPlan({}), null)[0];
+	check("widget-plain-idle", wPlain.endsWith("\u00b7 idle") && !wPlain.includes("review") && !wPlain.includes("superseded"), wPlain);
+	const wPending = widgetLines(mkPlan({ review: { status: "pending", file: ".pi/plan-review/x.md" } }), null)[0];
+	check("widget-review-pending", wPending.includes("\u23f8 review pending") && wPending.endsWith("\u00b7 idle"), wPending);
+	const wApproved = widgetLines(mkPlan({ review: { status: "approved", file: ".pi/plan-review/x.md" } }), null)[0];
+	check("widget-review-approved", wApproved.includes("review \u2713") && !wApproved.includes("pending"), wApproved);
+	const wSuperseded = widgetLines(mkPlan({ status: "superseded", supersededReason: "path dead" }), null)[0];
+	check("widget-superseded", wSuperseded.includes("\u21aa superseded"), wSuperseded);
+	const wRun = widgetLines(mkPlan({ review: { status: "pending", file: "x.md" } }), { taskId: "t1", startedAt: new Date().toISOString() })[0];
+	check("widget-running-with-review", wRun.includes("t1 running") && wRun.includes("\u23f8 review pending"), wRun);
 }
 
 fs.rmSync(dir, { recursive: true, force: true });

@@ -20,6 +20,61 @@ Core design:
   files, heartbeat liveness, orphan-worker kill, partial-report and git-state
   backfill after a hard crash.
 
+## Workflow with Plannotator (plan → review → execute)
+
+PiDelegation integrates with the
+[`@plannotator/pi-extension`](https://github.com/backnotproj/plannotator)
+plan-review tool: the plan of record is a **markdown document** that a human
+reviews in the browser before any worker runs, and review outcomes flow back to
+the conductor as real user messages. The extensions are independent — they only
+talk over pi's plain-string event bus, and delegation works with or without
+Plannotator installed.
+
+**Setup:**
+
+```bash
+pi install npm:@plannotator/pi-extension     # the review tool (optional)
+# per repo, so Plannotator never executes plans itself (external handoff mode):
+echo '{"executionMode":"external"}' > .pi/plannotator.json
+```
+
+**The planning phase (primary front end).** Start a session with
+`pi --plan` (or `/plannotator-plan-mode`; Ctrl+Alt+P toggles it). While it is on:
+Plannotator's bundled planning contract is **enforced** — no code edits, no
+commits, no destructive commands; only markdown planning files. The conductor
+pair-plans in chat, the conversation converges into the plan file, and one-off
+research runs via `dispatch_scout` (scratch workers are outside the write-gate).
+When you approve the plan in the browser, Plannotator returns to idle (the
+"plan mode off" notice, pre-planning model/thinking/tools restored) and the
+conductor is **fully un-restricted** — from then on it edits directly and
+dispatches workers at its own discretion; the approval gate controls when
+execution *starts*, never what the conductor may do.
+
+**The review gate.** `start_plan(planFile=…)` (or a rendered doc from `goal` +
+`outlook`) writes the plan of record, opens it in Plannotator, and **blocks
+`dispatch_task` until the review is approved** (`reviewGate: hard` default;
+`advisory` warns instead; `off` disables). Approval can come from the
+Plannotator UI, the `/plan` overlay key `a` (manual, inline confirm), or
+headless `/planreview approve` — that last one is the guaranteed **PATH C**:
+a session with no TUI and no Plannotator can never deadlock. Mid-plan changes:
+Tier 1 `set_outlook(reReview: true)` re-opens the gate after the doc is updated
+(config `reviewReReview: always|explicit|never`); Tier 2
+`complete_plan(superseded: true, reason, successorPlanFile)` terminates the plan
+as `↪ superseded` and starts the successor with a fresh review cycle. Close-out:
+`complete_plan(openForReview: true)` opens `final-report.md` for an advisory
+review whose annotations come back for revision.
+
+**`/plan` overlay keys:** `↑/↓` select · `r` report · `m` mission · `l` live
+worker tail · `p` plan · `g` goal · `a` approve (while pending) · `o` open in
+Plannotator (report/mission/plan/final-report; closing without submitting
+injects nothing — de-facto read-only). Headless companion:
+`/planreview [status|approve|show|resubmit|final status|show|resubmit]`.
+
+**CLI mapping (gotcha):** the Plannotator *skill* is CLI-first; in pi sessions
+use the `/plannotator-*` slash commands (`plannotator annotate <f>` →
+`/plannotator-annotate <f>`, `plannotator last` → `/plannotator-last`). The
+`plannotator` binary exists only if the full multi-agent installer was run.
+
 ## Quickstart
 
 The extension is used in-place from this repo (TypeScript, no build step — pi
@@ -120,14 +175,15 @@ Read this before pointing a worker at a repository:
 
 ## Tests
 
-Four no-LLM unit suites (plain node, load the extension TS via pi's bundled
+Five no-LLM unit suites (plain node, load the extension TS via pi's bundled
 jiti):
 
 ```bash
 node test/guards.test.mjs      # worker guards: budget nudge/abort, turns, loops, resume
-node test/tools.test.mjs       # conductor plan-lifecycle tools, rendering, /plan overlay
+node test/tools.test.mjs       # conductor plan-lifecycle tools, review gate, rendering
 node test/transcript.test.mjs  # worker session.jsonl → display lines
 node test/overlay.test.mjs     # /plan overlay pagers (wrapping, live-view stick-to-tail)
+node test/review.test.mjs      # review foundation: renderer, plan-file parser, evidence, mission pointer
 ```
 
 Plus a quick extension load check (no LLM call):

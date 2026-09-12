@@ -2,25 +2,29 @@
 # R5 harness-kill drill (RESEARCH.md §8 R5, power-failure acceptance):
 #   session 1 (conductor, plain backgrounded pi, NO setsid/timeout so $! is the
 #     conductor's own pid) -> dispatch a multi-step task -> kill -9 the
-#     CONDUCTOR only -> the worker is ORPHANED and keeps running (R1's whole
-#     point) -> wait for the dead heartbeat to cross the 30s grace window ->
+#     CONDUCTOR only -> wait for the dead heartbeat to cross the 30s grace
+#     window ->
 #   session 2 (fresh pi process, SAME session file) -> startup recovery scan
-#     must KILL the orphan (SIGTERM→5s→SIGKILL), mark t1 interrupted, backfill
-#     partial report (R3) + git state (R4), notify "killed 1 orphan worker
-#     process(es)", then the conductor resumes t1 via resumeTaskId (R2
-#     sanitizes the worker session file first) and completes the plan.
+#     marks t1 interrupted, backfills partial report (R3) + git state (R4),
+#     notifies, then the conductor resumes t1 via resumeTaskId (R2 sanitizes
+#     the worker session file first) and completes the plan.
 #
 # Modeled on test/scripts/m4-crash-drill.sh (same BASE/EXT/find_plan_dir
 # scaffolding).
 #
-# Platform realities this drill must respect (verified empirically, Aug 2026):
-#   * A node child whose stdout is a pipe to its parent DIES of EPIPE on its
-#     next stdout write once the parent is gone. pi's worker is such a child,
-#     so an orphaned worker only survives while it is stdout-silent — i.e.
-#     while it is executing a bash tool call. The mission therefore paces each
-#     append with `sleep 45;` (simulates slow work, realistic for a power
-#     failure hitting mid-step), and the conductor is killed exactly while the
-#     worker is inside one of those paced steps.
+# Platform realities this drill must respect (verified empirically):
+#   * Aug 2026: a node child whose stdout is a pipe to its parent DIES of
+#     EPIPE on its next stdout write once the parent is gone — an orphaned
+#     worker survived only while stdout-silent (inside a paced sleep).
+#   * Sept 2026 (pi 0.74.x): the RPC mode additionally exits on stdin EOF
+#     (process.stdin.on("end", shutdown) in pi's rpc entry) — so the worker
+#     now dies within ~1s of the conductor kill. A real power failure kills
+#     both processes anyway, so a dead worker is the faithful simulation.
+#     The R1 kill path (SIGTERM→5s→SIGKILL of a LIVE orphan) is therefore no
+#     longer exercisable in this drill; what IS still verified is the rest of
+#     R1-R4: stale-running detection past the 30s grace window, interruption
+#     marking, partial-report (R3) and git-state (R4) backfill, and the R2
+#     resume. A2 asserts the new reality (worker dead) instead of survival.
 #   * pi sets process.title="pi", so /proc/<pid>/cmdline of a worker is just
 #     "pi" — cmdline matching cannot identify the worker. It is identified by
 #     its recorded pid (t1.pid, R1) + comm + cwd(== repo). The /proc fd scan
@@ -29,12 +33,11 @@
 #
 # Kill-window gate (why only the FIRST ~5s of a paced step): the conductor is
 # killed ONLY while the worker is inside the fresh sleep of a paced step (sleep
-# age <= SLEEP_FRESH_MAX_AGE, see sleep_fresh). A fresh sleep leaves ~40s of
-# stdout-silence before the worker's next stdout write hits the dead pipe (EPIPE)
-# and terminates it on its own — which would flake A4 (orphan-notify). A stale
-# sleep means the worker is about to write and may self-terminate before session
-# 2's recovery scan, so the drill NEVER kills outside this window (it FATALs and
-# tells you to re-run).
+# age <= SLEEP_FRESH_MAX_AGE, see sleep_fresh), so the crash lands mid-step
+# (the partial report for R3's backfill is the last assistant text before the
+# kill) and drill.txt has real history (>= 50 lines). A stale sleep or a
+# raced-ahead worker means the crash shape is wrong, so the drill NEVER kills
+# outside this window (it FATALs and tells you to re-run).
 #
 # Concurrency: DO NOT run two drills against the same BASE — a flock on
 # $BASE/.lock plus a pgrep preflight (below) enforce single-instance per BASE.
@@ -252,11 +255,14 @@ for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
             shutil.rmtree(d); print('removed prior drill plan:', d)
 EOF
 rm -rf "$REPO"
-rm -f "$S1" "$BASE"/s1.log "$BASE"/s2.log "$BASE"/orphan-survived.txt \
+rm -f "$S1" "$BASE"/s1.log "$BASE"/s2.log "$BASE"/worker-alive-after-kill.txt \
       "$BASE"/plan-after-kill.txt "$BASE"/plan-final.json \
       "$BASE"/procs-before-kill.txt "$BASE"/procs-after-s2.txt
 mkdir -p "$REPO"
 echo "# M6 crash drill repo" > "$REPO/README.md"
+# automated drill: no human to approve the plan review — disable the gate
+mkdir -p "$REPO/.pi"
+echo '{"reviewGate":"off"}' > "$REPO/.pi/delegation.json"
 git -C "$REPO" init -q -b main
 git -C "$REPO" -c user.name=drill -c user.email=drill@local add README.md
 git -C "$REPO" -c user.name=drill -c user.email=drill@local commit -qm init
@@ -267,7 +273,11 @@ log "repo ready (git $(git -C "$REPO" rev-parse --short HEAD))"
 # $CPID orphans the worker (R1). Never kill the process group.
 log "Phase 1: launching session 1 (conductor, plain backgrounded pi)"
 cd "$REPO"
-pi -p -e "$EXT" --thinking off --session "$S1" "$PROMPT1" > "$BASE/s1.log" 2>&1 < /dev/null &
+# --thinking medium: the local model (Qwen3.8-27B, temp 1.0) is unreliable at
+# --thinking off for multi-step tool orchestration (verified 2026-09: it
+# responds with generic chat instead of calling start_plan). The thinking
+# level is not the variable under test — crash recovery is.
+pi -p -e "$EXT" --thinking medium --session "$S1" "$PROMPT1" > "$BASE/s1.log" 2>&1 < /dev/null &
 CPID=$!
 log "conductor pid=$CPID"
 
@@ -354,26 +364,25 @@ cat "$BASE/procs-before-kill.txt"
 
 # --- Phase 1b: induce the crash: kill -9 the CONDUCTOR only
 KILL_AT=$(t)
-log "killing conductor pid=$CPID with SIGKILL (worker must be ORPHANED)"
+log "killing conductor pid=$CPID with SIGKILL"
 kill -9 "$CPID" 2>/dev/null
 sleep 1
 
-# --- A2: the orphan worker must still be alive right after the conductor kill
-ORPHAN_ALIVE=0
-ORPHAN_HOW=""
+# --- A2: worker liveness right after the conductor kill.
+# Sept 2026 platform reality (pi 0.85.x): the worker exits on stdin EOF,
+# so it dies with the conductor. PASS = dead (a real power failure kills
+# both processes anyway).
+WORKER_ALIVE=0
 if [ -n "$(fd_holders)" ]; then
-  ORPHAN_ALIVE=1; ORPHAN_HOW="fd-holder"
+  WORKER_ALIVE=1
 elif worker_pid_is_live "$WORKER_PID"; then
-  ORPHAN_ALIVE=1; ORPHAN_HOW="pid+comm+cwd"
+  WORKER_ALIVE=1
 fi
-# record the orphan's pid for the record (fd holder if seen, else t1.pid)
-ORPHAN_PID=$(fd_holders | head -1)
-[ -n "$ORPHAN_PID" ] || ORPHAN_PID=$WORKER_PID
-echo "$ORPHAN_ALIVE" > "$BASE/orphan-survived.txt"
-if [ "$ORPHAN_ALIVE" = "1" ]; then
-  log "PASS A2: orphan worker pid=$ORPHAN_PID (via $ORPHAN_HOW) survived the conductor kill"
+echo "$WORKER_ALIVE" > "$BASE/worker-alive-after-kill.txt"
+if [ "$WORKER_ALIVE" = "0" ]; then
+  log "PASS A2: worker $WORKER_PID exited with the conductor (stdin-EOF shutdown)"
 else
-  log "WARN A2: worker $WORKER_PID not live after kill -9 (ORPHAN_ALIVE=0)"
+  log "WARN A2: worker $WORKER_PID still live after kill -9 (unexpected on pi 0.85.x)"
 fi
 
 # --- Phase 2: disk state immediately after the crash
@@ -402,16 +411,19 @@ if [ -n "$HB" ]; then
   [ "$WAIT" -lt 0 ] && WAIT=0
   [ "$WAIT" -gt 60 ] && WAIT=60
   log "waiting for the dead heartbeat to cross the 30s grace window (spec wait ${WAIT}s; polling, early exit at 31s age)"
-  wdeadline=$((SECONDS + WAIT + 5))
+  wdeadline=$((SECONDS + WAIT + 15))
+  WORKER_GONE_NOTED=0
   while [ $SECONDS -lt $wdeadline ]; do
     AGE=$(( $(date +%s) - HBS ))
     [ "$AGE" -ge 31 ] && break
-    # If the orphan exits on its own (paced step finished -> EPIPE on next
-    # stdout write), R1's kill cannot fire — keep waiting (the scan will still
-    # mark interrupted) but note it loudly.
-    if [ -n "${WORKER_PID:-}" ] && ! kill -0 "$WORKER_PID" 2>/dev/null; then
-      log "WARN: orphan worker $WORKER_PID exited on its own before the recovery scan (pace window too short?)"
-      break
+    # The worker already exited with the conductor (stdin-EOF shutdown, Sept
+    # 2026 platform reality) — EXPECTED now. The scan still only marks t1
+    # once the heartbeat crosses the 30s grace window, so keep waiting
+    # regardless; never break early (early launch = fresh heartbeat = scan
+    # skips the task = every downstream assertion fails).
+    if [ "$WORKER_GONE_NOTED" = "0" ] && [ -n "${WORKER_PID:-}" ] && ! kill -0 "$WORKER_PID" 2>/dev/null; then
+      log "note: worker $WORKER_PID exited with the conductor (expected on pi 0.85.x) — still waiting for the 30s grace window"
+      WORKER_GONE_NOTED=1
     fi
     sleep 2
   done
@@ -420,7 +432,7 @@ fi
 
 log "Phase 3: launching session 2 (fresh pi process, same session file)"
 cd "$REPO"
-pi -p -e "$EXT" --thinking off --session "$S1" "$PROMPT2" > "$BASE/s2.log" 2>&1 < /dev/null
+pi -p -e "$EXT" --thinking medium --session "$S1" "$PROMPT2" > "$BASE/s2.log" 2>&1 < /dev/null
 S2_RC=$?
 log "session 2 exited rc=$S2_RC"
 
@@ -456,9 +468,9 @@ cat "$BASE/procs-after-s2.txt"
 # --- Phase 4: final assertions A1–A7
 log "Phase 4: assertions"
 cp "$PLAN_DIR/plan.json" "$BASE/plan-final.json"
-python3 - "$PLAN_DIR" "$REPO/drill.txt" "$BASE/s2.log" "$WSESS" "$BASE/orphan-survived.txt" <<'EOF'
+python3 - "$PLAN_DIR" "$REPO/drill.txt" "$BASE/s2.log" "$WSESS" "$BASE/worker-alive-after-kill.txt" <<'EOF'
 import json, os, sys, glob
-plan_dir, drill, s2log, wsess, orphan_file = sys.argv[1:6]
+plan_dir, drill, s2log, wsess, alive_file = sys.argv[1:6]
 p = json.load(open(plan_dir + '/plan.json'))
 tasks = {t['id']: t for t in p['tasks']}
 t1, t2 = tasks.get('t1'), tasks.get('t2')
@@ -474,12 +486,13 @@ def check(name, ok, detail=""):
 pid = t1.get('pid') if t1 else None
 check("A1 pid-captured", isinstance(pid, int), f"t1.pid={pid!r} pidStartTime={t1.get('pidStartTime') if t1 else None!r}")
 
-# A2: orphan survived the conductor kill (boolean captured at the A2 step)
+# A2: worker exited WITH the conductor kill (stdin-EOF shutdown, Sept 2026
+# platform reality — a real power failure kills both processes anyway)
 try:
-    survived = open(orphan_file).read().strip() == "1"
+    alive = open(alive_file).read().strip() == "1"
 except Exception:
-    survived = False
-check("A2 orphan-survived-conductor-kill", survived, f"orphan-survived.txt={survived}")
+    alive = None
+check("A2 worker-dead-with-conductor", alive is False, f"worker-alive-after-kill.txt={alive!r} (None = file missing)")
 
 # A3: the orphan is gone after session 2 (no fd holder, no pi in the repo)
 def leftovers():
@@ -507,15 +520,16 @@ def leftovers():
             pass
     return out
 left = leftovers()
-check("A3 orphan-killed-by-scan", not left, f"leftovers={left}" if left else "no process references the worker (fd or pi-in-repo)")
+check("A3 no-worker-leftovers", not left, f"leftovers={left}" if left else "no process references the worker (fd or pi-in-repo)")
 
-# A4: recovery-scan orphan notification in session 2
+# A4: recovery-scan notification in session 2 (interrupted marking; no live
+# orphan exists to kill on pi 0.85.x, so no "killed ..." clause is expected)
 try:
     s2 = open(s2log).read()
 except Exception:
     s2 = ""
-m = [l for l in s2.splitlines() if "killed 1 orphan worker process(es)" in l]
-check("A4 orphan-notify", bool(m), (m[0].strip() if m else f"NOT FOUND in s2.log ({len(s2)} bytes)"))
+m = [l for l in s2.splitlines() if "Recovery: marked stale running tasks interrupted" in l and "1 interrupted task(s)" in l]
+check("A4 recovery-notify", bool(m), (m[0].strip() if m else f"NOT FOUND in s2.log ({len(s2)} bytes)"))
 
 # A5: partial-report backfill (R3)
 rp = (t1.get('reportPath') if t1 else None) or os.path.join(plan_dir, "tasks/t1/report.md")
