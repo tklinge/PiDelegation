@@ -472,8 +472,6 @@ export interface PlanOverlayOptions {
 	theme: PlanOverlayTheme;
 	done: () => void;
 	getSnapshot: () => PlanSnapshot;
-	/** framed plan-feedback sink (f key); wired to pi.sendUserMessage in index.ts. */
-	sendFeedback?: (text: string) => void;
 	/** manual review-approval sink (a key) — records manual evidence in index.ts. */
 	approveReview?: () => void;
 	/** open-in-plannotator sink (o key): target "task:<id>" | "finalReport" | "plan". */
@@ -481,10 +479,7 @@ export interface PlanOverlayOptions {
 }
 
 /** Control characters (C0 + DEL) that the feedback input must never store. */
-const CONTROLS_RE = /[\x00-\x1f\x7f]/;
 /** Bracketed-paste wrapper (single block): strip before the control-char test. */
-const BRACKET_OPEN = "\x1b[200~";
-const BRACKET_CLOSE = "\x1b[201~";
 
 export class PlanOverlayComponent {
 	private view: OverlayView = "main";
@@ -500,7 +495,6 @@ export class PlanOverlayComponent {
 	/** Live view: show raw `◆ ` thinking lines (default) instead of collapsed markers (`T` toggle). */
 	private showThinking = true;
 	// framed feedback input (f) + mission view (m)
-	private feedbackInput: string | null = null; // null = not in input mode
 	private missionText = ""; // raw mission text; wrapped at render time
 	private missionOffset = 0;
 	private missionTitle = "";
@@ -539,37 +533,6 @@ export class PlanOverlayComponent {
 	}
 
 	handleInput(data: string): void {
-		// feedback input mode consumes ALL input before any view logic
-		if (this.feedbackInput !== null) {
-			if (data === "\r" || data === "\n") {
-				const t = this.feedbackInput.trim();
-				this.feedbackInput = null;
-				if (t && this.opts.sendFeedback) {
-					this.opts.sendFeedback(t);
-					this.setFlash("feedback sent to conductor");
-				} else this.setFlash("feedback empty — cancelled");
-			} else if (data === "\x1b") {
-				this.feedbackInput = null; // esc cancels input (does NOT close the overlay)
-			} else if (data === "\x7f" || data === "\x08" || data === "\b") {
-				// Backspace removes a FULL code point: never half a surrogate pair.
-				const n = this.feedbackInput.length;
-				const hi = n >= 2 ? this.feedbackInput.charCodeAt(n - 2) : -1;
-				const lo = n >= 1 ? this.feedbackInput.charCodeAt(n - 1) : -1;
-				const pair = hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff;
-				this.feedbackInput = this.feedbackInput.slice(0, n - (pair ? 2 : 1));
-			} else {
-				// Append plain text (emoji/CJK/multi-char) or a single bracketed
-				// paste block; anything else (control chars, other escapes) is ignored.
-				const payload = this.appendable(data);
-				if (payload !== null) this.feedbackInput += payload;
-			}
-			try {
-				this.opts.tui.requestRender();
-			} catch {
-				/* ignore */
-			}
-			return;
-		}
 		const key = this.parseKey(data);
 		if (!key) return;
 		const snap = this.safeSnapshot();
@@ -606,16 +569,6 @@ export class PlanOverlayComponent {
 				this.liveOffset = 0;
 				this.liveStick = true;
 				this.view = "live";
-				return;
-			}
-			if (key === "f") {
-				if (!snap.plan) return this.setFlash("no active plan");
-				this.feedbackInput = "";
-				try {
-					this.opts.tui.requestRender();
-				} catch {
-					/* ignore */
-				}
 				return;
 			}
 			if (key === "m") {
@@ -739,24 +692,6 @@ export class PlanOverlayComponent {
 		if (matchesKey(data, "end")) return "end";
 		if (data.length === 1 && !data.startsWith("\x1b")) return data.toLowerCase();
 		return "";
-	}
-
-	/**
-	 * Payload the feedback input should append, or null to ignore. Plain text
-	 * (emoji/CJK/multi-char, no control chars, not an ESC sequence) is appended
-	 * verbatim; a single bracketed-paste block is unwrapped then validated.
-	 * Other escape sequences (arrows, etc.) and control chars are never stored.
-	 */
-	private appendable(data: string): string | null {
-		if (data.startsWith("\x1b")) {
-			if (data.startsWith(BRACKET_OPEN) && data.endsWith(BRACKET_CLOSE)) {
-				const payload = data.slice(BRACKET_OPEN.length, data.length - BRACKET_CLOSE.length);
-				return CONTROLS_RE.test(payload) ? null : payload;
-			}
-			return null; // other escape sequences (arrows, etc.) — ignore in input mode
-		}
-		if (CONTROLS_RE.test(data)) return null;
-		return data;
 	}
 
 	private pageHeight(): number {
@@ -988,18 +923,14 @@ export class PlanOverlayComponent {
 				);
 			}
 		}
-		// framed feedback input (f) — single line; enter sends, esc cancels
-		if (this.feedbackInput !== null) lines.push(f("warning", `  feedback> ${this.feedbackInput}⏎`));
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push("");
 		lines.push(
 			f(
 				"dim",
-				this.feedbackInput !== null
-					? "  enter send · esc cancel"
-					: snap.plan?.review?.status === "pending"
-						? "  ↑/↓ select · r report · m mission · l live · p plan · g goal · a approve · o open · f feedback · ctrl-c/esc close"
-						: "  ↑/↓ select · r report · m mission · l live · p plan · g goal · f feedback · ctrl-c/esc close",
+				snap.plan?.review?.status === "pending"
+					? "  ↑/↓ select · r report · m mission · l live · p plan · g goal · a approve · o open · ctrl-c/esc close"
+					: "  ↑/↓ select · r report · m mission · l live · p plan · g goal · ctrl-c/esc close",
 			),
 		);
 		return lines;

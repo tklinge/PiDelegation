@@ -117,17 +117,15 @@ const COLS = 80;
 const ROWS = 30;
 const PAGE = Math.max(4, Math.min(40, ROWS - 8)); // 22
 
-/** Overlay with a controllable snapshot. Tracks done() calls and feedback sends. */
+/** Overlay with a controllable snapshot. Tracks done() calls. */
 function mkOverlay(snap) {
 	let current = snap;
 	let doneCalls = 0;
-	const sent = [];
 	const ov = new PlanOverlayComponent({
 		tui: { requestRender() {}, terminal: { columns: COLS, rows: ROWS } },
 		theme: { fg: (_c, t) => t, bold: (t) => t },
 		done() { doneCalls++; },
 		getSnapshot: () => current,
-		sendFeedback: (t) => { sent.push(t); },
 	});
 	return {
 		ov,
@@ -140,7 +138,6 @@ function mkOverlay(snap) {
 		done() {
 			return doneCalls;
 		},
-		sent,
 	};
 }
 
@@ -519,55 +516,6 @@ section("7. wrapText CJK / emoji");
 	const rejoined2 = body2.join("");
 	check("emoji-roundtrip", rejoined2 === emoji, `rejoined=${rejoined2.length} chars, original=${emoji.length} chars`);
 	h2.ov.dispose();
-}
-
-// ---------------------------------------------------------------- 8. feedback input mode (emoji / CJK / paste / controls)
-section("8. feedback input mode (emoji / CJK / paste / controls)");
-
-{
-	const h = mkOverlay(baseSnap());
-
-	// Open feedback
-	h.ov.handleInput("f");
-	let out = h.out();
-	check("input-feedback-open", out.some((l) => l.includes("feedback>")), out.filter((l) => l.includes("feedback")).join(" | "));
-
-	// Append emoji + CJK: "🎉漢"
-	h.ov.handleInput("\u{1F389}");
-	h.ov.handleInput("漢");
-	out = h.out();
-	check("input-emoji-cjk-stored", out.some((l) => l.includes("\u{1F389}漢")), out.filter((l) => l.includes("feedback")).join(" | "));
-
-	// Backspace after CJK removes exactly the CJK char (not half the emoji)
-	h.ov.handleInput("\x7f");
-	out = h.out();
-	const fbLine = out.find((l) => l.includes("feedback>")) ?? "";
-	check("input-backspace-cjk", fbLine.includes("\u{1F389}") && !fbLine.includes("漢"), fbLine.slice(0, 60));
-
-	// Backspace after emoji removes the FULL emoji (2 code units), not a lone surrogate
-	h.ov.handleInput("\x7f");
-	out = h.out();
-	const fbLine2 = out.find((l) => l.includes("feedback>")) ?? "";
-	check("input-backspace-emoji-full", !fbLine2.includes("\u{1F389}") && !/[\ud800-\udfff]/.test(fbLine2), fbLine2.slice(0, 60));
-
-	// Bracketed paste: "\x1b[200~abc\x1b[201~" appends "abc"
-	h.ov.handleInput("\x1b[200~abc\x1b[201~");
-	out = h.out();
-	const fbLine3 = out.find((l) => l.includes("feedback>")) ?? "";
-	check("input-bracketed-paste", fbLine3.includes("abc"), fbLine3.slice(0, 60));
-
-	// Raw control char \x07 is NOT stored
-	h.ov.handleInput("\x07");
-	out = h.out();
-	const fbLine4 = out.find((l) => l.includes("feedback>")) ?? "";
-	check("input-control-char-rejected", !fbLine4.includes("\x07") && fbLine4.includes("abc"), fbLine4.slice(0, 60));
-
-	// Cancel feedback (esc)
-	h.ov.handleInput("\x1b");
-	out = h.out();
-	check("input-esc-cancel", !out.some((l) => l.includes("feedback>")), "feedback still open");
-
-	h.ov.dispose();
 }
 
 // ---------------------------------------------------------------- 9. turns bar helpers

@@ -299,39 +299,6 @@ export function resolveWorkerModel(
 	return { model, thinking, profile: bookProfile, selectedProfile: profileName };
 }
 
-/**
- * framed plan feedback (RESEARCH.md §4.3). The deliverAs choice is
- * pure so it is unit-testable: a running worker wins (message is consumed at the
- * next decision point via the native queue); otherwise steer if the conductor is
- * mid-turn; undefined (plain send) when idle.
- */
-export function pickFeedbackDeliverAs(workerRunning: boolean, idle: boolean): "steer" | "followUp" | undefined {
-	if (workerRunning) return "followUp";
-	if (!idle) return "steer";
-	return undefined;
-}
-
-/** Send one framed plan-feedback message to the conductor (works in ALL modes). */
-function sendPlanFeedback(ctx: { isIdle?: () => boolean }, text: string): Promise<unknown> {
-	const workerRunning = overlayState.running != null;
-	let idle = true;
-	try {
-		idle = ctx?.isIdle ? !!ctx.isIdle() : true;
-	} catch {
-		idle = true;
-	}
-	const deliverAs = pickFeedbackDeliverAs(workerRunning, idle);
-	return piApi!.sendUserMessage(`[Plan feedback] ${text}`, deliverAs ? { deliverAs } : undefined);
-}
-
-function safeIdle(ctx: { isIdle?: () => boolean } | undefined): boolean {
-	try {
-		return ctx?.isIdle ? !!ctx.isIdle() : true;
-	} catch {
-		return true;
-	}
-}
-
 // ---------------------------------------------------------------- review gate helpers (§2.1–2.3)
 
 /** Absolute path of the plan's review doc (plan-dir copy preferred). */
@@ -353,7 +320,7 @@ function readReviewDoc(plan: Plan): string | null {
 	}
 }
 
-/** steer|followUp choice for review messages (owned by the review gate, not /planfb). */
+/** steer|followUp choice for review messages (owned by the review gate). */
 function reviewDeliverAs(): "steer" | "followUp" | undefined {
 	if (overlayState.running != null) return "followUp";
 	try {
@@ -995,14 +962,6 @@ export default function (pi: ExtensionAPI) {
 									livePartial: overlayState.livePartial,
 								};
 							},
-							// 'f' in the overlay sends framed plan feedback (RESEARCH.md §4.3)
-							sendFeedback: (text: string) => {
-								sendPlanFeedback(ctx, text).catch((err: unknown) => {
-									// C9: never rethrow — surface a visible warning
-									const msg = err instanceof Error ? err.message : String(err);
-									console.warn(`[delegation] plan feedback failed: ${msg}`);
-								});
-							},
 							// 'a' in the overlay approves the review manually (manual evidence)
 							approveReview: () => {
 								const p = getActivePlan();
@@ -1190,21 +1149,6 @@ export default function (pi: ExtensionAPI) {
 			} else {
 				emit(ctx, "Usage: /planreview [status|approve|show|resubmit]");
 			}
-		},
-	});
-
-	// /planfb — framed plan feedback, non-TUI fallback for the /plan
-	// overlay's 'f' key. Works in all modes (sendUserMessage is an API method).
-	pi.registerCommand("planfb", {
-		description: "Send framed plan feedback to the conductor (non-TUI fallback for the /plan overlay 'f' key)",
-		handler: async (args, ctx) => {
-			const text = args.trim();
-			if (!text) {
-				emit(ctx, "Usage: /planfb <feedback text>");
-				return;
-			}
-			await sendPlanFeedback(ctx, text);
-			emit(ctx, `Plan feedback sent (${pickFeedbackDeliverAs(overlayState.running != null, safeIdle(ctx)) ?? "idle"}).`);
 		},
 	});
 

@@ -419,9 +419,10 @@ tokens including the profile table):
   may carry their own; the worker gets one wrap-up nudge at 75% and stops
   gracefully above it. Override per task with `dispatch_task`'s
   `contextBudgetTokens` (param > profile > global).
-- **`[Plan feedback]` messages are plan-level direction:** before the next
-  `dispatch_task`, act on them — update `set_outlook`, re-scope the mission, or state
-  why you're not changing course. Never silently ignore them.
+- **Review-outcome messages are plan-level direction** (`[Review approved] …`,
+  `[Review denied] …`, `[Plan review · …] …`): act on them at the next decision point
+  — on denial make targeted edits to the plan of record and ask the user to re-open
+  the review; never silently ignore them.
 - **Outlook duty:** keep outlook items substantive — each with a `profile`
   and a 1–3 sentence `detail`; pre-draft a `mission` for non-trivial items so the
   user can read the intended plan in the /plan `p` view. Pre-drafted missions are
@@ -498,16 +499,16 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
   text/thinking partial line is appended last while streaming (→/✗/⚠ lines
   supersede it); when the transcript is absent or still empty (run just
   started), the live stream's tail buffer is used as the body instead.
-- **Hint line:** `↑/↓ select · r report · m mission · l live · p plan · g goal ·
-  f feedback · esc close`.
-- **Framed feedback:** `f` opens a single-line input; Enter sends
-  `[Plan feedback] <text>` as a **real user message** via `pi.sendUserMessage` — it
-  appears in the transcript exactly like user input (no hidden channel); Esc cancels the
-  input. Delivery (`pickFeedbackDeliverAs`): `followUp` while a worker runs (consumed at
-  the next decision point), `steer` while the conductor is mid-turn, plain send when
-  idle. The conductor must act on it before the next dispatch (§8.2).
-  Non-overlay fallback: **`/planfb <text>`** works in all modes (TUI or print) — same
-  framed message, no overlay needed.
+- **Hint line:** `↑/↓ select · r report · m mission · l live · p plan · g goal · esc
+  close`; while a review is pending: `… a approve · o open`.
+- **Review line:** one line under the plan header — status, source, doc, and version
+  delta (`reviewed@v3, now v4`). `a` approves manually with inline confirm (manual
+  evidence; headless sessions use `/planreview approve`); `o` opens the selected task
+  report / mission / plan of record / final report in Plannotator (de-facto read-only:
+  closing without submitting injects nothing; without Plannotator the built-in pagers
+  remain). Review outcomes arrive as **real user messages** (`[Review approved] …`,
+  `[Review denied] …`, `[Plan review · …] …`) via `pi.sendUserMessage` — the conductor
+  must act on them at its next decision point (§8.2).
 - Review is read-only: the human never edits plan state (no inline outlook/title
   editing, no reordering UI) — all plan mutation stays conductor-owned.
 - `Esc` closes back to chat. Non-TUI modes: `/plan` prints a text summary instead.
@@ -775,10 +776,10 @@ pi packages only); `package.json` added only when packaging for sharing.
   **warn + pass-through** on registry miss; a selected profile is authoritative
   for its own dimensions (no fall-through to config/conductor).
 - **Plan review:** **NO human editing of the plan** — the
-  overlay is read-only; humans give *framed feedback* (`f` / `/planfb`) that the
-  protocol requires the conductor to act on before the next dispatch. The
-  feedback message is a real user message (visible in the transcript), never a
-  hidden channel.
+  overlay is read-only; humans approve (`a` / `/planreview approve`) or annotate
+  in Plannotator (`o`), and review outcomes reach the conductor as real user
+  messages (visible in the transcript) that the protocol requires it to act on
+  before the next dispatch.
 - **Power-failure resilience (R1–R5):** orphaned workers are
   identified by **pid + `/proc` starttime** (defeats PID reuse) and killed by the
   recovery scan (SIGTERM→5s→SIGKILL, notified); worker session files are

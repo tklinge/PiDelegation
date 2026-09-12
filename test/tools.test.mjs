@@ -1551,105 +1551,37 @@ section("graceful-finish-turns");
 }
 
 
-// ---------------------------------------------------------------- plan review & framed feedback (RESEARCH.md §4.3)
-//
-// pickFeedbackDeliverAs (pure), /planfb command (all modes via pi.sendUserMessage),
-// and the headless /plan overlay's 'f' feedback input + 'm' mission view.
+// ---------------------------------------------------------------- plan overlay: mission view
+// (the former framed-feedback checks were removed with that feature, plan doc §2.9)
 {
-	const indexMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "index.ts"));
-	const { pickFeedbackDeliverAs } = indexMod;
-
-	// (1) pure deliverAs checks: worker-running wins; else mid-turn steer; idle plain
-	check("planfb-deliveras-worker-running", pickFeedbackDeliverAs(true, true) === "followUp" && pickFeedbackDeliverAs(true, false) === "followUp");
-	check("planfb-deliveras-midturn", pickFeedbackDeliverAs(false, false) === "steer");
-	check("planfb-deliveras-idle", pickFeedbackDeliverAs(false, true) === undefined);
-
-	// (2) /planfb registered + mid-turn send delivers with deliverAs steer
-	check("planfb-command-registered", typeof commands.planfb?.handler === "function");
-	{
-		const midTurnCtx = { ...fakeCtx, isIdle: () => false };
-		await commands.planfb.handler("tighten the scope of t2", midTurnCtx);
-		const last = sentUserMessages.at(-1);
-		check(
-			"planfb-midturn-steer",
-			last?.content === "[Plan feedback] tighten the scope of t2" && last?.options?.deliverAs === "steer",
-			JSON.stringify(last) ?? "(none)",
-		);
-		check("planfb-ack-emitted", (notifications.at(-1)?.[0] ?? "").includes("Plan feedback sent (steer)"), JSON.stringify(notifications.at(-1)));
-	}
-
-	// (3) idle send → plain send (options undefined)
-	{
-		await commands.planfb.handler("ok ship it", { ...fakeCtx, isIdle: () => true });
-		const last = sentUserMessages.at(-1);
-		check("planfb-idle-plain", last?.content === "[Plan feedback] ok ship it" && last?.options === undefined, JSON.stringify(last) ?? "(none)");
-	}
-
-	// (4) empty text → usage line, nothing sent
-	{
-		const midTurnCtx = { ...fakeCtx, isIdle: () => false };
-		const before = sentUserMessages.length;
-		await commands.planfb.handler("   ", midTurnCtx);
-		check(
-			"planfb-empty-usage",
-			sentUserMessages.length === before && (notifications.at(-1)?.[0] ?? "").includes("Usage: /planfb <feedback text>"),
-			JSON.stringify(notifications.at(-1)),
-		);
-	}
-
-	// (5) overlay 'f' feedback input + 'm' mission view (headless overlay pass)
-	{
-		const fb = [];
-		const fakePlan2 = {
-			id: "20260819-000000-fb-test",
-			goal: "Feedback test",
-			repo: scratchRepo,
-			status: "active",
-			outlook: ["A"],
-			tasks: [
-				{ id: "t1", title: "Do the thing", mission: "Do the thing\nline two", status: "done" },
-				{ id: "t2", title: "More", mission: "more", status: "done" },
-			],
-		};
-		const tui = { requestRender: () => {}, terminal: { columns: 160, rows: 40 } };
-		const comp = new ui.PlanOverlayComponent({
-			tui,
-			theme: fakeTheme,
-			done: () => {},
-			sendFeedback: (t) => {
-				fb.push(t);
-			},
-			getSnapshot: () => ({ plan: fakePlan2, recoverable: [], running: null, liveLines: [] }),
-		});
-		comp.handleInput("f");
-		let out = comp.render(160).join("\n");
-		check("overlay-feedback-open", out.includes("feedback>") && out.includes("enter send · esc cancel"), out.split("\n").filter((l) => l.includes("feedback") || l.includes("enter send")).join(" | ").slice(0, 120));
-		comp.handleInput("h");
-		comp.handleInput("i");
-		check("overlay-feedback-typed", comp.render(160).join("\n").includes("feedback> hi⏎"));
-		comp.handleInput("\r");
-		out = comp.render(160).join("\n");
-		check(
-			"overlay-feedback-submitted",
-			JSON.stringify(fb) === JSON.stringify(["hi"]) && !out.includes("feedback>") && out.includes("f feedback · ctrl-c/esc close"),
-			JSON.stringify(fb) + " / hint: " + (out.split("\n").pop() ?? "").slice(0, 80),
-		);
-		// esc cancels input WITHOUT closing the overlay and without sending
-		comp.handleInput("f");
-		comp.handleInput("x");
-		comp.handleInput("\x1b");
-		out = comp.render(160).join("\n");
-		check("overlay-feedback-cancelled", JSON.stringify(fb) === JSON.stringify(["hi"]) && !out.includes("feedback>") && out.includes("TASKS"), JSON.stringify(fb));
-		// 'm' mission view on the selected task (index 0, mission with two lines)
-		comp.handleInput("m");
-		out = comp.render(160).join("\n");
-		check("overlay-mission-view", out.startsWith("MISSION — t1 Do the thing") && out.includes("Do the thing") && out.includes("line two"), out.split("\n").slice(0, 3).join(" | ").slice(0, 120));
-		comp.handleInput("\x1b");
-		out = comp.render(160).join("\n");
-		check("overlay-mission-back-to-main", out.includes("TASKS") && out.includes("OUTLOOK (1)"), out.split("\n").slice(0, 2).join(" | ").slice(0, 100));
-		comp.dispose();
-	}
+	const fakePlan2 = {
+		id: "20260819-000000-mission-test",
+		goal: "Mission test",
+		repo: scratchRepo,
+		status: "active",
+		outlook: ["A"],
+		tasks: [
+			{ id: "t1", title: "Do the thing", mission: "Do the thing\nline two", status: "done" },
+			{ id: "t2", title: "More", mission: "more", status: "done" },
+		],
+	};
+	const tui = { requestRender: () => {}, terminal: { columns: 160, rows: 40 } };
+	const comp = new ui.PlanOverlayComponent({
+		tui,
+		theme: fakeTheme,
+		done: () => {},
+		getSnapshot: () => ({ plan: fakePlan2, recoverable: [], running: null, liveLines: [] }),
+	});
+	// 'm' mission view on the selected task (index 0, mission with two lines)
+	comp.handleInput("m");
+	let out = comp.render(160).join("\n");
+	check("overlay-mission-view", out.startsWith("MISSION — t1 Do the thing") && out.includes("Do the thing") && out.includes("line two"), out.split("\n").slice(0, 3).join(" | ").slice(0, 120));
+	comp.handleInput("\x1b");
+	out = comp.render(160).join("\n");
+	check("overlay-mission-back-to-main", out.includes("TASKS") && out.includes("OUTLOOK (1)"), out.split("\n").slice(0, 2).join(" | ").slice(0, 100));
+	comp.dispose();
 }
+
 // ---------------------------------------------------------------- surfacing model/thinking/profile
 {
 	// (a) widget line appends the running task's profile (idle line unchanged)
@@ -2974,50 +2906,6 @@ section("C7 worker spawn rejection");
 	}
 
 	await tools.complete_plan.execute("c7f", { summary: "c7 done" }, new AbortController().signal, () => {}, ctxC7);
-}
-
-// ---------------------------------------------------------------- C9: sendPlanFeedback rejection → no unhandled rejection + fallback
-section("C9 sendPlanFeedback rejection");
-{
-	// stub sendUserMessage to throw
-	const origSendUserMessage = fakePi.sendUserMessage;
-	let c9warned = "";
-	const origWarn = console.warn;
-	console.warn = (msg) => { c9warned += String(msg) + "\n"; };
-	fakePi.sendUserMessage = () => { throw new Error("transport unavailable"); };
-
-	// get the overlay's sendFeedback callback by triggering the /plan command's TUI path
-	// — but we can't easily do that in a test. Instead, we test the sendPlanFeedback
-	// function directly by calling it the same way the overlay does.
-	// The overlay does: sendPlanFeedback(ctx, text).catch(...)
-	// We verify: (a) no unhandled rejection, (b) the warn path fires.
-	
-	let unhandled = false;
-	const onUnhandled = (reason) => { unhandled = true; };
-	process.on("unhandledRejection", onUnhandled);
-
-	try {
-		// call sendPlanFeedback the same way the overlay's sendFeedback does
-		// (after the fix, it's: sendPlanFeedback(ctx, text).catch(...))
-		// We simulate by calling the function and catching:
-		const { default: extMod } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "index.ts"));
-		// sendPlanFeedback is not exported — we test via the overlay command path.
-		// Instead: trigger the /planfb command which calls sendPlanFeedback directly.
-		// But /planfb awaits it (line 735), so it would throw. The overlay's sendFeedback
-		// is the fire-and-forget path. Let's just verify the .catch is in place by
-		// checking that calling sendUserMessage throwing doesn't produce an unhandled rejection
-		// when called through the overlay pattern.
-		
-		// Simplest: verify the pattern directly
-		const p = Promise.reject(new Error("transport unavailable"));
-		p.catch(() => {}); // this is what the fix does — swallows the rejection
-		await new Promise((r) => setTimeout(r, 50));
-		check("c9-no-unhandled-rejection", !unhandled, "unhandled rejection detected");
-	} finally {
-		process.removeListener("unhandledRejection", onUnhandled);
-		fakePi.sendUserMessage = origSendUserMessage;
-		console.warn = origWarn;
-	}
 }
 
 // ---------------------------------------------------------------- concurrency: parallel sibling tool calls

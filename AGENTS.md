@@ -103,7 +103,7 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
    `pi.sendUserMessage` **throws while streaming** — always pass
    `deliverAs` when not idle: `followUp` while a worker runs, `steer` while
    the conductor is mid-turn, plain call only when idle (this is the
-   mechanism behind the overlay `f` key and `/planfb`).
+   mechanism behind the review-outcome injection, `reviewDeliverAs`).
 8. **`ctx.ui.custom` facts:** the factory gets `(tui, theme, keybindings,
    done)`; return a Component whose `render(width)` returns string lines (pi
    wraps it; the editor is hidden while open, `done()` restores it). Parse
