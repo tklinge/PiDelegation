@@ -114,6 +114,10 @@ export interface Plan {
 	review?: PlanReview;
 	/** Tier-2 successor plan id (set when this plan is superseded). */
 	supersededBy?: string;
+	/** Why the pathway failed (set when this plan is superseded; plan doc §2.6). */
+	supersededReason?: string;
+	/** Advisory review of final-report.md (complete_plan(openForReview)); the plan is already terminal. */
+	finalReportReview?: { reviewId: string; status: "pending" | "resolved"; resolvedAt?: string };
 	/** Advisory ordered list of intended-but-undispatched tasks (string back-compat | OutlookItem). */
 	outlook: Array<string | OutlookItem>;
 	/** pi session file that owns this plan (one-active-plan-per-session, §6.4; recovered from disk). */

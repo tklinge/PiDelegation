@@ -28,6 +28,7 @@ import {
 	createPlan,
 	ensureTaskDir,
 	finalReportPath,
+	listPlans,
 	listRecoverablePlans,
 	loadPlan,
 	nextTaskId,
@@ -41,6 +42,7 @@ import {
 	savePlanMerged,
 	sessionPath,
 	setOutlook,
+	supersedePlan,
 	verifyTaskFilePath,
 	writePrivateFile,
 } from "./plan-store.ts";
@@ -112,6 +114,18 @@ const evidenceStore = createEvidenceStore((customType, data) => {
 let lastUiCtx: UiCtx | null = null;
 // Fail-fast executionMode warning: at most once per session.
 let warnedExecMode = false;
+
+/** Emit function for the shared event bus (null until the extension is installed). */
+function plannotatorEmit(): ((channel: string, payload: unknown) => void) | null {
+	if (!piApi) return null;
+	return (channel, payload) => {
+		try {
+			piApi?.events.emit(channel, payload);
+		} catch {
+			/* never crash a UI callback over bus delivery */
+		}
+	};
+}
 
 function getActivePlan(): Plan | null {
 	if (!activePlanId) return null;
@@ -399,7 +413,8 @@ async function resubmitReview(ctx: UiCtx, plan: Plan): Promise<void> {
 	plan.review.contentHash = hash;
 	savePlan(plan);
 	evidenceStore.record({ planId: plan.id, event: "pending", contentHash: hash, at: new Date().toISOString() });
-	const start = piApi ? await triggerPlanReview(piApi, content, plan.review.file) : null;
+	const emitFn = plannotatorEmit();
+	const start = emitFn ? await triggerPlanReview(emitFn, content, plan.review.file) : null;
 	if (start) {
 		plan.review.reviewId = start.reviewId;
 		savePlan(plan);
@@ -809,7 +824,7 @@ export default function (pi: ExtensionAPI) {
 			const rplan = getActivePlan();
 			if (rplan?.review) {
 				if (rplan.review.status === "pending" && rplan.review.reviewId && piApi) {
-					const rec = await queryReviewStatus(piApi, rplan.review.reviewId);
+					const rec = await queryReviewStatus(plannotatorEmit()!, rplan.review.reviewId);
 					if (rec.status === "completed" && rec.approved) {
 						rplan.review.status = "approved";
 						rplan.review.source = "plannotator";
@@ -869,28 +884,53 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on("plannotator:review-result", (ev: unknown) => {
 		try {
 			const e = ev as { reviewId?: unknown; approved?: unknown; feedback?: unknown };
+			if (!e || typeof e.reviewId !== "string") return;
 			const plan = getActivePlan();
-			if (!e || typeof e.reviewId !== "string" || !plan?.review || plan.review.status !== "pending" || plan.review.reviewId !== e.reviewId) return;
-			const at = new Date().toISOString();
-			if (e.approved === true) {
-				plan.review.status = "approved";
-				plan.review.source = "plannotator";
-				plan.review.approvedAt = at;
-				if (typeof e.feedback === "string" && e.feedback) plan.review.feedback = e.feedback;
-				savePlan(plan);
-				evidenceStore.record({ planId: plan.id, event: "approved", source: "plannotator", contentHash: plan.review.contentHash, reviewId: e.reviewId, at });
-				if (lastUiCtx) notifyUser(lastUiCtx, `Plan ${plan.id} approved — dispatch unblocked.`, "info");
-				injectReviewMessage(`[Review approved] Plan ${plan.id}: the human approved the plan of record (${plan.review.file}) in the Plannotator UI. Dispatch the first task.`);
-			} else {
-				const feedback = typeof e.feedback === "string" ? e.feedback : "(no feedback)";
-				plan.review.feedback = feedback;
-				savePlan(plan);
-				evidenceStore.record({ planId: plan.id, event: "denied", source: "plannotator", reviewId: e.reviewId, feedback, at });
-				if (lastUiCtx) notifyUser(lastUiCtx, `Plan ${plan.id} review denied — revise the plan doc; re-open with /plan (key o) or /planreview resubmit.`, "warning");
-				injectReviewMessage(
-					`[Review denied] Plan ${plan.id}: the human rejected the plan of record (${plan.review.file}). Feedback: ${feedback}. ` +
-						`Make targeted edits to the plan doc (not a rewrite), then ask the user to re-open the review (/plan key o or /planreview resubmit).`,
-				);
+			if (plan?.review && plan.review.status === "pending" && plan.review.reviewId === e.reviewId) {
+				const at = new Date().toISOString();
+				if (e.approved === true) {
+					plan.review.status = "approved";
+					plan.review.source = "plannotator";
+					plan.review.approvedAt = at;
+					if (typeof e.feedback === "string" && e.feedback) plan.review.feedback = e.feedback;
+					savePlan(plan);
+					evidenceStore.record({ planId: plan.id, event: "approved", source: "plannotator", contentHash: plan.review.contentHash, reviewId: e.reviewId, at });
+					if (lastUiCtx) notifyUser(lastUiCtx, `Plan ${plan.id} approved — dispatch unblocked.`, "info");
+					injectReviewMessage(`[Review approved] Plan ${plan.id}: the human approved the plan of record (${plan.review.file}) in the Plannotator UI. Dispatch the first task.`);
+				} else {
+					const feedback = typeof e.feedback === "string" ? e.feedback : "(no feedback)";
+					plan.review.feedback = feedback;
+					savePlan(plan);
+					evidenceStore.record({ planId: plan.id, event: "denied", source: "plannotator", reviewId: e.reviewId, feedback, at });
+					if (lastUiCtx) notifyUser(lastUiCtx, `Plan ${plan.id} review denied — revise the plan doc; re-open with /plan (key o) or /planreview resubmit.`, "warning");
+					injectReviewMessage(
+						`[Review denied] Plan ${plan.id}: the human rejected the plan of record (${plan.review.file}). Feedback: ${feedback}. ` +
+							`Make targeted edits to the plan doc (not a rewrite), then ask the user to re-open the review (/plan key o or /planreview resubmit).`,
+					);
+				}
+				return;
+			}
+			// advisory final-report review (§2.7): the plan is already terminal — find it
+			// on disk by reviewId (complete_plan(openForReview) recorded it there)
+			const frp = listPlans().find((p) => p.finalReportReview?.status === "pending" && p.finalReportReview.reviewId === e.reviewId);
+			if (frp) {
+				const at = new Date().toISOString();
+				const feedback = typeof e.feedback === "string" ? e.feedback : "";
+				savePlanMerged(frp.id, (p) => {
+					if (p.finalReportReview) {
+						p.finalReportReview.status = "resolved";
+						p.finalReportReview.resolvedAt = at;
+					}
+				});
+				if (e.approved === true) {
+					if (lastUiCtx) notifyUser(lastUiCtx, `Final report for plan ${frp.id} accepted in the advisory review.`, "info");
+				} else {
+					if (lastUiCtx) notifyUser(lastUiCtx, `Final report for plan ${frp.id}: review feedback received — revise the report.`, "info");
+					injectReviewMessage(
+						`[Plan review · final report] Plan ${frp.id}: the human annotated final-report.md. Feedback: ${feedback || "(no feedback)"}. ` +
+							`Revise the report file (targeted edits), then re-open the review (/planreview final resubmit) so the user can see the changes.`,
+					);
+				}
 			}
 		} catch {
 			/* defensive: event handling must never crash the host */
@@ -988,17 +1028,21 @@ export default function (pi: ExtensionAPI) {
 													notifyUser(ctx as UiCtx, `report path outside plan dir (corrupt plan.json) — refusing: ${t.reportPath}`, "warning");
 													return;
 												}
-												const out = await annotateInPlannotator(piApi, { filePath: rp });
+												const out = plannotatorEmit()
+													? await annotateInPlannotator(plannotatorEmit()!, { filePath: rp })
+													: { unavailable: true };
 												if ("unavailable" in out) {
 													notifyUser(ctx as UiCtx, "Plannotator not loaded in this session — use the built-in pagers.", "warning");
 													return;
 												}
 												if (!out.exit && out.feedback) injectReviewMessage(`[Plan review · ${t.id} report] ${out.feedback}`);
 											} else {
-												const out = await annotateInPlannotator(piApi, {
-													filePath: `${t.id}-mission.md`,
-													markdown: `# Mission ${t.id}: ${t.title}\n\n${t.mission ?? "(no mission)"}`,
-												});
+												const out = plannotatorEmit()
+													? await annotateInPlannotator(plannotatorEmit()!, {
+															filePath: `${t.id}-mission.md`,
+															markdown: `# Mission ${t.id}: ${t.title}\n\n${t.mission ?? "(no mission)"}`,
+														})
+													: { unavailable: true };
 												if ("unavailable" in out) {
 													notifyUser(ctx as UiCtx, "Plannotator not loaded in this session — use the built-in pagers.", "warning");
 													return;
@@ -1011,7 +1055,9 @@ export default function (pi: ExtensionAPI) {
 												notifyUser(ctx as UiCtx, "No final report on disk yet.", "warning");
 												return;
 											}
-											const out = await annotateInPlannotator(piApi, { filePath: fp });
+											const out = plannotatorEmit()
+												? await annotateInPlannotator(plannotatorEmit()!, { filePath: fp })
+												: { unavailable: true };
 											if ("unavailable" in out) {
 												notifyUser(ctx as UiCtx, "Plannotator not loaded in this session — use the built-in pagers.", "warning");
 												return;
@@ -1061,12 +1107,62 @@ export default function (pi: ExtensionAPI) {
 		description: "Review gate (headless): /planreview [status|approve|show|resubmit]",
 		handler: async (args, ctx) => {
 			lastUiCtx = ctx as UiCtx;
+			const parts = ((args ?? "").trim().split(/\s+/)).filter(Boolean);
+			// advisory final-report review (§2.7) — works with NO active plan
+			if (parts[0] === "final") {
+				const sub = (parts[1] ?? "status").toLowerCase();
+				const frp = listPlans().find((p) => p.finalReportReview);
+				if (!frp?.finalReportReview) {
+					emit(ctx, "No final-report review on record (complete_plan(openForReview: true) opens one).");
+					return;
+				}
+				const fr = finalReportPath(frp.id);
+				if (sub === "status") {
+					emit(ctx, `final-report review: ${frp.finalReportReview.status} — plan ${frp.id} · reviewId ${frp.finalReportReview.reviewId}${frp.finalReportReview.resolvedAt ? ` · resolved ${frp.finalReportReview.resolvedAt}` : ""}\n  report: ${fr}`);
+				} else if (sub === "show") {
+					let content: string | null = null;
+					try {
+						content = fs.readFileSync(fr, "utf8");
+					} catch {
+						content = null;
+					}
+					if (content === null) emit(ctx, `final report not found on disk: ${fr}`);
+					else emit(ctx, content.length > 4000 ? `${content.slice(0, 4000)}\n… [truncated ${content.length - 4000} chars]` : content);
+				} else if (sub === "resubmit") {
+					if (!piApi) {
+						emit(ctx, "Plannotator API unavailable — cannot re-open the review.");
+						return;
+					}
+					let content: string | null = null;
+					try {
+						content = fs.readFileSync(fr, "utf8");
+					} catch {
+						content = null;
+					}
+					if (content === null) {
+						emit(ctx, `final report not found on disk: ${fr}`);
+						return;
+					}
+					const start = piApi ? await triggerPlanReview(plannotatorEmit()!, content, fr) : null;
+					if (start) {
+						savePlanMerged(frp.id, (p) => {
+							p.finalReportReview = { reviewId: start.reviewId, status: "pending" };
+						});
+						emit(ctx, `Final-report review re-opened for ${fr} (reviewId ${start.reviewId}).`);
+					} else {
+						emit(ctx, "Plannotator not available in this session — review not opened.");
+					}
+				} else {
+					emit(ctx, "Usage: /planreview final [status|show|resubmit]");
+				}
+				return;
+			}
 			const plan = getActivePlan();
 			if (!plan) {
 				emit(ctx, "No active plan in this session.");
 				return;
 			}
-			const cmd = ((args ?? "").trim().split(/\s+/)[0] || "status").toLowerCase();
+			const cmd = (parts[0] || "status").toLowerCase();
 			if (cmd === "status") {
 				if (!plan.review) {
 					emit(ctx, `plan ${plan.id}: no review state (reviewGate off or legacy plan).`);
@@ -1276,7 +1372,7 @@ function registerTools(pi: ExtensionAPI): void {
 				} else {
 					plan.review = { status: "pending", file: docRel, contentHash: hash, reviewedVersion: plan.version };
 					const presence = detectPlannotatorPresence();
-					const start = presence.installed && piApi ? await triggerPlanReview(piApi, doc, docRel) : null;
+					const start = presence.installed && piApi ? await triggerPlanReview(plannotatorEmit()!, doc, docRel) : null;
 					if (start) {
 						plan.review.reviewId = start.reviewId;
 						reviewBlock = `\nReview opened in Plannotator for ${docRel} — dispatch_task stays BLOCKED until the human approves. On denial: revise the doc (targeted edits), then /plan (key o) or /planreview resubmit re-opens the review.`;
@@ -1678,11 +1774,31 @@ function registerTools(pi: ExtensionAPI): void {
 			plan.outlook = [...params.titles]; // keep the entry snapshot in sync (widget + nextStepNudge below)
 			if (!savedOutlook) setOutlook(plan, params.titles); // legacy: disk plan missing/corrupt → snapshot save (old behavior)
 			setPlanWidget(ctx, savedOutlook ?? plan, null);
+			// Tier 1 re-review (plan doc §2.6): re-open the gate when the conductor
+			// asks (reReview, explicit mode) or on every outlook change (always mode);
+			// never mode ignores the parameter. The plan of record must be updated first.
+			let reReviewNote = "";
+			let cfg: DelegationConfig | undefined;
+			try {
+				cfg = loadConfig(plan.repo);
+			} catch {
+				/* a config error must never break set_outlook (C4) */
+			}
+			if (params.reReview === true || cfg?.reviewReReview === "always") {
+				if (cfg?.reviewReReview === "never") {
+					reReviewNote = "\nreReview ignored (config reviewReReview: never).";
+				} else if (!plan.review) {
+					reReviewNote = "\nNo review state on this plan (reviewGate off or legacy plan) — nothing to re-open.";
+				} else {
+					await resubmitReview(ctx as UiCtx, plan);
+					reReviewNote = "\nReview RE-OPENED (Tier 1) — dispatch_task is BLOCKED until the human re-approves the updated plan of record.";
+				}
+			}
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Outlook replaced with ${params.titles.length} item(s):\n${params.titles.length ? outlookEchoLines(params.titles) : "(none)"}\n${nextStepNudge(plan)}`,
+						text: `Outlook replaced with ${params.titles.length} item(s):\n${params.titles.length ? outlookEchoLines(params.titles) : "(none)"}\n${nextStepNudge(plan)}${reReviewNote}`,
 					},
 				],
 				details: { outlook: params.titles },
@@ -1703,16 +1819,81 @@ function registerTools(pi: ExtensionAPI): void {
 			summary: Type.String({
 				description: "Final summary: what was done, what was verified and how, what remains open",
 			}),
+			openForReview: Type.Optional(
+				Type.Boolean({
+					description: "After completing, open final-report.md for an ADVISORY human review (no gate — the plan is already terminal); annotations come back to you as a follow-up message.",
+				}),
+			),
+			superseded: Type.Optional(
+				Type.Boolean({
+					description: "Tier 2: mark the plan SUPERSEDED instead of complete (the approach itself is infeasible, possibly invalidating completed work). Requires reason.",
+				}),
+			),
+			reason: Type.Optional(
+				Type.String({
+					description: "Required with superseded: why the pathway failed (evidence from the failed tasks) + what the successor should carry over.",
+				}),
+			),
+			successorPlanFile: Type.Optional(
+				Type.String({
+					description: "With superseded: repo-relative path of the revised plan doc the successor plan will start from; recorded as supersededBy.",
+				}),
+			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const plan = getActivePlan();
 			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
 			if (isBusy(plan.id)) throw new Error("A task is still running — wait for it to finish before completing the plan.");
+			if (params.superseded) {
+				if (!params.reason?.trim())
+					throw new Error("complete_plan(superseded: true) requires reason — why the pathway failed and what the successor should carry over.");
+				const finalReport = supersedePlan(plan, params.summary, params.reason.trim(), params.successorPlanFile);
+				activePlanId = null;
+				clearPlanWidget(ctx);
+				notifyUser(ctx, `Plan ${plan.id} superseded — ${params.reason.trim()}`, "warning");
+				return {
+					content: [
+						{
+							type: "text",
+							text:
+								`Plan ${plan.id} SUPERSEDED (status superseded, terminal).\nfinal report: ${finalReport}\n` +
+								`\nStart the successor so its revised approach gets a FRESH review cycle before any work: ` +
+								(params.successorPlanFile
+									? `start_plan(planFile=${params.successorPlanFile}) — its missions may reference this plan's reports by path (the old plan dir is preserved).`
+									: `put the revised approach in a plan doc, then start_plan(planFile=<doc>).`),
+						},
+					],
+					details: { planId: plan.id, finalReport, superseded: true, successorPlanFile: params.successorPlanFile },
+				};
+			}
 			const finalReport = completePlan(plan, params.summary);
 			activePlanId = null;
 			clearPlanWidget(ctx);
 			notifyUser(ctx, `Plan ${plan.id} completed — ${finalReport}`, "info");
 			const notDone = plan.tasks.filter((t) => t.status !== "done").length;
+			// advisory final-report review (§2.7): no gate — the plan is already terminal
+			let reviewNote = "";
+			if (params.openForReview === true) {
+				if (!piApi) {
+					reviewNote = "\nopenForReview requested but the extension API is unavailable — no review opened.";
+				} else {
+					let reportContent: string | null = null;
+					try {
+						reportContent = fs.readFileSync(finalReport, "utf8");
+					} catch {
+						reportContent = null;
+					}
+					const start = reportContent && piApi ? await triggerPlanReview(plannotatorEmit()!, reportContent, finalReport) : null;
+					if (start) {
+						savePlanMerged(plan.id, (p) => {
+							p.finalReportReview = { reviewId: start.reviewId, status: "pending" };
+						});
+						reviewNote = `\nFinal report opened for ADVISORY review — your annotations come back as a follow-up message; revise ${finalReport} and re-open (/planreview final resubmit) if the user should see the changes.`;
+					} else {
+						reviewNote = "\nPlannotator not available in this session — final-report review not opened (the report is on disk; open it in Plannotator later).";
+					}
+				}
+			}
 			return {
 				content: [
 					{
@@ -1722,6 +1903,7 @@ function registerTools(pi: ExtensionAPI): void {
 							(notDone > 0
 								? `\n⚠ ${notDone} task(s) ended in a non-done state — make sure the user knows what that means for the goal.`
 								: "") +
+							reviewNote +
 							`\nNow tell the user: what was accomplished, what you verified and how, and anything still open.`,
 					},
 				],

@@ -197,6 +197,7 @@ const setActiveCalls = [];
 const widgetCalls = [];
 const notifications = [];
 
+const piEventListeners = {};
 const fakePi = {
 	on: (name, handler) => {
 		(eventHandlers[name] ??= []).push(handler);
@@ -207,7 +208,7 @@ const fakePi = {
 	registerCommand: (name, def) => {
 		commands[name] = def;
 	},
-	events: { on: () => {} }, // plannotator bridge listeners (no-op in the fake)
+	events: { on: (channel, cb) => { (piEventListeners[channel] ??= []).push(cb); } }, // plannotator bridge listeners
 	getActiveTools: () => [...activeTools],
 	setActiveTools: (names) => {
 		setActiveCalls.push([...names]);
@@ -3309,6 +3310,100 @@ section("t3-dispatch-scout");
 	const finalRep = sp ? fs.readFileSync(path.join(tmpHome, ".pi", "plans", sp, "final-report.md"), "utf8") : "";
 	check("scout-final-report", finalRep.includes("Scout [done]"), finalRep.slice(0, 120));
 	workerMod.runWorker = realRunWorker;
+}
+
+// ---------------------------------------------------------------- T4 agile re-review + supersede + final-report review
+section("t4-agile-review");
+{
+	// bridge stub: no 5s timeouts — deterministic fake reviewIds
+	const bridgeMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plannotator-bridge.ts"));
+	const realTrigger = bridgeMod.triggerPlanReview;
+	let fakeReviewCounter = 0;
+	bridgeMod.triggerPlanReview = async () => ({ reviewId: `fake-review-${++fakeReviewCounter}` });
+	const plansDir = path.join(tmpHome, ".pi", "plans");
+	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
+	// abort any leftover active plans (same surgery as the t2 section)
+	for (const id of (fs.existsSync(plansDir) ? fs.readdirSync(plansDir) : [])) {
+		const pj = path.join(plansDir, id, "plan.json");
+		try {
+			const p = JSON.parse(fs.readFileSync(pj, "utf8"));
+			if (p.status === "active") {
+				p.status = "aborted";
+				fs.writeFileSync(pj, JSON.stringify(p, null, 2));
+			}
+		} catch {}
+	}
+
+	// ---- Tier 1 re-review modes (explicit default / always / never) ----
+	fs.writeFileSync(cfgFile, JSON.stringify({ reviewGate: "hard" })); // reviewReReview defaults to "explicit"
+	const resA = await tools.start_plan.execute("t4a", { goal: "Tier 1 drill", outlook: ["A1"] }, new AbortController().signal, () => {}, fakeCtx);
+	const planA = resA.details.planId;
+	await commands.planreview.handler("approve", fakeCtx);
+	let pjA = readPlan(planA);
+	check("t4-approved-baseline", pjA.review.status === "approved", JSON.stringify(pjA.review));
+	await tools.set_outlook.execute("t4b", { titles: ["A1b"] }, new AbortController().signal, () => {}, fakeCtx);
+	pjA = readPlan(planA);
+	check("t4-explicit-no-rereview", pjA.review.status === "approved", JSON.stringify(pjA.review));
+	await tools.set_outlook.execute("t4c", { titles: ["A1c"], reReview: true }, new AbortController().signal, () => {}, fakeCtx);
+	pjA = readPlan(planA);
+	check("t4-explicit-rereview-pending", pjA.review.status === "pending" && !!pjA.review.reviewId, JSON.stringify(pjA.review));
+	fs.writeFileSync(cfgFile, JSON.stringify({ reviewGate: "hard", reviewReReview: "always" }));
+	await commands.planreview.handler("approve", fakeCtx);
+	await tools.set_outlook.execute("t4d", { titles: ["A1d"] }, new AbortController().signal, () => {}, fakeCtx);
+	pjA = readPlan(planA);
+	check("t4-always-rereview", pjA.review.status === "pending", JSON.stringify(pjA.review));
+	fs.writeFileSync(cfgFile, JSON.stringify({ reviewGate: "hard", reviewReReview: "never" }));
+	await commands.planreview.handler("approve", fakeCtx);
+	const resT4e = await tools.set_outlook.execute("t4e", { titles: ["A1e"], reReview: true }, new AbortController().signal, () => {}, fakeCtx);
+	check("t4-never-ignored-note", /reReview ignored/.test(resT4e.content[0].text), resT4e.content[0].text.slice(-120));
+	pjA = readPlan(planA);
+	check("t4-never-stays-approved", pjA.review.status === "approved", JSON.stringify(pjA.review));
+	await tools.complete_plan.execute("t4f", { summary: "Tier 1 drill done." }, new AbortController().signal, () => {}, fakeCtx);
+
+	// ---- Tier 2 supersede ----
+	fs.writeFileSync(cfgFile, JSON.stringify({ reviewGate: "hard" }));
+	const resB = await tools.start_plan.execute("t4g", { goal: "Tier 2 drill", outlook: ["B1"] }, new AbortController().signal, () => {}, fakeCtx);
+	const planB = resB.details.planId;
+	let supErr = null;
+	try {
+		await tools.complete_plan.execute("t4h", { summary: "Attempted; infeasible.", superseded: true }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		supErr = e.message;
+	}
+	check("t4-supersede-requires-reason", /requires reason/.test(supErr ?? ""), supErr ?? "no throw");
+	const resB2 = await tools.complete_plan.execute("t4i", { summary: "Did X; the Y pathway is infeasible because Z; carry over the W findings.", superseded: true, reason: "Y pathway infeasible (evidence in t1 report)", successorPlanFile: "local/next.md" }, new AbortController().signal, () => {}, fakeCtx);
+	const pjB = readPlan(planB);
+	check("t4-superseded-status", pjB.status === "superseded", pjB.status);
+	check(
+		"t4-superseded-by",
+		pjB.supersededBy === "local/next.md" && pjB.supersededReason === "Y pathway infeasible (evidence in t1 report)",
+		JSON.stringify({ sb: pjB.supersededBy, sr: pjB.supersededReason }),
+	);
+	const frB = fs.readFileSync(path.join(plansDir, planB, "final-report.md"), "utf8");
+	check("t4-superseded-report-section", frB.includes("## Superseded — Y pathway infeasible") && frB.includes("Successor plan file: local/next.md"), frB.slice(0, 260));
+	check("t4-supersede-result-hint", /start_plan\(planFile=local\/next\.md\)/.test(resB2.content[0].text), resB2.content[0].text.slice(0, 240));
+
+	// ---- Advisory final-report review (openForReview) ----
+	const resC = await tools.start_plan.execute("t4j", { goal: "Final review drill", outlook: ["C1"] }, new AbortController().signal, () => {}, fakeCtx);
+	const planC = resC.details.planId;
+	await commands.planreview.handler("approve", fakeCtx);
+	bridgeMod.triggerPlanReview = async () => ({ reviewId: "fake-final-review" });
+	const resC2 = await tools.complete_plan.execute("t4k", { summary: "C done.", openForReview: true }, new AbortController().signal, () => {}, fakeCtx);
+	let pjC = readPlan(planC);
+	check("t4-final-review-pending", pjC.finalReportReview?.reviewId === "fake-final-review" && pjC.finalReportReview.status === "pending", JSON.stringify(pjC.finalReportReview));
+	check("t4-final-review-note", /ADVISORY review/.test(resC2.content[0].text), resC2.content[0].text.slice(-220));
+	const handler = piEventListeners["plannotator:review-result"]?.at(-1);
+	const before = sentUserMessages.length;
+	handler?.({ reviewId: "fake-final-review", approved: false, feedback: "Section 2 needs numbers." });
+	await new Promise((r) => setTimeout(r, 20));
+	pjC = readPlan(planC);
+	check("t4-final-review-resolved", pjC.finalReportReview?.status === "resolved" && !!pjC.finalReportReview.resolvedAt, JSON.stringify(pjC.finalReportReview));
+	check(
+		"t4-final-review-feedback-injected",
+		sentUserMessages.length > before && sentUserMessages.at(-1).content.includes("[Plan review · final report]") && sentUserMessages.at(-1).content.includes("Section 2 needs numbers"),
+		JSON.stringify(sentUserMessages.at(-1)),
+	);
+	bridgeMod.triggerPlanReview = realTrigger;
 }
 
 // ---------------------------------------------------------------- cleanup

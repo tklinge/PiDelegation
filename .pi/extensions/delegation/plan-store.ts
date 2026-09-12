@@ -156,6 +156,20 @@ function parseReviewField(v: unknown): PlanReview | undefined {
 	return out;
 }
 
+/** Defensively normalize the optional final-report review block (malformed → dropped). */
+function parseFinalReportReviewField(
+	v: unknown,
+): { reviewId: string; status: "pending" | "resolved"; resolvedAt?: string } | undefined {
+	if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+	const r = v as Record<string, unknown>;
+	if (typeof r.reviewId !== "string" || !r.reviewId) return undefined;
+	const status = r.status === "resolved" ? "resolved" : r.status === "pending" ? "pending" : undefined;
+	if (!status) return undefined;
+	const out: { reviewId: string; status: "pending" | "resolved"; resolvedAt?: string } = { reviewId: r.reviewId, status };
+	if (status === "resolved" && typeof r.resolvedAt === "string" && r.resolvedAt) out.resolvedAt = r.resolvedAt;
+	return out;
+}
+
 export function loadPlan(planId: string): Plan | null {
 	try {
 		const raw = fs.readFileSync(planJsonPath(planId), "utf8");
@@ -169,6 +183,8 @@ export function loadPlan(planId: string): Plan | null {
 		if (typeof parsed.repo !== "string") parsed.repo = "";
 		if (parsed.status !== "active" && parsed.status !== "complete" && parsed.status !== "aborted" && parsed.status !== "superseded") parsed.status = "active";
 		if (typeof parsed.supersededBy !== "string") parsed.supersededBy = undefined;
+		if (typeof parsed.supersededReason !== "string") parsed.supersededReason = undefined;
+		parsed.finalReportReview = parseFinalReportReviewField(parsed.finalReportReview);
 		parsed.review = parseReviewField(parsed.review);
 		if (!Number.isFinite(parsed.version)) parsed.version = 1;
 		if (typeof parsed.createdAt !== "string") parsed.createdAt = new Date(0).toISOString();
@@ -519,7 +535,7 @@ export function aggregateOpenIssues(plan: Plan): { taskId: string; lines: string
 }
 
 /** Build final-report.md content (DESIGN.md §8.1). */
-export function buildFinalReport(plan: Plan, summary: string): string {
+export function buildFinalReport(plan: Plan, summary: string, opts?: { supersededReason?: string; successorPlanFile?: string }): string {
 	const lines: string[] = [];
 	lines.push(`# Final report — ${plan.id}`);
 	lines.push("");
@@ -527,6 +543,20 @@ export function buildFinalReport(plan: Plan, summary: string): string {
 	lines.push(`**Repo:** ${plan.repo}`);
 	lines.push(`**Completed:** ${new Date().toISOString()}`);
 	lines.push("");
+	if (opts?.supersededReason) {
+		// Tier 2 (plan doc §2.6): the plan did NOT complete its goal — the header
+		// section records why the pathway failed and what the successor carries over.
+		lines.push(`## Superseded — ${opts.supersededReason}`);
+		lines.push("");
+		lines.push("This plan was superseded: the planned approach was found infeasible, so it did not complete its goal. What was done and what the successor should carry over:");
+		lines.push("");
+		lines.push(summary.trim());
+		if (opts.successorPlanFile) {
+			lines.push("");
+			lines.push(`Successor plan file: ${opts.successorPlanFile}`);
+		}
+		lines.push("");
+	}
 	lines.push("## Summary");
 	lines.push(summary.trim());
 	lines.push("");
@@ -596,6 +626,31 @@ export function completePlan(plan: Plan, summary: string): string {
 		// mirrors what the old code stamped on the in-memory plan)
 		plan.status = "complete";
 		plan.updatedAt = fresh.updatedAt;
+	}
+	return finalReportPath(plan.id);
+}
+
+/**
+ * Mark a plan superseded (Tier 2, plan doc §2.6): the approach is infeasible —
+ * the plan did not complete its goal. Writes final-report.md with a
+ * "Superseded — <reason>" header section, sets the terminal status
+ * `superseded`, and records the successor plan file when given. The plan dir
+ * is preserved untouched — the infeasibility finding itself is reusable.
+ */
+export function supersedePlan(plan: Plan, summary: string, reason: string, successorPlanFile?: string): string {
+	const fresh = loadPlan(plan.id) ?? plan;
+	atomicWrite(finalReportPath(plan.id), buildFinalReport(fresh, summary, { supersededReason: reason, successorPlanFile }));
+	fresh.status = "superseded";
+	fresh.updatedAt = new Date().toISOString();
+	fresh.supersededReason = reason;
+	if (successorPlanFile) fresh.supersededBy = successorPlanFile;
+	savePlan(fresh);
+	if (fresh !== plan) {
+		// keep the caller's entry snapshot consistent (mirrors completePlan)
+		plan.status = "superseded";
+		plan.updatedAt = fresh.updatedAt;
+		plan.supersededReason = reason;
+		if (successorPlanFile) plan.supersededBy = successorPlanFile;
 	}
 	return finalReportPath(plan.id);
 }

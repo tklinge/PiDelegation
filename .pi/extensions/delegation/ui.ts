@@ -243,7 +243,12 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 	const notDone = plan.tasks.filter((t) => t.status !== "done" && t.status !== "running").length;
 	const running = plan.tasks.filter((t) => t.status === "running");
 	const lines: string[] = [];
-	lines.push(`Plan ${plan.id} — ${plan.status}`);
+	lines.push(
+		`Plan ${plan.id} — ${plan.status}` +
+		(plan.status === "superseded" && plan.supersededReason
+			? ` (↪ superseded — ${plan.supersededReason}${plan.supersededBy ? ` · successor: ${plan.supersededBy}` : ""})`
+			: ""),
+	);
 	lines.push(`goal: ${plan.goal}`);
 	lines.push(`repo: ${plan.repo}`);
 	const run = running[0];
@@ -880,7 +885,16 @@ export class PlanOverlayComponent {
 			const state = running
 				? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}${running.peakContextTokens ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : ""}${running.turns != null ? ` · ${turnPct(running.turns, running.turnsBudget)}` : ""}`
 				: "idle";
-			lines.push(f("accent", this.opts.theme.bold(`PLAN ${plan.id} — ${plan.status}`)));
+			lines.push(
+				f(
+					plan.status === "superseded" ? "warning" : "accent",
+					this.opts.theme.bold(
+						plan.status === "superseded"
+							? `PLAN ${plan.id} — ↪ superseded${plan.supersededReason ? ` — ${plan.supersededReason}` : ""}${plan.supersededBy ? ` (successor: ${plan.supersededBy})` : ""}`
+							: `PLAN ${plan.id} — ${plan.status}`,
+					),
+				),
+			);
 			lines.push(`${f("muted", "goal: ")}${plan.goal}`);
 			lines.push(`${f("muted", "repo: ")}${plan.repo}`);
 			lines.push(f("muted", `tasks: ${plan.tasks.length} total (${done} done) · outlook: ${plan.outlook.length} · ${state}`));
