@@ -478,9 +478,6 @@ export interface PlanOverlayOptions {
 	approveReview?: () => void;
 }
 
-/** Control characters (C0 + DEL) that the feedback input must never store. */
-/** Bracketed-paste wrapper (single block): strip before the control-char test. */
-
 export class PlanOverlayComponent {
 	private view: OverlayView = "main";
 	private selected = 0;
@@ -550,7 +547,7 @@ export class PlanOverlayComponent {
 			if (key === "r") {
 				const task = snap.plan?.tasks[this.selected];
 				if (!task?.reportPath) return this.setFlash("no report for this task yet");
-				// path trust boundary (AUDIT C10/D2): never read a recorded report
+				// path trust boundary: never read a recorded report
 				// path that lies outside its plan dir (corrupt plan.json)
 				const rp = snap.plan ? verifyTaskFilePath(snap.plan.id, task.id, task.reportPath, "report") : null;
 				if (rp === null) return this.setFlash(`report path outside plan dir (corrupt plan.json) — refusing: ${task.reportPath}`);

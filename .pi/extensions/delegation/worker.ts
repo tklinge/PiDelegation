@@ -812,7 +812,7 @@ export function readProcStartTime(pid: number): string | null {
 		return v && /^\d+$/.test(v) ? v : null;
 	} catch {
 		// a missing /proc (non-Linux) silently degrades the PID-reuse guard —
-		// surface that once (R11); an ordinary dead pid on Linux must not warn
+		// surface that once; an ordinary dead pid on Linux must not warn
 		warnProcUnavailableOnce();
 		return null;
 	}

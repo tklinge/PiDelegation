@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// ---------------------------------------------------------------- watchdog (T13b)
+// ---------------------------------------------------------------- watchdog
 // Hard per-suite wall-clock cap + section tracking. Catches async hangs
 // (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
 // and turns uncaught exceptions into a labeled, non-stack-only failure.

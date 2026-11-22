@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// ---------------------------------------------------------------- watchdog (T13b)
+// ---------------------------------------------------------------- watchdog
 // Hard per-suite wall-clock cap + section tracking. Catches async hangs
 // (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
 // and turns uncaught exceptions into a labeled, non-stack-only failure.
@@ -64,8 +64,8 @@ function findJiti() {
 	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
 }
 
-// T9 locator: resolve the pi CLI entry + its package root (drives the P2 pin
-// check and the P9 spawn-smoke). `which pi` first, then the known ~/.local/bin/pi
+// pi locator: resolve the pi CLI entry + its package root (drives the
+// version report and the spawn-smoke). `which pi` first, then the known ~/.local/bin/pi
 // symlink, then the known package dir; each is walked up to its package.json.
 // Returns { pkgRoot, version, cli } or null when pi cannot be located at all.
 function fromPiPkgRoot(pkgRoot) {
@@ -132,14 +132,14 @@ export const getAgentDir = () => path.join(os.homedir(), CONFIG_DIR_NAME, "agent
 // GLOBAL config fixture (fake home): a "glob" profile that appears ONLY in the
 // frozen, registration-time dispatch_task description (global-only summary).
 // Repo configs written later in the tests override/extend it — the per-result
-// echoes must carry the repo-EFFECTIVE table, not the description's (AUDIT A2/P6).
+// echoes must carry the repo-EFFECTIVE table, not the description's.
 {
 	const agentDir = path.join(tmpHome, ".pi", "agent");
 	fs.mkdirSync(agentDir, { recursive: true });
 	fs.writeFileSync(
 		path.join(agentDir, "delegation.json"),
 		JSON.stringify({
-			// T2: keep this suite's pre-gate behavior as-is (regression baseline);
+			// keep this suite's pre-gate behavior as-is (regression baseline);
 			// the review gate itself is tested explicitly in the "t2-review-gate" section.
 			reviewGate: "off",
 			profiles: { glob: { model: "unsloth/global-only-model", thinking: null, contextBudgetTokens: 111000 } },
@@ -254,7 +254,7 @@ const check = (name, cond, extra = "") => {
 	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
 };
 
-// ---------------------------------------------------------------- P2: installed-pi version (informational)
+// ---------------------------------------------------------------- installed-pi version (informational)
 section("p2-pi-version");
 {
 	// Not a pin: pi releases often, and a docs/tooling repo must not go red
@@ -267,7 +267,7 @@ section("p2-pi-version");
 	check("pi-locator-found", pi != null, installed ? `located pi ${installed}` : "no pi package.json version found by locator");
 }
 
-// ---------------------------------------------------------------- P9: spawn-smoke (bogus model) — T9 locator + real pi child
+// ---------------------------------------------------------------- spawn-smoke (bogus model) — pi locator + real pi child
 section("p9-spawn-smoke");
 {
 	const P9_TIMEOUT_MS = 30000; // hard cap; bogus-model pi exits in <1s, this is belt-and-braces
@@ -370,7 +370,7 @@ let planId;
 	check("start-plan-ownership", /already owns active plan/.test(threw ?? ""), threw ?? "no throw");
 }
 
-// R9 (audit): the rejected second start_plan must be a CLEAN refusal — pin the
+// the rejected second start_plan must be a CLEAN refusal — pin the
 // actual behavior: no fresh plan appears on disk and the first plan is untouched.
 {
 	const planDirs = fs.readdirSync(path.join(tmpHome, ".pi", "plans"));
@@ -414,7 +414,7 @@ let planId;
 	}
 	check("dispatch-resume-unknown", /unknown task "t9"/.test(threw ?? ""), threw ?? "no throw");
 
-	// U5: the parameter description must name the guard's FULL resumable set —
+	// the parameter description must name the guard's FULL resumable set —
 	// a done (over budget) task is resumable, and the description used to omit it
 	{
 		const desc = tools.dispatch_task.parameters?.properties?.resumeTaskId?.description ?? "";
@@ -658,7 +658,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 
 // /plan overlay headless pass (§9.2): main view, report pager, live tail, esc
 {
-	// report must sit INSIDE the plan dir (path trust boundary, AUDIT C10/D2):
+	// report must sit INSIDE the plan dir (path trust boundary):
 	// standard layout plans/<planId>/tasks/t1/report.md — an out-of-dir path is
 	// refused by verifyTaskFilePath and the pager flashes instead of opening
 	const overlayReport = path.join(tmpHome, ".pi", "plans", "20260819-000000-overlay-test", "tasks", "t1", "report.md");
@@ -803,7 +803,7 @@ section("resumeTaskId continuity");
 			(captured?.missionPrompt ?? "").includes("I finished part one."),
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("restored")) ?? (captured?.missionPrompt ?? "").slice(0, 100),
 	);
-	// U15: per-status preamble grammar — t1 was failed (not "continues failed task")
+	// per-status preamble grammar — t1 was failed (not "continues failed task")
 	check(
 		"resume-preamble-phrasing-failed",
 		(captured?.missionPrompt ?? "").includes("This continues task t1 (previous status: failed).") &&
@@ -829,7 +829,7 @@ section("resumeTaskId continuity");
 			!(captured?.missionPrompt ?? "").includes("Its session history is restored"),
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("fresh re-run")) ?? (captured?.missionPrompt ?? "").slice(0, 100),
 	);
-	// U15: per-status preamble grammar — t2 was interrupted
+	// per-status preamble grammar — t2 was interrupted
 	check(
 		"resume-preamble-phrasing-interrupted",
 		(captured?.missionPrompt ?? "").includes("This continues task t2 (previous status: interrupted).") &&
@@ -837,7 +837,7 @@ section("resumeTaskId continuity");
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("This continues")) ?? "(none)",
 	);
 
-	// U15: ALL four resumable statuses get grammatical phrasing (unit level —
+	// ALL four resumable statuses get grammatical phrasing (unit level —
 	// buildMissionPrompt is the single source of the preamble line)
 	{
 		const promptsMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
@@ -928,7 +928,7 @@ section("graceful-finish");
 		resG.content[0].text.includes("(over budget)") && resG.content[0].text.includes("resume via resumeTaskId"),
 		resG.content[0].text.split("\n").slice(0, 2).join(" | "),
 	);
-	// U6: the session-line resume hint IS offered for a done (over budget) task —
+	// the session-line resume hint IS offered for a done (over budget) task —
 	// the resume guard accepts it
 	check(
 		"resume-hint-overbudget-offered",
@@ -964,7 +964,7 @@ section("graceful-finish");
 			frep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
 		);
 	}
-	// U6: the session-line resume hint IS offered for a failed task — the guard accepts it
+	// the session-line resume hint IS offered for a failed task — the guard accepts it
 	check(
 		"resume-hint-failed-offered",
 		resF.content[0].text.includes(`worker session: ${ftask.sessionPath} (resume with resumeTaskId="${ftask.id}")`),
@@ -991,7 +991,7 @@ section("graceful-finish");
 		/only failed\/interrupted\/cancelled/.test(threw ?? ""),
 		threw ?? "no throw",
 	);
-	// U6: a PLAIN done task is NOT offered a resume hint — the guard would reject it
+	// a PLAIN done task is NOT offered a resume hint — the guard would reject it
 	const resPlain = await tools.dispatch_task.execute("tg6", { mission: "graceful g6", title: "Graceful g6" }, new AbortController().signal, () => {}, fakeCtx);
 	const plainTask = readPlan(secondPlanId).tasks.at(-1);
 	check(
@@ -1128,13 +1128,13 @@ section("graceful-finish-turns");
 	workerMod.runWorker = realRunWorker;
 }
 
-// ---------------------------------------------------------------- effective profile echo + booked budget (AUDIT A2/P6, C3, C5, A3)
+// ---------------------------------------------------------------- effective profile echo + booked budget
 //
 // The dispatch_task DESCRIPTION is a frozen GLOBAL-config summary; the
 // EFFECTIVE table (repo .pi/delegation.json merged over global, per-profile
 // effective budgets, default marked ONLY when configured) is echoed in the
 // start_plan and dispatch_task results. A deviated dispatch that still NAMES
-// a profile books that profile's budget (C3), not the global default.
+// a profile books that profile's budget, not the global default.
 {
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 	const realRunWorker = workerMod.runWorker;
@@ -1257,7 +1257,7 @@ section("graceful-finish-turns");
 			JSON.stringify(c2.profiles),
 		);
 		// single resolver: param > profile-own > global; "custom" (deviated
-		// bookkeeping) and null fall through to the global default (AUDIT A8/C3)
+		// bookkeeping) and null fall through to the global default
 		check(
 			"resolver-precedence",
 			resolveEffectiveBudget(c2, "a") === 50000 &&
@@ -1307,7 +1307,7 @@ section("graceful-finish-turns");
 	const bigPrompt = buildMissionPrompt({ taskId: "t9", title: "T", mission: "m", reportCapBytes: 16384 });
 	check("mission-prompt-cap-custom", bigPrompt.includes("full report ≤ 16KB") && !bigPrompt.includes("≤ 8KB"), bigPrompt.split("\n").find((l) => l.includes("full report")) ?? "");
 
-	// U8: capToBytes truncation carries an in-text marker with the byte count
+	// capToBytes truncation carries an in-text marker with the byte count
 	const { capToBytes } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
 	{
 		const [same, zero] = capToBytes("abc", 100);
@@ -1325,7 +1325,7 @@ section("graceful-finish-turns");
 			`removed=${r2} tail=${JSON.stringify(c2.slice(-40))}`,
 		);
 	}
-	// U8: the digest path keeps the truncation count visible (marker rides in the digest)
+	// the digest path keeps the truncation count visible (marker rides in the digest)
 	const { extractReport } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 	const smallCfg = { reportCapBytes: 8192, digestCapBytes: 64 };
 	{
@@ -1341,7 +1341,7 @@ section("graceful-finish-turns");
 	}
 }
 
-// ---------------------------------------------------------------- P8: protocol/mission requirement dedupe (AUDIT U7)
+// ---------------------------------------------------------------- protocol/mission requirement dedupe
 //
 // Owner decision: the report FORMAT stays in BOTH copies (recency helps local
 // models), but the requirement BULLETS are single-sourced (WORKER_REQUIREMENTS)
@@ -1547,7 +1547,7 @@ section("graceful-finish-turns");
 
 
 // ---------------------------------------------------------------- plan overlay: mission view
-// (the former framed-feedback checks were removed with that feature, plan doc §2.9)
+// (the former framed-feedback checks were removed with that feature)
 {
 	const fakePlan2 = {
 		id: "20260819-000000-mission-test",
@@ -1807,8 +1807,7 @@ section("interruption resilience");
 	}
 	const bbHead = execSync(`git rev-parse HEAD`, { cwd: bbRepo, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim();
 	// session file at its STANDARD location (<planDir>/tasks/t1/session.jsonl):
-	// the recovery scan verifies recorded paths against the plan dir (AUDIT
-	// C10/D2), so a session outside the plan dir is refused
+	// the recovery scan verifies recorded paths against the plan dir, so a session outside the plan dir is refused
 	const bbSession = path.join(tmpHome, ".pi", "plans", "m6-backfill-test", "tasks", "t1", "session.jsonl");
 	fs.mkdirSync(path.dirname(bbSession), { recursive: true });
 	fs.writeFileSync(bbSession, [
@@ -2345,7 +2344,7 @@ section("KV-stable always-active");
 	fs.rmSync(path.join(tmpHome, ".pi", "plans", t8Start.details.planId), { recursive: true, force: true });
 }
 
-// ---------------------------------------------------------------- T2: conductor visibility — profile-table budgets + protocol retry doctrine
+// ---------------------------------------------------------------- conductor visibility — profile-table budgets + protocol retry doctrine
 {
 	const cfgMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
 	const { renderProfileTable } = cfgMod;
@@ -2377,7 +2376,7 @@ section("KV-stable always-active");
 		table.split("\n").slice(-2).join(" | "),
 	);
 	// no contextBudgetTokens on the cfg → never renders "undefined"/NaN (falls
-	// back to the 131k default); no defaultProfile → NO "default:" line (C5)
+	// back to the 131k default); no defaultProfile → NO "default:" line
 	const noGlobal = renderProfileTable({ profiles: { solo: { model: "unsloth/solo", thinking: null } } });
 	check("t2-table-no-global-fallback", !/undefined|NaN/.test(noGlobal) && noGlobal.includes("· 131k budget"), noGlobal.split("\n")[1] ?? "");
 	check("t2-table-no-default-line-when-unset", !noGlobal.includes("default:"), noGlobal.split("\n").join(" | "));
@@ -2390,7 +2389,7 @@ section("KV-stable always-active");
 			proto.includes("dispatch_task's contextBudgetTokens (param > profile > global)"),
 		proto.split("\n").find((l) => l.startsWith("- Budget:")) ?? "no budget bullet",
 	);
-	// the bullet renders the CONFIGURED global budget when one is passed (A3)
+	// the bullet renders the CONFIGURED global budget when one is passed
 	const protoCfg = conductorProtocolText(t2Plan, table, 90000);
 	check(
 		"t2-protocol-budget-bullet-configured",
@@ -2405,20 +2404,20 @@ section("KV-stable always-active");
 	);
 }
 
-// ---------------------------------------------------------------- plan-state integrity (C1/C2/C10/D7, T1/T2)
+// ---------------------------------------------------------------- plan-state integrity
 section("plan-state integrity");
 //
-// (a) TWO-WRITER (T1): a dispatch holds a plan snapshot while a concurrent
+// (a) TWO-WRITER: a dispatch holds a plan snapshot while a concurrent
 // set_outlook writes from a fresh read; the executor's heartbeat tick and
 // final save must be disk-fresh re-read-merges so BOTH changes persist.
-// (b) CORRUPT PLAN (T2/C10): a bogus recorded sessionPath outside the plan
+// (b) CORRUPT PLAN: a bogus recorded sessionPath outside the plan
 // dir must be refused (victim file byte-identical, task stays
 // failed/interrupted, no new task created); a torn/minimal plan.json is
 // normalized by loadPlan and plan_status/complete_plan degrade without
 // throwing; garbage/truncated plan.json → loadPlan null.
-// (c) HEARTBEAT DISK ERROR (C2/T3): a read-only plan dir makes the tick's
+// (c) HEARTBEAT DISK ERROR: a read-only plan dir makes the tick's
 // save fail — the run must survive with exactly one warning.
-// (d) PERMS (D7): plan dir 0700, plan.json / report / session 0600, umask
+// (d) PERMS: plan dir 0700, plan.json / report / session 0600, umask
 // independent (stat the real temp-HOME files).
 //
 // The 10s heartbeat interval is captured via a scoped setInterval patch
@@ -2502,7 +2501,7 @@ section("plan-state integrity");
 			// concurrent writer (sibling tool call): set_outlook from a FRESH read
 			const outlookRes = await tools.set_outlook.execute("iw3", { titles: ["survivor"] }, sig, () => {}, ctxA);
 			check("iw-outlook-fresh-write-landed", JSON.stringify(readPlan(planIdA).outlook) === JSON.stringify(["survivor"]), JSON.stringify(readPlan(planIdA).outlook));
-			// U16: the nudge counts the actually-running task (sibling-call scenario) —
+			// the nudge counts the actually-running task (sibling-call scenario) —
 			// the gated dispatch stamped its task running on disk before this call
 			check(
 				"nudge-counts-running-task",
@@ -2739,7 +2738,7 @@ section("plan-state integrity");
 	workerModI.runWorker = realRunWorkerI;
 }
 
-// ---------------------------------------------------------------- C17: empty mission / invalid thinking rejected at tool boundary
+// ---------------------------------------------------------------- empty mission / invalid thinking rejected at tool boundary
 {
 	// start a fresh plan for these tests (new session to avoid "already owns" error)
 	const ctxC17 = { ...fakeCtx, sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "c17.jsonl"), buildContextEntries: () => [] } };
@@ -3099,7 +3098,7 @@ section("t2-review-gate");
 			} catch { /* unreadable — ignore */ }
 		}
 	}
-	// D1: default hard — dispatch is blocked until a human approves the review
+	// default hard — dispatch is blocked until a human approves the review
 	fs.writeFileSync(gateCfgFile, JSON.stringify({ reviewGate: "hard" }));
 	let gateErr = null;
 	let gatePlanId;

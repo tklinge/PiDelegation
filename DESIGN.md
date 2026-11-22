@@ -56,7 +56,7 @@ reactive soft-outlook execution; conductor = the user's main session; recovery a
 in `~/.pi/plans/`.
 
 A survey of the pi-package ecosystem (plan/todo/subagent/multi-model
-packages, ~16 candidates) reinforced these choices — see `local/RESEARCH.md §1`.
+packages, ~16 candidates) reinforced these choices (maintainer-only research archive: `local/RESEARCH.md §1`).
 
 ## 3. Core concepts
 
@@ -730,7 +730,7 @@ end-to-end.
    record.
 8. **True thinking-`off` needs dedicated model entries.** No profile uses
    `off` today: it requires a dedicated `-nt` model entry with tuned server
-   parameters (local/RESEARCH.md §7); adding such an entry enables off-profiles
+   parameters — maintainer-only research archive, `local/RESEARCH.md §7`; adding such an entry enables off-profiles
    with no code change.
 9. **Deferred footguns (accepted, not fixed):** the mission + attached reports
    ride the worker's stdin as an RPC `prompt` command (not argv — no ARG_MAX bound,
@@ -769,7 +769,7 @@ end-to-end.
 | 27B conductor lapses in the tool loop (does work itself, forgets to dispatch, malformed missions) | Protocol message + explicit next-step nudges in every tool result; tool param validation with actionable errors; pilot measures lapse rate and the prompt is iterated |
 | Worker ignores report format (local-model drift) | Format in *both* system append and mission; executor fallback (derived digest) + flag; failure is never silent |
 | Worker loops / rambles (small-model failure mode) | Loop detector + context watchdog abort with partial report + reason; turn cap is a graceful checkpoint (handoff report; `done`+`overTurns` resumable) |
-| pi JSON-stream shape drift across versions | Defensive parsing (unknown events ignored); the no-LLM suites + load check run against latest pi in CI, so drift fails a real test rather than a version comparison |
+| pi JSON-stream shape drift across versions | Defensive parsing (unknown events ignored); run the five no-LLM suites + the load check against the new pi before trusting an upgrade — drift must fail a real test, not a version comparison |
 | Long single tool call (minutes) in TUI | Proven pattern (bundled subagent example streams via `onUpdate`); throttled updates |
 | `--session <path>` creation semantics differ from expectation | Verified against the pi version in use before building on it; fallback: `--session-dir` + session-id capture |
 | Two plans / stale state confusing the user | One-active-plan-per-session rule; recovery scan surfaces *all* non-terminal plans with repo + age |
@@ -804,45 +804,3 @@ PiDelegation/
 
 No build step (jiti loads TS directly). No runtime npm deps expected (node built-ins +
 pi packages only); `package.json` added only when packaging for sharing.
-
----
-
-### Appendix A — Decision log (abridged)
-
-- Upfront DAG + separate planner → **dropped** (conductor re-decides every boundary anyway;
-  surprises are the common case in editorial work; reactive missions get strictly better
-  information per task). Soft outlook retained for progress + re-brief.
-- Conductor = hidden spawned session (pi-conductor style) → **rejected** in favor of
-  conductor = user's main session (direct conversation; native steer/cancel).
-- Subprocess workers (JSON mode) over in-process SDK (simpler v1; serial makes overhead
-  negligible; server-side model means no reload cost). RPC interface reserved for v1.1. — *superseded: the RPC transport (`--mode rpc`) is the delivered worker transport (§7.1); only user-driven interactive steering remains v1.1 (§14).*
-- Auto-commit → **rejected**; conductor-decided commits + standardized git-state recording.
-- Reports in repo (`editorial-pass/` style) → **rejected**; `~/.pi/plans/` per user
-  preference (recoverable, out of git).
-- Numbers: 131k budget (single-budget, 75% nudge) / 8KB report / 1.5KB digest / 60 turns — initial values, tunable,
-  to be set from pilot telemetry.
-- Cross-session recovery-scan false-stamping (any new session start — even a
-  quick load-check `pi -p` — stamped another live window's running task
-  `interrupted`) → **heartbeat liveness** (executor stamps `task.heartbeatAt`
-  ~every 10s while the task runs; the startup scan only interrupts tasks
-  whose heartbeat is >30s old or missing; decided with the user).
-- Canonical worker provider **`Lemonade`** (the local
-  server serves one model at a time); the example profile set uses **`main`
-  (Qwen3.8-27B, `medium`) as default** (`deep` xhigh / `coder` no-thinking /
-  `fast`); deviated dispatches (explicit `model`/`thinking` off-profile) record
-  **`profile: "custom"`**; no profile uses `off` yet (needs dedicated `-nt` model
-  entries with tuned parameters — no code change needed later); model/thinking
-  validation via **`ctx.modelRegistry`** (the sanctioned capability lookup) with
-  **warn + pass-through** on registry miss; a selected profile is authoritative
-  for its own dimensions (no fall-through to config/conductor).
-- **Plan review:** **NO human editing of the plan** — the
-  overlay is read-only; humans approve (`a` / `/planreview approve`) the
-  plan-of-record doc on disk, and approval reaches the conductor as a real user
-  message (visible in the transcript) that the protocol requires it to act on
-  before the next dispatch.
-- **Power-failure resilience (R1–R5):** orphaned workers are
-  identified by **pid + `/proc` starttime** (defeats PID reuse) and killed by the
-  recovery scan (SIGTERM→5s→SIGKILL, notified); worker session files are
-  sanitized before resume (R2); interrupted tasks get a **partial-report +
-  git-state backfill** (R3/R4) so `plan_status` looks identical regardless of
-  how the task died. Additive-only state format; old plans recover unchanged.

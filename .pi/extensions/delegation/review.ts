@@ -18,7 +18,7 @@ export function sha256Hex(content: string): string {
 }
 
 /**
- * PATH-B renderer (plan doc §2.1): deterministic markdown for a plan created
+ * Deterministic doc renderer (DESIGN.md §5.5): deterministic markdown for a plan created
  * from goal + outlook (no planFile). Emits a `# <goal>` heading and a
  * `## Steps` checklist so parsePlanFile can read it back. `now` is injectable
  * for deterministic tests.
@@ -58,13 +58,13 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 export interface ParsedPlanDoc {
 	/** First `# ` heading; fallback: first line of a `## Context` section; else "". */
 	goal: string;
-	/** `- [ ]` checklist items (title + optional `profile:`/detail sub-lines). Empty when no checklist (R8). */
+	/** `- [ ]` checklist items (title + optional `profile:`/detail sub-lines). Empty when no checklist. */
 	outlook: Array<{ title: string; profile?: string; detail?: string }>;
 	/** sha256 hex of the full document. */
 	contentHash: string;
 }
 
-/** Parse a plan-of-record markdown doc (plan doc §2.1). Pure — no I/O. */
+/** Parse a plan-of-record markdown doc (DESIGN.md §5.5). Pure — no I/O. */
 export function parsePlanFile(content: string): ParsedPlanDoc {
 	const lines = content.split(/\r?\n/);
 	let goal = "";

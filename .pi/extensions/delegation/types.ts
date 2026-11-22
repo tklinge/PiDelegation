@@ -4,7 +4,7 @@
 
 export type PlanStatus = "active" | "complete" | "aborted" | "superseded";
 
-/** Evidence for the pre-execution review cycle (plan doc §2.2). */
+/** Evidence for the pre-execution review cycle (DESIGN.md §5.5). */
 export interface PlanReview {
 	status: "pending" | "approved";
 	/** How the evidence was produced (manual approval is the only channel). */
@@ -54,7 +54,7 @@ export interface Task {
 	overBudget?: boolean;
 	/** graceful-finish: done at/over the turn cap but with a valid handoff report. */
 	overTurns?: boolean;
-	/** ≤ digestCapBytes, plus a short "[truncated: N bytes removed]" marker when capped (AUDIT U8). From report `### Digest` (or derived — see digestDerived). */
+	/** ≤ digestCapBytes, plus a short "[truncated: N bytes removed]" marker when capped. From report `### Digest` (or derived — see digestDerived). */
 	digest?: string;
 	/** True when the executor had to fall back (worker omitted `### Digest`). */
 	digestDerived?: boolean;
@@ -113,7 +113,7 @@ export interface Plan {
 	review?: PlanReview;
 	/** Tier-2 successor plan id (set when this plan is superseded). */
 	supersededBy?: string;
-	/** Why the pathway failed (set when this plan is superseded; plan doc §2.6). */
+	/** Why the pathway failed (set when this plan is superseded; DESIGN.md §5.5). */
 	supersededReason?: string;
 	/** Advisory ordered list of intended-but-undispatched tasks (string back-compat | OutlookItem). */
 	outlook: Array<string | OutlookItem>;

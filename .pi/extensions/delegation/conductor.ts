@@ -17,7 +17,7 @@ export const PROTOCOL_CUSTOM_TYPE = "delegation-protocol";
 
 /** The conductor protocol (~700-800 tokens incl. profile table, DESIGN.md §8.2). `globalBudget` is the
  * configured (repo-merged) context budget — rendered into the budget bullet
- * instead of a hard-coded default (AUDIT A3). */
+ * instead of a hard-coded default. */
 export function conductorProtocolText(plan: Plan, profileTable?: string, globalBudget?: number): string {
 	const budget = typeof globalBudget === "number" && Number.isFinite(globalBudget) && globalBudget > 0 ? globalBudget : DEFAULT_CONFIG.contextBudgetTokens;
 	return `Delegation protocol — plan ${plan.id} is ACTIVE.

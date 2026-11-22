@@ -85,7 +85,7 @@ export function nextTaskId(plan: Plan): string {
 /**
  * Atomic write: write to a temp file in the same directory, then rename over
  * the target. A crash mid-write therefore never leaves a truncated plan.json.
- * The file is always 0600 (explicit, umask-independent — DESIGN §5.4/D7).
+ * The file is always 0600 (explicit, umask-independent — DESIGN.md §5.4).
  */
 export function atomicWrite(file: string, data: string): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -96,7 +96,7 @@ export function atomicWrite(file: string, data: string): void {
 }
 
 /**
- * Write a plan-owned file 0600, umask-independent (D7): mode at creation plus
+ * Write a plan-owned file 0600, umask-independent: mode at creation plus
  * a best-effort chmod for pre-existing files. For crash-safety (rename over
  * the target) use atomicWrite instead.
  */
@@ -110,7 +110,7 @@ export function writePrivateFile(file: string, data: string): void {
 }
 
 /**
- * Path trust boundary (AUDIT C10/D2): a task's stored sessionPath/reportPath
+ * Path trust boundary: a task's stored sessionPath/reportPath
  * is disk-controlled content (plan.json) and is NEVER used as an arbitrary
  * filesystem path. `stored === undefined` → the re-derived standard layout
  * (DESIGN §6.3: <plansRoot>/<planId>/tasks/<taskId>/…). A stored value is
@@ -136,7 +136,7 @@ export function verifyTaskFilePath(
  * A passing file is minimum-shape normalized: torn/hand-torn field-level
  * holes (missing outlook, null/absent task fields, missing numerics, junk
  * array entries) are repaired so plan_status/complete_plan degrade gracefully
- * instead of throwing in result formatting (AUDIT T2/C18). The id + tasks
+ * instead of throwing in result formatting. The id + tasks
  * validation is the hard gate; this is not a schema validator. */
 /** Defensively normalize the optional review-evidence block (malformed → dropped). */
 function parseReviewField(v: unknown): PlanReview | undefined {
@@ -198,7 +198,7 @@ export function loadPlan(planId: string): Plan | null {
  * Persist a plan atomically. Stamps updatedAt. Never throws for I/O on a
  * healthy disk; callers may still catch for genuinely broken systems.
  * Re-asserts the plan dir's 0700 so pre-existing (world-readable) plans
- * self-heal on their first write after an upgrade (D7).
+ * self-heal on their first write after an upgrade.
  */
 export function savePlan(plan: Plan): void {
 	const json = JSON.stringify(plan, null, 2) + "\n";
@@ -237,7 +237,7 @@ export function ensureTaskDir(planId: string, taskId: string): void {
 	const dir = taskDir(planId, taskId);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	try {
-		fs.chmodSync(dir, 0o700); // explicit: mkdir's mode is umask-masked (D7)
+		fs.chmodSync(dir, 0o700); // explicit: mkdir's mode is umask-masked
 	} catch {
 		/* best-effort */
 	}
@@ -295,7 +295,7 @@ export function createPlan(goal: string, repo: string, outlook: Array<string | O
 	}
 	fs.mkdirSync(planDir(plan.id), { recursive: true, mode: 0o700 });
 	try {
-		fs.chmodSync(planDir(plan.id), 0o700); // explicit: mkdir's mode is umask-masked (D7)
+		fs.chmodSync(planDir(plan.id), 0o700); // explicit: mkdir's mode is umask-masked
 	} catch {
 		/* best-effort */
 	}
@@ -410,7 +410,7 @@ function backfillInterruptedTask(plan: Plan, task: Task): void {
 		const cfg = loadConfig(plan.repo);
 		// R3: partial-report backfill — the recorded sessionPath is verified
 		// against the plan dir first (a corrupt plan.json must never point the
-		// recovery scan at a file outside the plan dir; AUDIT C10/D2)
+		// recovery scan at a file outside the plan dir)
 		const sess = verifyTaskFilePath(plan.id, task.id, task.sessionPath, "session");
 		if (sess && fs.existsSync(sess)) {
 			const text = readLastAssistantText(sess);
@@ -503,7 +503,7 @@ export function aggregateOpenIssues(plan: Plan): { taskId: string; lines: string
 	for (const t of plan.tasks) {
 		if (!t.reportPath) continue;
 		// verify against the plan dir — a corrupt recorded path is skipped,
-		// never read (AUDIT C10/D2)
+		// never read
 		const rp = verifyTaskFilePath(plan.id, t.id, t.reportPath, "report");
 		if (rp === null) continue;
 		let raw = "";
@@ -528,7 +528,7 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 	lines.push(`**Completed:** ${new Date().toISOString()}`);
 	lines.push("");
 	if (opts?.supersededReason) {
-		// Tier 2 (plan doc §2.6): the plan did NOT complete its goal — the header
+		// Tier 2 (DESIGN.md §5.5): the plan did NOT complete its goal — the header
 		// section records why the pathway failed and what the successor carries over.
 		lines.push(`## Superseded — ${opts.supersededReason}`);
 		lines.push("");
@@ -615,7 +615,7 @@ export function completePlan(plan: Plan, summary: string): string {
 }
 
 /**
- * Mark a plan superseded (Tier 2, plan doc §2.6): the approach is infeasible —
+ * Mark a plan superseded (Tier 2, DESIGN.md §5.5): the approach is infeasible —
  * the plan did not complete its goal. Writes final-report.md with a
  * "Superseded — <reason>" header section, sets the terminal status
  * `superseded`, and records the successor plan file when given. The plan dir

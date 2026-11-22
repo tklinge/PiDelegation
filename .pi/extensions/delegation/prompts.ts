@@ -17,7 +17,7 @@ export const REPORT_FORMAT = `### Digest
 (items requiring the author's judgment, or "None")`;
 
 /**
- * Worker requirement bullets — SINGLE SOURCE (AUDIT U7/P8): rendered verbatim
+ * Worker requirement bullets — SINGLE SOURCE: rendered verbatim
  * in BOTH the system protocol and the mission's REQUIREMENTS block so the two
  * copies can never drift. The report FORMAT deliberately stays in both (recency
  * helps local models; DESIGN.md §13.6) — only the requirement bullets are shared.
@@ -44,7 +44,7 @@ ${REPORT_FORMAT}`;
 }
 
 /**
- * Resume preamble line (AUDIT U15): per-status phrasing — "failed/
+ * Resume preamble line: per-status phrasing — "failed/
  * interrupted/cancelled" read fine as adjectives, but "done" (over-budget
  * resume) does not, so each resumable status gets its own sentence.
  */
@@ -151,7 +151,7 @@ ${REPORT_FORMAT}`);
 }
 
 /** Cap content to a byte budget; returns [content, truncatedBytes].
- * Truncated output carries an in-text marker (AUDIT U8) so an LLM reader can
+ * Truncated output carries an in-text marker so an LLM reader can
  * never mistake a partial report/digest for a complete one. */
 export function capToBytes(text: string, maxBytes: number): [string, number] {
 	const buf = Buffer.from(text, "utf8");

@@ -19,7 +19,7 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
   step, no runtime npm deps (node built-ins + pi's own packages only). Do not
   add a package.json, bundler, or lint config without a packaging decision.
 - Run the extension for development: `pi -e .pi/extensions/delegation` (see
-  gotcha G12 about the global extension symlink).
+  gotcha 12 about the global extension symlink).
 - **Tests** are plain `.mjs` files that import the extension TS through pi's
   bundled jiti. The locator tries `PI_JITI`, then `which pi`, then a standard
   global install path. Modules that import
@@ -61,7 +61,7 @@ bogus model), **kill-ladder** ordering tests, and a **per-suite watchdog** (hard
 wall-clock cap that fails the suite on an async hang).
 
 LLM crash drills (**need a live local model server**; shape drill missions
-multi-step — gotcha G9). Both **self-preflight in ≤30s** (fail fast when the model
+multi-step — gotcha 9). Both **self-preflight in ≤30s** (fail fast when the model
 server is down) and are **single-instance** (`flock` on `$BASE/.lock` + a pgrep
 preflight):
 

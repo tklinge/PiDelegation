@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// ---------------------------------------------------------------- watchdog (T13b)
+// ---------------------------------------------------------------- watchdog
 // Hard per-suite wall-clock cap + section tracking. Catches async hangs
 // (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
 // and turns uncaught exceptions into a labeled, non-stack-only failure.
@@ -232,7 +232,7 @@ section("2. report wrapping");
 
 {
 	// report at its STANDARD location (<planDir>/tasks/<id>/report.md): the
-	// pager verifies recorded report paths against the plan dir (AUDIT C10/D2)
+	// pager verifies recorded report paths against the plan dir
 	const reportPath = path.join(tmpHome, ".pi", "plans", plan.id, "tasks", "t1", "report.md");
 	fs.mkdirSync(path.dirname(reportPath), { recursive: true });
 	const longRun = "Y".repeat(300);

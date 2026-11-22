@@ -78,13 +78,13 @@ export function kNotation(n: number): string {
 }
 
 /**
- * SINGLE budget resolver (DESIGN §11; AUDIT A8/C3): one exported function for
+ * SINGLE budget resolver (DESIGN §11): one exported function for
  * every place a task budget is computed (dispatch booking, executor, echo
  * rows, conductor protocol). Precedence: dispatch param > selected profile's
  * own budget > global (merged) default. The profile NAME is the one selected
  * for the dispatch (params.profile ?? defaultProfile) — never the "custom"
  * bookkeeping label, which would silently drop a named profile's advertised
- * budget (C3). A deviated dispatch without a selected profile ("custom")
+ * budget. A deviated dispatch without a selected profile ("custom")
  * correctly falls back to the global default.
  */
 export function resolveEffectiveBudget(cfg: DelegationConfig, profileName: string | null | undefined, paramOverride?: number): number {
@@ -100,7 +100,7 @@ export function resolveEffectiveBudget(cfg: DelegationConfig, profileName: strin
  * Empty string when there are no profiles. Each row shows the profile's
  * EFFECTIVE budget via resolveEffectiveBudget (own budget if configured, else
  * the global default). The "default:" line is printed ONLY when a
- * defaultProfile is configured (AUDIT C5: with no defaultProfile, resolution
+ * defaultProfile is configured (Note: with no defaultProfile, resolution
  * selects no profile — the table must not claim one exists). `header` lets
  * callers re-label the same table (description summary vs per-result echo).
  */
@@ -124,7 +124,7 @@ export function renderProfileTable(cfg: DelegationConfig, header = "Available mo
 /**
  * Load effective config: defaults ← global ← repo (when repo path given).
  *
- * Throws (C4) when `defaultProfile` names a profile that does not exist — the
+ * Throws when `defaultProfile` names a profile that does not exist — the
  * intended fail-loud dispatch-time error. Startup- and event-time callers
  * (tool registration, `before_agent_start`, recovery) MUST guard this with
  * try/catch: a bad GLOBAL `defaultProfile` must never crash pi at startup or
@@ -187,7 +187,7 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 	cfg.profiles = profiles;
 	cfg.defaultProfile = defaultProfile;
 
-	// C4: fail early if defaultProfile names a nonexistent profile
+	// fail early if defaultProfile names a nonexistent profile
 	if (defaultProfile && !profiles[defaultProfile]) {
 		throw new Error(
 			`Config error: defaultProfile '${defaultProfile}' does not name a known profile. ` +

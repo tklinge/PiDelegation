@@ -87,10 +87,10 @@ const runningPlans = new Set<string>();
 const isBusy = (planId: string) => runningPlans.has(planId);
 
 // Executor-side saves skip (and warn about) a missing/corrupt on-disk plan —
-// warned at most once per plan id (AUDIT C1/A9).
+// warned at most once per plan id.
 const corruptSaveWarned = new Set<string>();
 
-// ---------------------------------------------------------------- review gate state (§2.1–2.3)
+// ---------------------------------------------------------------- review gate state (DESIGN.md §5.5)
 
 // Session-scoped review evidence store (in-memory + appendEntry persistence).
 const evidenceStore = createEvidenceStore((customType, data) => {
@@ -142,7 +142,7 @@ function refreshOwnership(ctx: ExtensionContext): void {
 /**
  * Guarded, startup-time builder for the dispatch_task description's GLOBAL
  * profile table (frozen at tool registration). loadConfig() throws on an
- * invalid defaultProfile (C4), but a bad GLOBAL config must never crash pi at
+ * invalid defaultProfile, but a bad GLOBAL config must never crash pi at
  * startup: on error we warn and omit the table (empty string), so the bad
  * defaultProfile instead surfaces at first dispatch with the friendly C4 error.
  * Returns a "\n<table>" suffix, or "" when no global profiles (or on error).
@@ -236,7 +236,7 @@ function validateModelThinking(
  * selectedProfile: the chosen profile name BEFORE "custom" bookkeeping (null
  * when the profile system didn't participate) — the effective budget resolves
  * from it, so a deviated dispatch that still names a profile books that
- * profile's budget (AUDIT C3).
+ * profile's budget.
  */
 export function resolveWorkerModel(
 	ctx: ResolveWorkerModelCtx,
@@ -276,7 +276,7 @@ export function resolveWorkerModel(
 	return { model, thinking, profile: bookProfile, selectedProfile: profileName };
 }
 
-// ---------------------------------------------------------------- review gate helpers (§2.1–2.3)
+// ---------------------------------------------------------------- review gate helpers (DESIGN.md §5.5)
 
 /** Absolute path of the plan's review doc (plan-dir copy preferred). */
 function reviewDocAbs(plan: Plan): string | null {
@@ -391,7 +391,7 @@ export interface ExecuteTaskOptions {
 	thinking?: string | null;
 	/** Resolved profile name ("custom" for deviated dispatches); persisted on the task record. */
 	profile?: string;
-	/** Selected profile name BEFORE "custom" bookkeeping (null when unset) — the effective budget resolves from it (AUDIT C3). */
+	/** Selected profile name BEFORE "custom" bookkeeping (null when unset) — the effective budget resolves from it. */
 	selectedProfile?: string | null;
 	/** User-abort signal (Esc in the conductor) → status "cancelled". */
 	signal?: AbortSignal;
@@ -411,7 +411,7 @@ export interface ExecuteTaskOptions {
  * updated task and the worker exit code. Never throws for worker failures —
  * they are recorded on the task (DESIGN.md §5.2).
  *
- * Plan writes are DISK-FRESH (AUDIT C1/A9): every executor-side save re-reads
+ * Plan writes are DISK-FRESH: every executor-side save re-reads
  * the plan from disk and patches ONLY this task by id, so concurrent writes
  * made from fresh reads (set_outlook / complete_plan — pi runs sibling tool
  * calls concurrently) are never clobbered by this executor's stale
@@ -422,13 +422,13 @@ export interface ExecuteTaskOptions {
 async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exitCode: number | null }> {
 	const { plan, task } = opts;
 	const cfg: DelegationConfig = { ...loadConfig(plan.repo) };
-	// effective budget — single resolver (AUDIT A8/C3): dispatch param >
+	// effective budget — single resolver: dispatch param >
 	// selected profile's own > global
 	cfg.contextBudgetTokens = resolveEffectiveBudget(cfg, opts.selectedProfile ?? null, opts.overrides?.contextBudgetTokens);
 	if (opts.overrides?.maxTurns != null) cfg.maxTurns = opts.overrides.maxTurns;
 	const now = () => new Date().toISOString();
 
-	// Path trust boundary (AUDIT C10/D2): re-derive/verify this task's session
+	// Path trust boundary: re-derive/verify this task's session
 	// + report paths against the plan dir — a corrupt plan.json must never
 	// make the executor spawn with (or write/truncate) a file outside it.
 	const sessionFile = verifyTaskFilePath(plan.id, task.id, task.sessionPath, "session");
@@ -503,7 +503,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 
 	// Liveness heartbeat: cleared in the finally below so it stops
 	// on ALL paths (success, failure, abort) once the worker finishes.
-	// The tick is wrapped (AUDIT C2): it is the only unguarded async callback
+	// The tick is wrapped: it is the only unguarded async callback
 	// in the executor, and a disk I/O error (ENOSPC/EACCES) here must log
 	// once and continue — never crash the conductor process.
 	const heartbeatTimer = setInterval(
@@ -548,7 +548,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 				onStats: opts.onStats,
 			});
 		} catch (spawnErr: unknown) {
-			// C7: worker transport spawn rejected — record failure, write report, return clean
+			// worker transport spawn rejected — record failure, write report, return clean
 			const errMsg = spawnErr instanceof Error ? spawnErr.message : String(spawnErr);
 			const failureReason = `spawn_failed: ${errMsg}`;
 			const reportFile = reportPath(plan.id, task.id);
@@ -615,7 +615,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 
 		ensureTaskDir(plan.id, task.id);
 		writePrivateFile(reportFile, reportText);
-		// D7: the worker (a separate pi process) creates session.jsonl under its
+		// the worker (a separate pi process) creates session.jsonl under its
 		// own umask — tighten it now that the worker is done (best-effort).
 		try {
 			if (fs.existsSync(sessionFile)) fs.chmodSync(sessionFile, 0o600);
@@ -665,13 +665,13 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 function nextStepNudge(plan: Plan): string {
 	const done = plan.tasks.filter((t) => t.status === "done").length;
 	// count, don't hard-code: pi can run sibling tool calls concurrently, so a
-	// plan_status/set_outlook may legitimately observe a running task (AUDIT U16)
+	// plan_status/set_outlook may legitimately observe a running task
 	const running = plan.tasks.filter((t) => t.status === "running").length;
 	return `Plan ${plan.id} active: ${plan.outlook.length} outlook item(s), ${done}/${plan.tasks.length} task(s) done, ${running} running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying.`;
 }
 
 /**
- * Effective-profile echo for tool results (AUDIT A2/P6): the dispatch_task
+ * Effective-profile echo for tool results: the dispatch_task
  * DESCRIPTION only carries a GLOBAL-config summary (frozen at registration),
  * so the EFFECTIVE table — repo-level `.pi/delegation.json` merged over
  * global, each profile with its effective budget (own, else the merged
@@ -697,7 +697,7 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
 	if (t.reportPath) lines.push(`report: ${t.reportPath}`);
 	// resume hint only when the resume guard (IS_RESUMABLE_TASK) will accept it —
-	// a plain done task's session is not resumable (AUDIT U6)
+	// a plain done task's session is not resumable
 	if (t.sessionPath) lines.push(`worker session: ${t.sessionPath}${IS_RESUMABLE_TASK(t) ? ` (resume with resumeTaskId="${t.id}")` : ""}`);
 	if (t.overBudget) {
 		lines.push(
@@ -758,7 +758,7 @@ export default function (pi: ExtensionAPI) {
 		} catch (err) {
 			console.error(`[delegation] session_start setup failed: ${err}`);
 		}
-		// review gate: restart recovery (risk R9) — an unapproved plan stays blocked
+		// review gate: restart recovery — an unapproved plan stays blocked
 		// across a restart, because the gate lives on disk in plan.json, not in memory.
 		try {
 			const rplan = getActivePlan();
@@ -778,7 +778,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			cfg = loadConfig(plan.repo);
 		} catch (err) {
-			// A bad config must never break agent start (C4): skip protocol
+			// A bad config must never break agent start: skip protocol
 			// re-injection this round; the C4 error still surfaces at dispatch.
 			console.warn(`[delegation] before_agent_start: skipping protocol re-injection — config error: ${err}`);
 			return undefined;
@@ -852,7 +852,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// /planreview — review gate, headless (status/approve/show/resubmit; §2.9).
+	// /planreview — review gate, headless (status/approve/show/resubmit).
 	pi.registerCommand("planreview", {
 		description: "Review gate (headless): /planreview [status|approve|show|resubmit]",
 		handler: async (args, ctx) => {
@@ -1031,7 +1031,7 @@ function registerTools(pi: ExtensionAPI): void {
 			setPlanWidget(ctx, plan, null);
 			injectProtocolMessage(pi, ctx, plan);
 			notifyUser(ctx, `Plan ${plan.id} started (${plan.outlook.length} outlook items, repo ${repo})`, "info");
-			// review gate (§2.1): doc of record + evidence + browser review trigger
+			// review gate (DESIGN.md §5.5): doc of record + evidence, gate armed
 			const cfg = loadConfig(repo);
 			let reviewBlock = "";
 			if (cfg.reviewGate !== "off") {
@@ -1127,7 +1127,7 @@ function registerTools(pi: ExtensionAPI): void {
 			const cfg = loadConfig(plan.repo);
 			lastUiCtx = ctx as UiCtx;
 
-			// review gate (§2.1): dispatch requires approval evidence (hard) or warns (advisory)
+			// review gate (DESIGN.md §5.5): dispatch requires approval evidence (hard) or warns (advisory)
 			if (plan.review && plan.review.status === "pending") {
 				if (cfg.reviewGate === "hard") {
 					throw new Error(
@@ -1138,11 +1138,11 @@ function registerTools(pi: ExtensionAPI): void {
 				notifyUser(ctx, `reviewGate advisory: plan ${plan.id} is still awaiting review — dispatching anyway.`, "warning");
 			}
 
-			// C17: reject empty/whitespace-only missions at the tool boundary
+			// reject empty/whitespace-only missions at the tool boundary
 			if (!params.mission || !params.mission.trim()) {
 				throw new Error("dispatch_task: mission is empty — provide a non-empty mission string.");
 			}
-			// C17: reject invalid thinking levels (must be one of the allowed set)
+			// reject invalid thinking levels (must be one of the allowed set)
 			const ALLOWED_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"];
 			if (params.thinking != null && !ALLOWED_THINKING.includes(params.thinking)) {
 				throw new Error(`dispatch_task: invalid thinking level '${params.thinking}' — allowed: ${ALLOWED_THINKING.join("|")}.`);
@@ -1163,7 +1163,7 @@ function registerTools(pi: ExtensionAPI): void {
 							`attachReports: unknown task or missing report "${id}" (tasks: ${plan.tasks.map((x) => x.id).join(", ") || "none"})`,
 						);
 					}
-					// path trust boundary (AUDIT C10/D2): a recorded reportPath outside
+					// path trust boundary: a recorded reportPath outside
 					// the plan dir is refused, never read
 					const rp = verifyTaskFilePath(plan.id, t.id, t.reportPath, "report");
 					if (rp === null) {
@@ -1197,7 +1197,7 @@ function registerTools(pi: ExtensionAPI): void {
 						);
 					}
 					resumedTask = t;
-					// path trust boundary (AUDIT C10/D2): the recorded sessionPath is
+					// path trust boundary: the recorded sessionPath is
 					// disk-controlled content — refuse the resume when it points outside
 					// the plan dir (corrupt plan.json) instead of sanitizing/truncating
 					// or continuing an arbitrary file
@@ -1282,7 +1282,7 @@ function registerTools(pi: ExtensionAPI): void {
 			});
 
 			const startedAtMs = Date.now();
-			// single budget resolver (AUDIT A8/C3): param > selected profile's own > global;
+			// single budget resolver: param > selected profile's own > global;
 			// resolves from the SELECTED profile name, so a deviated dispatch that still
 			// names a profile books that profile's budget (never the "custom" label)
 			const budget = resolveEffectiveBudget(cfg, resolved.selectedProfile, params.contextBudgetTokens);
@@ -1398,7 +1398,7 @@ function registerTools(pi: ExtensionAPI): void {
 					thinking: doneTask.thinking,
 				};
 				// the result reflects DISK truth: a concurrent set_outlook (sibling
-				// tool call) may have updated the plan while the task ran (AUDIT C1/A9)
+				// tool call) may have updated the plan while the task ran
 				const resultPlan = loadPlan(plan.id) ?? plan;
 				return {
 					content: [{ type: "text", text: formatDispatchResult(resultPlan, doneTask) }],
@@ -1449,7 +1449,7 @@ function registerTools(pi: ExtensionAPI): void {
 			plan.outlook = [...params.titles]; // keep the entry snapshot in sync (widget + nextStepNudge below)
 			if (!savedOutlook) setOutlook(plan, params.titles); // legacy: disk plan missing/corrupt → snapshot save (old behavior)
 			setPlanWidget(ctx, savedOutlook ?? plan, null);
-			// Tier 1 re-review (plan doc §2.6): re-open the gate when the conductor
+			// Tier 1 re-review (DESIGN.md §5.5): re-open the gate when the conductor
 			// asks (reReview, explicit mode) or on every outlook change (always mode);
 			// never mode ignores the parameter. The plan of record must be updated first.
 			let reReviewNote = "";
@@ -1457,7 +1457,7 @@ function registerTools(pi: ExtensionAPI): void {
 			try {
 				cfg = loadConfig(plan.repo);
 			} catch {
-				/* a config error must never break set_outlook (C4) */
+				/* a config error must never break set_outlook */
 			}
 			if (params.reReview === true || cfg?.reviewReReview === "always") {
 				if (cfg?.reviewReReview === "never") {
@@ -1541,7 +1541,6 @@ function registerTools(pi: ExtensionAPI): void {
 			clearPlanWidget(ctx);
 			notifyUser(ctx, `Plan ${plan.id} completed — ${finalReport}`, "info");
 			const notDone = plan.tasks.filter((t) => t.status !== "done").length;
-			// advisory final-report review (§2.7): no gate — the plan is already terminal
 			return {
 				content: [
 					{
@@ -1607,7 +1606,7 @@ function registerTools(pi: ExtensionAPI): void {
 		},
 	});
 
-	// dispatch_scout (plan doc §2.10): one-off research worker in a SCRATCH plan —
+	// dispatch_scout (DESIGN.md §8.1): one-off research worker in a SCRATCH plan —
 	// no plan required, distinct from dispatch_task (which is plan-bound and
 	// review-gated). The scratch plan is marked complete right after the run, so
 	// it is terminal and invisible to the recovery scan; the report stays on disk.
@@ -1717,7 +1716,7 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 			);
 			return;
 		}
-		// path trust boundary (AUDIT C10/D2): the recorded sessionPath is
+		// path trust boundary: the recorded sessionPath is
 		// disk-controlled content — refuse the resume when it points outside the
 		// plan dir (corrupt plan.json) instead of sanitizing an arbitrary file
 		const devSession = verifyTaskFilePath(plan.id, task.id, task.sessionPath, "session");

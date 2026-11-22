@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Oversight-first subagent delegation for the pi coding agent: a conductor session plans one narrow mission at a time and dispatches serial worker subagents that report a bounded structured digest instead of a transcript, under enforced context/turn budgets, behind a human plan-review gate, with on-disk plan state and crash recovery.",
   "license": "MIT",
-  "author": "titus",
+  "author": "Titus Klinge <titus@titusklinge.com>",
   "keywords": [
     "pi",
     "pi-coding-agent",
