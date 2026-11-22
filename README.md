@@ -87,6 +87,7 @@ nothing from PiDelegation but an editor:
 
 **`/plan` overlay keys:** `↑/↓` select · `r` report · `m` mission · `l` live
 worker tail · `p` plan · `g` goal · `a` approve (while pending).
+
 ## Quickstart
 
 The extension is used in-place from this repo (TypeScript, no build step — pi
