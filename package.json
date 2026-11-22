@@ -1,7 +1,7 @@
 {
   "name": "pi-delegation",
   "version": "0.1.0",
-  "description": "Multi-model plan delegation for the pi coding agent: a conductor session dispatches narrow worker subagents under enforced context/turn budgets, with on-disk plan state and crash recovery.",
+  "description": "Oversight-first subagent delegation for the pi coding agent: a conductor session plans one narrow mission at a time and dispatches serial worker subagents that report a bounded structured digest instead of a transcript, under enforced context/turn budgets, behind a human plan-review gate, with on-disk plan state and crash recovery.",
   "license": "MIT",
   "author": "titus",
   "keywords": [

@@ -1,12 +1,43 @@
 # PiDelegation
 
 A pi extension for **conductor-driven, serial subagent delegation**, built for
-**local LLM inference**. Your main pi session (the "conductor") plans
-incrementally and dispatches narrow-context worker agents one at a time — each
-with a small mission, bounded inputs, a hard context budget, and a structured
-report. The conductor reads only a ≤1.5KB digest per task, never worker
-transcripts. All plan state lives on disk (`~/.pi/plans/<id>/`), so any crash,
-power loss, or session loss resumes trivially.
+**local LLM inference**: your main pi session (the "conductor") plans one
+narrow mission at a time and dispatches a worker agent per mission.
+
+Delegating work to an agent is the easy part. **Supervising it is a bandwidth
+problem**: a worker produces tens of thousands of tokens of transcript, no
+human reads those, and in practice nothing gets reviewed. So the summary you do
+read is not a convenience feature — it is the whole oversight surface, and
+compression is not an optimization layered over supervision, it is where
+supervision either survives or doesn't. The question this design is an answer
+to: **what information has to survive compression for a monitor — a human, or
+another model — to still be useful?**
+
+What that commitment turns into, one line each:
+
+- **A digest, not a transcript.** Each task reports a structured ≤1.5 KB
+  digest (`digestCapBytes: 1536`) and the conductor's context receives the
+  digest rather than the worker transcript.
+- **Budgets are enforced, not suggested.** Per-task context ceiling, turn
+  limits, and loop detection are checked in the worker's guard loop and abort
+  it, so a stalled or looping worker costs a bounded amount of time and tokens.
+- **A human signs the plan before anything executes.** `start_plan` writes a
+  plan of record and `dispatch_task` stays blocked until that plan is approved
+  (`reviewGate: "hard"` by default; `advisory` warns instead, `off` is the
+  deliberate no-human-in-the-loop setting).
+- **The plan of record is on disk** (`~/.pi/plans/<id>/`), so supervision does
+  not live only in a context window: a crash, power loss, or lost session
+  resumes without redoing finished work.
+- **A runaway worker is visible and killable.** Heartbeat liveness, a live
+  worker view in `/plan`, and orphan-worker reaping with a PID-reuse guard.
+
+**Scope, honestly.** This is a personal research tool, not a framework:
+strictly serial, pinned to one pi release, tuned for local inference — and its
+budgets and gates are *heuristics about oversight*, not a proof about it. They
+bound cost and give a human something small enough to actually read and
+something to approve; they are not a sandbox and they do not limit what a
+worker is able to do. Read [Security and trust](#security-and-trust) before
+pointing a worker at a repository you care about.
 
 Core design:
 
@@ -22,9 +53,9 @@ Core design:
 
 ## Workflow with Plannotator (plan → review → execute)
 
-PiDelegation integrates with the
-[`@plannotator/pi-extension`](https://github.com/backnotproj/plannotator)
-plan-review tool: the plan of record is a **markdown document** that a human
+PiDelegation integrates with the optional `@plannotator/pi-extension`
+plan-review tool (a separate npm package; delegation does not depend on it):
+the plan of record is a **markdown document** that a human
 reviews in the browser before any worker runs, and review outcomes flow back to
 the conductor as real user messages. The extensions are independent — they only
 talk over pi's plain-string event bus, and delegation works with or without
