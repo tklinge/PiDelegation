@@ -208,7 +208,7 @@ const fakePi = {
 	registerCommand: (name, def) => {
 		commands[name] = def;
 	},
-	events: { on: (channel, cb) => { (piEventListeners[channel] ??= []).push(cb); } }, // plannotator bridge listeners
+	events: { on: (channel, cb) => { (piEventListeners[channel] ??= []).push(cb); } }, // pi event-bus listeners
 	getActiveTools: () => [...activeTools],
 	setActiveTools: (names) => {
 		setActiveCalls.push([...names]);
@@ -254,22 +254,17 @@ const check = (name, cond, extra = "") => {
 	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
 };
 
-// ---------------------------------------------------------------- P2: pi version pin-check (T9 locator)
-section("p2-pin-check");
+// ---------------------------------------------------------------- P2: installed-pi version (informational)
+section("p2-pi-version");
 {
-	const PI_PIN = "0.85.1";
+	// Not a pin: pi releases often, and a docs/tooling repo must not go red
+	// every time it does. The suites below ARE the compatibility signal — run
+	// them after a pi upgrade (and the load check in the README) and fix what
+	// breaks; the version is printed so a failure report says what it broke on.
 	const pi = locatePi();
 	const installed = pi ? pi.version : null;
-	const ok = pi != null && installed === PI_PIN;
-	check(
-		"pi-pin-matches",
-		ok,
-		ok
-			? `installed pi ${installed} == pinned ${PI_PIN}`
-			: pi == null
-				? "no pi package.json version found by locator — re-run the four no-LLM suites + load check on the installed pi, then update PI_PIN here and the doc pins (README/DESIGN/RESEARCH)"
-				: `installed pi ${installed} != pinned ${PI_PIN} — re-run the four no-LLM suites + load check on ${installed}, then update PI_PIN here and the doc pins (README/DESIGN/RESEARCH)`,
-	);
+	console.log(`INFO pi-version — running against pi ${installed ?? "(not located by the locator)"}`);
+	check("pi-locator-found", pi != null, installed ? `located pi ${installed}` : "no pi package.json version found by locator");
 }
 
 // ---------------------------------------------------------------- P9: spawn-smoke (bogus model) — T9 locator + real pi child
@@ -3129,13 +3124,23 @@ section("t2-review-gate");
 	}
 	check("gate-dispatch-blocked", /awaiting human review/.test(gateErr ?? ""), gateErr ?? "no throw");
 
-	// manual approval via the /planreview command (fallback path, no Plannotator in fake HOME)
+	// manual approval via the /planreview command (the headless approval channel)
+	const beforeApprove = sentUserMessages.length;
 	await commands.planreview.handler("approve", fakeCtx);
 	const approvedPlan = readPlan(gatePlanId);
 	check(
 		"gate-manual-approve",
 		approvedPlan.review.status === "approved" && approvedPlan.review.source === "manual" && !!approvedPlan.review.approvedAt,
 		JSON.stringify(approvedPlan.review),
+	);
+	// the conductor is told out-of-band approval happened (nothing else unblocks it)
+	await new Promise((r) => setTimeout(r, 20));
+	check(
+		"gate-manual-approve-injects",
+		sentUserMessages.length > beforeApprove &&
+			sentUserMessages.at(-1).content.includes("[Review approved]") &&
+			sentUserMessages.at(-1).content.includes(gatePlanId),
+		JSON.stringify(sentUserMessages.at(-1)),
 	);
 
 	// approved evidence unblocks dispatch
@@ -3200,14 +3205,9 @@ section("t3-dispatch-scout");
 	workerMod.runWorker = realRunWorker;
 }
 
-// ---------------------------------------------------------------- T4 agile re-review + supersede + final-report review
+// ---------------------------------------------------------------- T4 agile re-review + supersede
 section("t4-agile-review");
 {
-	// bridge stub: no 5s timeouts — deterministic fake reviewIds
-	const bridgeMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plannotator-bridge.ts"));
-	const realTrigger = bridgeMod.triggerPlanReview;
-	let fakeReviewCounter = 0;
-	bridgeMod.triggerPlanReview = async () => ({ reviewId: `fake-review-${++fakeReviewCounter}` });
 	const plansDir = path.join(tmpHome, ".pi", "plans");
 	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
 	// abort any leftover active plans (same surgery as the t2 section)
@@ -3234,7 +3234,7 @@ section("t4-agile-review");
 	check("t4-explicit-no-rereview", pjA.review.status === "approved", JSON.stringify(pjA.review));
 	await tools.set_outlook.execute("t4c", { titles: ["A1c"], reReview: true }, new AbortController().signal, () => {}, fakeCtx);
 	pjA = readPlan(planA);
-	check("t4-explicit-rereview-pending", pjA.review.status === "pending" && !!pjA.review.reviewId, JSON.stringify(pjA.review));
+	check("t4-explicit-rereview-pending", pjA.review.status === "pending" && !!pjA.review.contentHash, JSON.stringify(pjA.review));
 	fs.writeFileSync(cfgFile, JSON.stringify({ reviewGate: "hard", reviewReReview: "always" }));
 	await commands.planreview.handler("approve", fakeCtx);
 	await tools.set_outlook.execute("t4d", { titles: ["A1d"] }, new AbortController().signal, () => {}, fakeCtx);
@@ -3270,28 +3270,6 @@ section("t4-agile-review");
 	const frB = fs.readFileSync(path.join(plansDir, planB, "final-report.md"), "utf8");
 	check("t4-superseded-report-section", frB.includes("## Superseded — Y pathway infeasible") && frB.includes("Successor plan file: local/next.md"), frB.slice(0, 260));
 	check("t4-supersede-result-hint", /start_plan\(planFile=local\/next\.md\)/.test(resB2.content[0].text), resB2.content[0].text.slice(0, 240));
-
-	// ---- Advisory final-report review (openForReview) ----
-	const resC = await tools.start_plan.execute("t4j", { goal: "Final review drill", outlook: ["C1"] }, new AbortController().signal, () => {}, fakeCtx);
-	const planC = resC.details.planId;
-	await commands.planreview.handler("approve", fakeCtx);
-	bridgeMod.triggerPlanReview = async () => ({ reviewId: "fake-final-review" });
-	const resC2 = await tools.complete_plan.execute("t4k", { summary: "C done.", openForReview: true }, new AbortController().signal, () => {}, fakeCtx);
-	let pjC = readPlan(planC);
-	check("t4-final-review-pending", pjC.finalReportReview?.reviewId === "fake-final-review" && pjC.finalReportReview.status === "pending", JSON.stringify(pjC.finalReportReview));
-	check("t4-final-review-note", /ADVISORY review/.test(resC2.content[0].text), resC2.content[0].text.slice(-220));
-	const handler = piEventListeners["plannotator:review-result"]?.at(-1);
-	const before = sentUserMessages.length;
-	handler?.({ reviewId: "fake-final-review", approved: false, feedback: "Section 2 needs numbers." });
-	await new Promise((r) => setTimeout(r, 20));
-	pjC = readPlan(planC);
-	check("t4-final-review-resolved", pjC.finalReportReview?.status === "resolved" && !!pjC.finalReportReview.resolvedAt, JSON.stringify(pjC.finalReportReview));
-	check(
-		"t4-final-review-feedback-injected",
-		sentUserMessages.length > before && sentUserMessages.at(-1).content.includes("[Plan review · final report]") && sentUserMessages.at(-1).content.includes("Section 2 needs numbers"),
-		JSON.stringify(sentUserMessages.at(-1)),
-	);
-	bridgeMod.triggerPlanReview = realTrigger;
 }
 
 // ---------------------------------------------------------------- cleanup

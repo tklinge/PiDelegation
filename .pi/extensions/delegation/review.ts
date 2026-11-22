@@ -1,10 +1,10 @@
 /**
- * PiDelegation — plan review cycle, foundation (plan doc §2.1–2.2, §2.11).
+ * PiDelegation — plan review cycle (DESIGN.md §5.5).
  *
  * Pure module: rendering, parsing, hashing, atomic doc writes, and the
- * session-scoped evidence store. No pi event-bus imports and no Plannotator
- * imports — the bridge (plannotator-bridge.ts, T2) wires the shared-API
- * channels on top of these primitives.
+ * session-scoped evidence store. No pi event-bus imports — the review gate in
+ * index.ts is built on these primitives plus two approval channels (the /plan
+ * overlay `a` key and the headless /planreview approve).
  */
 
 import * as crypto from "node:crypto";
@@ -132,9 +132,9 @@ export function writePlanDoc(repo: string, docDir: string, file: string, content
 /** One review lifecycle event (persisted to the session log via appendEntry). */
 export interface ReviewEvidence {
 	planId: string;
+	/** "denied" is retained for evidence logs written by older versions. */
 	event: "pending" | "approved" | "denied";
-	source?: "plannotator" | "manual";
-	reviewId?: string;
+	source?: "manual";
 	contentHash?: string;
 	feedback?: string;
 	/** ISO timestamp. */
@@ -153,7 +153,7 @@ export interface EvidenceStore {
  * Session-scoped evidence store. The extension instance is per-session, so an
  * in-memory map plus best-effort `appendEntry` persistence suffices: the map
  * serves fast lookups this session, the session log serves restart recovery
- * (the bridge, T2, re-derives state from it at session_start).
+ * (an identical doc hash re-satisfies the gate after a restart).
  */
 export function createEvidenceStore(appendEntry?: (customType: string, data: unknown) => void): EvidenceStore {
 	const byPlan = new Map<string, ReviewEvidence[]>();

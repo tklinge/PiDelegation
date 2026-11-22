@@ -147,26 +147,11 @@ function parseReviewField(v: unknown): PlanReview | undefined {
 	if (typeof r.file !== "string" || !r.file.trim()) return undefined;
 	if (typeof r.reviewedVersion !== "number" || !Number.isFinite(r.reviewedVersion)) return undefined;
 	const out: PlanReview = { status, file: r.file.trim(), reviewedVersion: r.reviewedVersion };
-	const source = r.source === "plannotator" ? "plannotator" : r.source === "manual" ? "manual" : undefined;
+	const source = r.source === "manual" ? "manual" : undefined;
 	if (source) out.source = source;
 	if (typeof r.contentHash === "string" && r.contentHash) out.contentHash = r.contentHash;
 	if (typeof r.approvedAt === "string" && r.approvedAt) out.approvedAt = r.approvedAt;
 	if (typeof r.feedback === "string" && r.feedback) out.feedback = r.feedback;
-	if (typeof r.reviewId === "string" && r.reviewId) out.reviewId = r.reviewId;
-	return out;
-}
-
-/** Defensively normalize the optional final-report review block (malformed → dropped). */
-function parseFinalReportReviewField(
-	v: unknown,
-): { reviewId: string; status: "pending" | "resolved"; resolvedAt?: string } | undefined {
-	if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
-	const r = v as Record<string, unknown>;
-	if (typeof r.reviewId !== "string" || !r.reviewId) return undefined;
-	const status = r.status === "resolved" ? "resolved" : r.status === "pending" ? "pending" : undefined;
-	if (!status) return undefined;
-	const out: { reviewId: string; status: "pending" | "resolved"; resolvedAt?: string } = { reviewId: r.reviewId, status };
-	if (status === "resolved" && typeof r.resolvedAt === "string" && r.resolvedAt) out.resolvedAt = r.resolvedAt;
 	return out;
 }
 
@@ -184,7 +169,6 @@ export function loadPlan(planId: string): Plan | null {
 		if (parsed.status !== "active" && parsed.status !== "complete" && parsed.status !== "aborted" && parsed.status !== "superseded") parsed.status = "active";
 		if (typeof parsed.supersededBy !== "string") parsed.supersededBy = undefined;
 		if (typeof parsed.supersededReason !== "string") parsed.supersededReason = undefined;
-		parsed.finalReportReview = parseFinalReportReviewField(parsed.finalReportReview);
 		parsed.review = parseReviewField(parsed.review);
 		if (!Number.isFinite(parsed.version)) parsed.version = 1;
 		if (typeof parsed.createdAt !== "string") parsed.createdAt = new Date(0).toISOString();

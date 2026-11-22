@@ -7,7 +7,8 @@ export type PlanStatus = "active" | "complete" | "aborted" | "superseded";
 /** Evidence for the pre-execution review cycle (plan doc §2.2). */
 export interface PlanReview {
 	status: "pending" | "approved";
-	source?: "plannotator" | "manual";
+	/** How the evidence was produced (manual approval is the only channel). */
+	source?: "manual";
 	/** Plan-of-record path (repo-relative; plan-dir copy for workers). */
 	file: string;
 	/** sha256 hex of the approved doc. */
@@ -15,8 +16,6 @@ export interface PlanReview {
 	approvedAt?: string;
 	/** Latest denial feedback / approval notes. */
 	feedback?: string;
-	/** Pending shared-API review (restart recovery). */
-	reviewId?: string;
 	/** plan.version at approval (drift indicator). */
 	reviewedVersion: number;
 }
@@ -116,8 +115,6 @@ export interface Plan {
 	supersededBy?: string;
 	/** Why the pathway failed (set when this plan is superseded; plan doc §2.6). */
 	supersededReason?: string;
-	/** Advisory review of final-report.md (complete_plan(openForReview)); the plan is already terminal. */
-	finalReportReview?: { reviewId: string; status: "pending" | "resolved"; resolvedAt?: string };
 	/** Advisory ordered list of intended-but-undispatched tasks (string back-compat | OutlookItem). */
 	outlook: Array<string | OutlookItem>;
 	/** pi session file that owns this plan (one-active-plan-per-session, §6.4; recovered from disk). */

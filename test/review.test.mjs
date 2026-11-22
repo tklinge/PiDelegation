@@ -158,7 +158,7 @@ section("4. evidence store");
 	const appends = [];
 	const es = review.createEvidenceStore((t, d) => appends.push([t, d]));
 	es.record({ planId: "p1", event: "pending", at: "t1" });
-	es.record({ planId: "p1", event: "approved", source: "plannotator", contentHash: "abc", at: "t2" });
+	es.record({ planId: "p1", event: "approved", source: "manual", contentHash: "abc", at: "t2" });
 	es.record({ planId: "p2", event: "pending", at: "t3" });
 	check("evidence-latest", es.latest("p1") && es.latest("p1").event === "approved");
 	check("evidence-all", es.all("p1").length === 2 && es.all("p2").length === 1);
@@ -227,14 +227,14 @@ section("6. plan-store review round-trip");
 		JSON.stringify(re && re.review),
 	);
 	re.review = {
-		status: "approved", source: "plannotator", file: ".pi/plan-review/x.md",
-		contentHash: "ab".repeat(32), approvedAt: "t", feedback: "lgtm", reviewId: "r1", reviewedVersion: 2,
+		status: "approved", source: "manual", file: ".pi/plan-review/x.md",
+		contentHash: "ab".repeat(32), approvedAt: "t", feedback: "lgtm", reviewedVersion: 2,
 	};
 	store.savePlan(re);
 	re = store.loadPlan(p.id);
 	check(
 		"store-approved-roundtrip",
-		re && re.review && re.review.status === "approved" && re.review.source === "plannotator" &&
+		re && re.review && re.review.status === "approved" && re.review.source === "manual" &&
 			re.review.contentHash === "ab".repeat(32) && re.review.reviewedVersion === 2,
 		JSON.stringify(re && re.review),
 	);

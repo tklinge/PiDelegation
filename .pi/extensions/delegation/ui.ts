@@ -476,8 +476,6 @@ export interface PlanOverlayOptions {
 	getSnapshot: () => PlanSnapshot;
 	/** manual review-approval sink (a key) — records manual evidence in index.ts. */
 	approveReview?: () => void;
-	/** open-in-plannotator sink (o key): target "task:<id>" | "finalReport" | "plan". */
-	openInPlannotator?: (target: string) => void;
 }
 
 /** Control characters (C0 + DEL) that the feedback input must never store. */
@@ -612,14 +610,6 @@ export class PlanOverlayComponent {
 				}
 				this.confirmApproveAt = Date.now();
 				this.setFlash("press a again to approve (manual evidence)");
-				return;
-			}
-			if (key === "o") {
-				const cb = this.opts.openInPlannotator;
-				if (!cb) return this.setFlash("open-in-plannotator not available");
-				const task = snap.plan ? snap.plan.tasks[this.selected] : undefined;
-				const target = task ? `task:${task.id}` : snap.plan?.status === "complete" ? "finalReport" : "plan";
-				cb(target);
 				return;
 			}
 			return;
@@ -837,7 +827,7 @@ export class PlanOverlayComponent {
 			lines.push(f("muted", `tasks: ${plan.tasks.length} total (${done} done) · outlook: ${plan.outlook.length} · ${state}`));
 			if (plan.review) {
 				if (plan.review.status === "pending") {
-					lines.push(f("warning", `review: PENDING — ${plan.review.file} (a approve · o open in plannotator)`));
+					lines.push(f("warning", `review: PENDING — ${plan.review.file} (a approve)`));
 				} else {
 					const drift = plan.review.reviewedVersion < plan.version ? ` (reviewed@v${plan.review.reviewedVersion}, now v${plan.version})` : "";
 					lines.push(f("success", `review: approved${drift} — ${plan.review.file}`));
@@ -931,7 +921,7 @@ export class PlanOverlayComponent {
 			f(
 				"dim",
 				snap.plan?.review?.status === "pending"
-					? "  ↑/↓ select · r report · m mission · l live · p plan · g goal · a approve · o open · ctrl-c/esc close"
+					? "  ↑/↓ select · r report · m mission · l live · p plan · g goal · a approve · ctrl-c/esc close"
 					: "  ↑/↓ select · r report · m mission · l live · p plan · g goal · ctrl-c/esc close",
 			),
 		);
