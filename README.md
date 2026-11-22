@@ -32,7 +32,7 @@ What that commitment turns into, one line each:
   worker view in `/plan`, and orphan-worker reaping with a PID-reuse guard.
 
 **Scope, honestly.** This is a personal research tool, not a framework:
-strictly serial, pinned to one pi release, tuned for local inference — and its
+strictly serial, single-machine, tuned for local inference — and its
 budgets and gates are *heuristics about oversight*, not a proof about it. They
 bound cost and give a human something small enough to actually read and
 something to approve; they are not a sandbox and they do not limit what a
@@ -51,61 +51,42 @@ Core design:
   files, heartbeat liveness, orphan-worker kill, partial-report and git-state
   backfill after a hard crash.
 
-## Workflow with Plannotator (plan → review → execute)
+## The plan review gate
 
-PiDelegation integrates with the optional `@plannotator/pi-extension`
-plan-review tool (a separate npm package; delegation does not depend on it):
-the plan of record is a **markdown document** that a human
-reviews in the browser before any worker runs, and review outcomes flow back to
-the conductor as real user messages. The extensions are independent — they only
-talk over pi's plain-string event bus, and delegation works with or without
-Plannotator installed.
+`start_plan` writes a **plan of record** — a markdown document under
+`<repo>/.pi/plan-review/` (`reviewDocDir`) — and **`dispatch_task` stays blocked
+until a human approves it** (`reviewGate: "hard"` by default; `advisory` warns
+instead; `off` drops the stage). The plan is a *file*, so the reviewer needs
+nothing from PiDelegation but an editor:
 
-**Setup:**
+- **What you approve is a hash.** The gate records `sha256` of the doc, so an
+  edited doc is a different doc and a drifted plan cannot inherit an older
+  approval. Approving a doc whose hash was already approved this session
+  re-satisfies the gate immediately (evidence, not clicks).
+- **Approve two ways.** `/plan` then key `a` (press twice — it is manual
+  evidence, recorded as such), or headless `/planreview approve`. The
+  headless path is why a session with no TUI and no browser UI can never
+  deadlock.
+- **The conductor finds out.** Approval injects a `[Review approved] …`
+  message, so the blocked loop resumes on its own; every transition
+  (pending/approved, doc hash, timestamp) is appended to a session-scoped
+  evidence log you can read back.
+- **Mid-plan changes.** Tier 1: edit the doc, then `set_outlook(reReview:
+  true)` re-arms the gate against the new hash (`reviewReReview:
+  always|explicit|never`). Tier 2: `complete_plan(superseded: true, reason,
+  successorPlanFile)` ends the plan as `↪ superseded`, and the successor gets
+  a fresh review cycle.
+- **What the gate does not cover.** It controls when execution *starts*, not
+  what the conductor may do afterwards, and it bounds nothing about a
+  worker's access ([Security and trust](#security-and-trust)).
+  `dispatch_scout` — a one-off research worker in a scratch plan, no plan of
+  record — is **not** gated: it is the same worker with the same tools, so
+  judge it as a worker, not as a read-only query.
 
-```bash
-pi install npm:@plannotator/pi-extension     # the review tool (optional)
-# per repo, so Plannotator never executes plans itself (external handoff mode):
-echo '{"executionMode":"external"}' > .pi/plannotator.json
-```
-
-**The planning phase (primary front end).** Start a session with
-`pi --plan` (or `/plannotator-plan-mode`; Ctrl+Alt+P toggles it). While it is on:
-Plannotator's bundled planning contract is **enforced** — no code edits, no
-commits, no destructive commands; only markdown planning files. The conductor
-pair-plans in chat, the conversation converges into the plan file, and one-off
-research runs via `dispatch_scout` (scratch workers are outside the write-gate).
-When you approve the plan in the browser, Plannotator returns to idle (the
-"plan mode off" notice, pre-planning model/thinking/tools restored) and the
-conductor is **fully un-restricted** — from then on it edits directly and
-dispatches workers at its own discretion; the approval gate controls when
-execution *starts*, never what the conductor may do.
-
-**The review gate.** `start_plan(planFile=…)` (or a rendered doc from `goal` +
-`outlook`) writes the plan of record, opens it in Plannotator, and **blocks
-`dispatch_task` until the review is approved** (`reviewGate: hard` default;
-`advisory` warns instead; `off` disables). Approval can come from the
-Plannotator UI, the `/plan` overlay key `a` (manual, inline confirm), or
-headless `/planreview approve` — that last one is the guaranteed **PATH C**:
-a session with no TUI and no Plannotator can never deadlock. Mid-plan changes:
-Tier 1 `set_outlook(reReview: true)` re-opens the gate after the doc is updated
-(config `reviewReReview: always|explicit|never`); Tier 2
-`complete_plan(superseded: true, reason, successorPlanFile)` terminates the plan
-as `↪ superseded` and starts the successor with a fresh review cycle. Close-out:
-`complete_plan(openForReview: true)` opens `final-report.md` for an advisory
-review whose annotations come back for revision.
+**Headless control:** `/planreview [status|approve|show|resubmit]`.
 
 **`/plan` overlay keys:** `↑/↓` select · `r` report · `m` mission · `l` live
-worker tail · `p` plan · `g` goal · `a` approve (while pending) · `o` open in
-Plannotator (report/mission/plan/final-report; closing without submitting
-injects nothing — de-facto read-only). Headless companion:
-`/planreview [status|approve|show|resubmit|final status|show|resubmit]`.
-
-**CLI mapping (gotcha):** the Plannotator *skill* is CLI-first; in pi sessions
-use the `/plannotator-*` slash commands (`plannotator annotate <f>` →
-`/plannotator-annotate <f>`, `plannotator last` → `/plannotator-last`). The
-`plannotator` binary exists only if the full multi-agent installer was run.
-
+worker tail · `p` plan · `g` goal · `a` approve (while pending).
 ## Quickstart
 
 The extension is used in-place from this repo (TypeScript, no build step — pi
@@ -176,8 +157,12 @@ Read this before pointing a worker at a repository:
 
 - **Strictly serial** — one worker at a time, by design (the conductor acts on
   each digest before dispatching the next mission).
-- **Pinned to a specific pi release** (see Requirements). The test suite
-  enforces the pin: upgrading pi means re-verifying, then bumping the pin.
+- **Tracks a moving target.** This is a pi *extension*, so it depends on pi's
+  extension API, JSON event stream and session format. There is deliberately
+  no version pin — pi releases too often for a pin to be anything but a
+  recurring false alarm. The suites plus the load check below are the
+  compatibility test; run them after a pi upgrade and the tools suite prints
+  the pi version it ran against.
 - Tuned for local LLM inference, but works with any pi model configuration.
 
 ## Documentation
@@ -192,15 +177,17 @@ Read this before pointing a worker at a repository:
 
 ## Requirements
 
-- pi (`@earendil-works/pi-coding-agent`) — **pinned: 0.85.1**. Verified on
-  that version: `pi -p --mode json --session <absolute-path>` creates the
-  session file on first run and resumes it (stable session id, entries
-  appended); the JSON event stream emits `session` / `agent_start` /
+- pi (`@earendil-works/pi-coding-agent`) — **no version pin**; developed on
+  the 0.85.x series and re-verified against newer releases by running the
+  suites (the tools suite prints the version). The features this extension
+  relies on: `pi -p --mode json --session <absolute-path>` creating the
+  session file on first run and resuming it (stable session id, entries
+  appended); the JSON event stream emitting `session` / `agent_start` /
   `turn_*` / `message_start|update|end` / `agent_end`, with
   `message_update` carrying delta-only content + cumulative top-level `usage`,
   and `tool_execution_start|end` for tool activity. Worker stream parsing is
-  defensive (unknown events ignored), but **re-verify on upgrade before
-  bumping this pin.**
+  defensive (unknown events ignored), but a pi upgrade can still break the
+  runner quietly — that is what the crash drills and the suites are for.
 - A local OpenAI-compatible model server (e.g. llama.cpp/unsloth, 27B-class
   GGUF with a large context window) configured via `~/.pi/agent/models.json`.
 

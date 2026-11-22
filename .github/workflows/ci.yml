@@ -1,13 +1,16 @@
-# CI for the delegation extension. Two jobs, no matrices, no containers,
+# CI for the delegation extension. One job, no matrices, no containers,
 # only actions/checkout + actions/setup-node:
 #
-#  - test: installs the pinned pi and runs the four no-LLM node suites plus
+#  - test: installs the latest pi and runs the five no-LLM node suites plus
 #    the extension load check. The load check is model-free: /delegation-test
 #    with no mission prints usage and returns before any worker dispatch
 #    (.pi/extensions/delegation/index.ts, runDelegationTest).
 #
-#  - pi-drift-watch: weekly (Monday 06:00 UTC) + manual; fails when the
-#    latest @earendil-works/pi-coding-agent release differs from the pin.
+# There is deliberately NO pi version pin. pi releases often, so a pin (and a
+# drift-watch job comparing it to @latest) is a recurring false alarm: it fails
+# whether or not anything broke. Running the suites against @latest is the
+# drift signal that actually means something — if a release breaks the worker
+# runner, the suite that catches it is the job that fails.
 name: ci
 
 on:
@@ -15,12 +18,12 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "0 6 * * 1" # Monday 06:00 UTC — pi drift watch
+    - cron: "0 6 * * 1" # Monday 06:00 UTC — re-run against whatever pi is latest
   workflow_dispatch:
 
 jobs:
   test:
-    name: no-LLM suites (pinned pi)
+    name: no-LLM suites (latest pi)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,23 +32,23 @@ jobs:
         with:
           node-version: 24
 
-      # Pinned pi (mirror of PI_PIN in test/tools.test.mjs — that suite's
-      # P2 pin-check fails loudly if the two ever desync). Installed under
-      # ~/.local because the test locators and the jiti aliases for
-      # typebox / pi-tui resolve pi's packages from
+      # Installed under ~/.local because the test locators and the jiti
+      # aliases for typebox / pi-tui resolve pi's packages from
       # $HOME/.local/lib/node_modules.
-      - name: Install pinned pi
+      - name: Install pi (latest)
         run: |
-          PI_PIN="0.85.1"
-          npm install -g --prefix "$HOME/.local" "@earendil-works/pi-coding-agent@$PI_PIN"
+          npm install -g --prefix "$HOME/.local" "@earendil-works/pi-coding-agent@latest"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           pi --version
 
       - name: guards (worker budget/turn/loop guards, resume)
         run: node test/guards.test.mjs
 
-      - name: tools (plan-lifecycle tools, rendering, /plan overlay)
+      - name: tools (plan-lifecycle tools, review gate, rendering)
         run: node test/tools.test.mjs
+
+      - name: review (review-doc renderer, plan-file parser, evidence store, mission pointer)
+        run: node test/review.test.mjs
 
       - name: transcript (worker session.jsonl -> display lines)
         run: node test/transcript.test.mjs
@@ -55,31 +58,3 @@ jobs:
 
       - name: extension load check (no LLM)
         run: pi -p --no-extensions -e .pi/extensions/delegation --thinking off "/delegation-test"
-
-  pi-drift-watch:
-    name: pi drift watch
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      # Dependency-free by design: no issue creation, no other actions.
-      # Always prints pinned + latest in the step summary; fails on drift.
-      - name: Compare pinned vs latest pi
-        run: |
-          PI_PIN="0.85.1"
-          LATEST="$(npm view @earendil-works/pi-coding-agent version)"
-          {
-            echo "## pi drift watch"
-            echo ""
-            echo "- pinned: $PI_PIN"
-            echo "- latest: $LATEST"
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$LATEST" != "$PI_PIN" ]; then
-            echo "pi released $LATEST — re-verify battery on $LATEST, then bump the pin in test/tools.test.mjs + this workflow (DESIGN.md/README/RESEARCH pin prose if present)"
-            exit 1
-          fi
-          echo "no drift: pinned $PI_PIN == latest $LATEST"

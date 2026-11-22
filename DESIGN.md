@@ -196,63 +196,45 @@ above assumes the pi harness itself is alive. After a *sudden death of the main 
   → the worker orphans and survives → a fresh session's recovery scan kills it +
   backfills → the resumed run completes with no redo (drill.txt exactly lines 1..300).
 
-### 5.5 Human review cycle (Plannotator integration)
+### 5.5 Human review cycle
 
 The plan of record is a **markdown document** rendered deterministically from the
 plan (goal, outlook, ground rules) — or supplied by the user via
-`start_plan(planFile=…)`. One document, one gate, three approval sources
-(Plannotator UI, manual `a`/`/planreview approve`, prior-evidence replay):
+`start_plan(planFile=…)`. One document, one gate, two approval paths plus a replay
+shortcut (`/plan` key `a`, headless `/planreview approve`, and prior-evidence replay
+when a doc hash was already approved this session):
 
-```
-start_plan(planFile=…) ──► doc written (plan dir copy + reviewDocDir)
-                 │            plan.review = { status: "pending", file, contentHash,
-                 │                              reviewedVersion }
-                 └──► plannotator plan-review request ──► browser
-                                            │
-          ┌─────────────────────────────────┤
-   approved (hash match)            denied + feedback
-   plan.review.status=approved      [Review denied] injected → targeted
-   dispatch_task unblocked          doc edits → re-open (o / resubmit)
-```
-
-- **Statuses:** `Plan.status` gains terminal **`superseded`** (distinct from
-  `aborted`, which stays reserved for user cancellation); `review.status` is
-  `pending | approved`; `finalReportReview.status` is `pending | resolved`.
+- **Approval is a hash.** `plan.review = { status, file, contentHash, reviewedVersion }`;
+  `dispatch_task` throws while `status === "pending"`. An edited doc is a different doc,
+  so a drifted plan cannot inherit an older approval.
 - **Evidence:** every transition is recorded in a session-scoped evidence store
-  (`appendEntry`-persisted) as `{planId, event, source, contentHash, reviewId?, at}`.
-  A prior approval for the **same doc hash** satisfies the gate immediately
-  (restarted plans don't re-gate on identical documents).
-- **Gate:** `reviewGate: hard` (default) — `dispatch_task` throws until approval;
+  (`appendEntry`-persisted) as `{planId, event, source, contentHash, at}`. A prior
+  approval for the **same doc hash** satisfies the gate immediately (a restarted plan
+  does not re-gate on an identical document).
+- **Gate modes:** `reviewGate: hard` (default) — `dispatch_task` throws until approval;
   `advisory` — warns but proceeds; `off` — no review state. The gate controls when
   execution *starts*; it never restricts what the conductor may do directly.
-- **Channels (plain-string pi event bus — no imports):**
-  `plannotator:request` (`action: plan-review | review-status | annotate`),
-  `plannotator:review-result` (`{reviewId, approved, feedback?}`),
-  `plannotator:plan-approved` (`{cwd, planFilePath, planContent}` — path + hash
-  matched against the pending doc). Outcomes reach the conductor as real user
-  messages: `[Review approved] …`, `[Review denied] …`, `[Plan review · …] …`.
-- **Restart recovery:** at `session_start`, a persisted pending `reviewId` is
-  re-queried (`review-status`); a completed approval flips the plan without a
-  human click. A one-time fail-fast warning fires when Plannotator is installed
-  but the effective `executionMode` ≠ `external` with a plan active (approving
-  via `/plannotator-plan-mode` would hand execution to Plannotator's own
-  executor — fix: `.pi/plannotator.json` `{"executionMode":"external"}`).
-- **PATH C:** no TUI + no Plannotator ⇒ manual evidence (`a` / `/planreview
-  approve`) always unblocks; the gate can never deadlock a headless session.
-- **Mid-plan changes, two tiers:** Tier 1 (scope changed, approach holds) —
-  update the doc, `set_outlook(reReview: true)` (or config `reviewReReview:
-  always`) re-hashes and re-opens the gate; `never` disables re-gating. Tier 2
-  (approach infeasible) — `complete_plan(superseded: true, reason,
-  successorPlanFile?)` writes a "Superseded — <reason>" final report, sets the
-  terminal status, records `supersededBy`; the successor starts with a fresh
-  review cycle.
-- **Close-out:** `complete_plan(openForReview: true)` opens `final-report.md` for
-  an **advisory** review (no gate — the plan is terminal); annotations come back
-  for revision, re-opened via `/planreview final resubmit`.
-- **Scouts:** `dispatch_scout` runs one self-contained research worker in a
-  scratch plan (no plan required; the scratch plan is marked `complete`
-  immediately — invisible to the recovery scan) and returns status + digest +
-  report path.
+- **Approval is one-way messaging.** The gate has no comment field: approval injects a
+  real user message (`[Review approved] …` via `pi.sendUserMessage`) so a blocked
+  dispatch loop resumes unprompted. To refuse, the human does not approve and says so
+  in chat — the highest-signal feedback route available, and the reason there is no
+  `deny` verb and no annotation protocol.
+- **Restart recovery:** the gate lives in `plan.json`, so an unapproved plan is still
+  unapproved after a crash; `session_start` re-notifies that it is pending.
+- **Headless by construction:** `/planreview approve` needs no TUI, so the gate can
+  never deadlock a print/json session.
+- **Statuses:** `Plan.status` has terminal **`superseded`** (distinct from `aborted`,
+  which stays reserved for user cancellation); `review.status` is `pending | approved`.
+- **Mid-plan changes, two tiers:** Tier 1 (scope changed, approach holds) — update the
+  doc, then `set_outlook(reReview: true)` (or config `reviewReReview: always`) re-hashes
+  and re-arms the gate; `never` disables re-gating. Tier 2 (approach infeasible) —
+  `complete_plan(superseded: true, reason, successorPlanFile?)` writes a "Superseded —
+  <reason>" final report, sets the terminal status, records `supersededBy`; the
+  successor starts with a fresh review cycle.
+- **Scouts:** `dispatch_scout` runs one self-contained research worker in a scratch plan
+  (no plan required; the scratch plan is marked `complete` immediately — invisible to the
+  recovery scan) and returns status + digest + report path. **Scouts are not gated** —
+  same worker, same access, no plan of record — so they are not a read-only affordance.
 
 ## 6. State format
 
@@ -272,11 +254,9 @@ start_plan(planFile=…) ──► doc written (plan dir copy + reviewDocDir)
     "status": "pending",                         // pending | approved
     "file": ".pi/plan-review/<plan-id>.md",      // doc of record
     "contentHash": "sha256…", "reviewedVersion": 1,
-    "reviewId": "plannotator…",                  // while pending (restart recovery)
-    "source": "plannotator",                     // plannotator | manual
+    "source": "manual",                          // manual — the only approval channel
     "approvedAt": "…", "feedback": "…"           // optional
   },
-  "finalReportReview": { "reviewId": "…", "status": "pending" } // advisory close-out review (optional, §5.5)
   // Items are bare strings (back-compat) OR "Epic sub-task" objects
   // {title, profile?, detail?, mission?} — pre-drafted missions are ADVISORY
   // (the conductor reuses/adapts them at dispatch, §8.2). Stored pass-through
@@ -464,10 +444,10 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
-| `start_plan` | `goal?: string` (or `planFile` with a `# <goal>` heading), `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>`, `planFile?: string` (repo-relative plan doc; `# <goal>` + `## Steps` checkboxes parse into goal/outlook) | Creates `~/.pi/plans/<id>/plan.json`, writes the review doc of record and opens the Plannotator review when `reviewGate ≠ off` (§5.5), injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. The description/guidelines scope plans to work that genuinely spans 2+ tasks or would bloat the session's context (trivial one-shot edits are done directly, not planned); a 0-1-item outlook triggers a note in the result suggesting direct handling plus a one-line `complete_plan` to clear the vestigial plan. |
+| `start_plan` | `goal?: string` (or `planFile` with a `# <goal>` heading), `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>`, `planFile?: string` (repo-relative plan doc; `# <goal>` + `## Steps` checkboxes parse into goal/outlook) | Creates `~/.pi/plans/<id>/plan.json`, writes the review doc of record and arms the review gate when `reviewGate ≠ off` (§5.5), injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. The description/guidelines scope plans to work that genuinely spans 2+ tasks or would bloat the session's context (trivial one-shot edits are done directly, not planned); a 0-1-item outlook triggers a note in the result suggesting direct handling plus a one-line `complete_plan` to clear the vestigial plan. |
 | `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
 | `set_outlook` | `titles: Array<string \| {title, profile?, detail?, mission?}>`, `reReview?: boolean` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). `reReview` (or config `reviewReReview: always`) re-hashes the plan doc and re-opens the human review gate (Tier 1, §5.5). |
-| `complete_plan` | `summary: string`, `openForReview?: boolean` (advisory final-report review, §5.5), `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). |
+| `complete_plan` | `summary: string`, `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). |
 | `dispatch_scout` | `mission: string`, `title?`, `profile?`, `model?`, `thinking?`, `contextBudgetTokens?`, `maxTurns?` | One-off research worker in a scratch plan — **no plan required**, distinct from `dispatch_task` (plan-bound, review-gated). Returns status + digest + report path; the scratch plan is marked `complete` immediately (terminal, invisible to the recovery scan). Works during the planning phase (workers are separate processes, outside the conductor's write-gate). |
 | `plan_status` | — | Read-only: active plan state (goal, repo, task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). |
 
@@ -572,15 +552,14 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   supersede it); when the transcript is absent or still empty (run just
   started), the live stream's tail buffer is used as the body instead.
 - **Hint line:** `↑/↓ select · r report · m mission · l live · p plan · g goal · esc
-  close`; while a review is pending: `… a approve · o open`.
+  close`; while a review is pending: `… a approve`.
 - **Review line:** one line under the plan header — status, source, doc, and version
   delta (`reviewed@v3, now v4`). `a` approves manually with inline confirm (manual
   evidence; headless sessions use `/planreview approve`); `o` opens the selected task
-  report / mission / plan of record / final report in Plannotator (de-facto read-only:
-  closing without submitting injects nothing; without Plannotator the built-in pagers
-  remain). Review outcomes arrive as **real user messages** (`[Review approved] …`,
-  `[Review denied] …`, `[Plan review · …] …`) via `pi.sendUserMessage` — the conductor
-  must act on them at its next decision point (§8.2).
+  report / mission / plan of record / final report use the built-in pagers (`r`
+  report, `m` mission, `p` plan, `g` goal). Review outcomes arrive as **real user
+  messages** (`[Review approved] …`) via `pi.sendUserMessage` — the conductor must
+  act on them at its next decision point (§8.2).
 - Review is read-only: the human never edits plan state (no inline outlook/title
   editing, no reordering UI) — all plan mutation stays conductor-owned.
 - `Esc` closes back to chat. Non-TUI modes: `/plan` prints a text summary instead.
@@ -714,9 +693,12 @@ end-to-end.
 
 ## 13. Known Issues
 
-1. **pi version pin.** The extension is pinned to pi 0.85.1; the worker stream
-   parsing is verified against that version's JSON event stream and must be
-   re-verified before bumping the pin (see README).
+1. **pi version drift.** There is no version pin (pi releases too often for a
+   pin to be informative). Worker stream parsing is written defensively —
+   unknown events ignored — but a pi release can still change the JSON event
+   stream or session format in ways the no-LLM suites won't see. After a pi
+   upgrade, run the five suites + the load check, and ideally one crash drill;
+   the tools suite prints the pi version it ran against.
 2. **Local servers underreport `usage.totalTokens`.** The reference local
    server reports `totalTokens` far below the real context size (a worker
    baseline measured ~2k where a ~13–15k baseline was assumed). Budget metrics
@@ -787,9 +769,9 @@ end-to-end.
 | 27B conductor lapses in the tool loop (does work itself, forgets to dispatch, malformed missions) | Protocol message + explicit next-step nudges in every tool result; tool param validation with actionable errors; pilot measures lapse rate and the prompt is iterated |
 | Worker ignores report format (local-model drift) | Format in *both* system append and mission; executor fallback (derived digest) + flag; failure is never silent |
 | Worker loops / rambles (small-model failure mode) | Loop detector + context watchdog abort with partial report + reason; turn cap is a graceful checkpoint (handoff report; `done`+`overTurns` resumable) |
-| pi JSON-stream shape drift across versions | Defensive parsing (unknown events ignored); pin expected pi version in README; re-verify stream parsing before bumping the pin |
+| pi JSON-stream shape drift across versions | Defensive parsing (unknown events ignored); the no-LLM suites + load check run against latest pi in CI, so drift fails a real test rather than a version comparison |
 | Long single tool call (minutes) in TUI | Proven pattern (bundled subagent example streams via `onUpdate`); throttled updates |
-| `--session <path>` creation semantics differ from expectation | Verified against the pinned pi version before building on it; fallback: `--session-dir` + session-id capture |
+| `--session <path>` creation semantics differ from expectation | Verified against the pi version in use before building on it; fallback: `--session-dir` + session-id capture |
 | Two plans / stale state confusing the user | One-active-plan-per-session rule; recovery scan surfaces *all* non-terminal plans with repo + age |
 
 ## 16. File layout
@@ -854,9 +836,9 @@ pi packages only); `package.json` added only when packaging for sharing.
   **warn + pass-through** on registry miss; a selected profile is authoritative
   for its own dimensions (no fall-through to config/conductor).
 - **Plan review:** **NO human editing of the plan** — the
-  overlay is read-only; humans approve (`a` / `/planreview approve`) or annotate
-  in Plannotator (`o`), and review outcomes reach the conductor as real user
-  messages (visible in the transcript) that the protocol requires it to act on
+  overlay is read-only; humans approve (`a` / `/planreview approve`) the
+  plan-of-record doc on disk, and approval reaches the conductor as a real user
+  message (visible in the transcript) that the protocol requires it to act on
   before the next dispatch.
 - **Power-failure resilience (R1–R5):** orphaned workers are
   identified by **pid + `/proc` starttime** (defeats PID reuse) and killed by the

@@ -39,7 +39,7 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
   working-tree changes** to "satisfy" a cleanliness criterion — "git status
   must be clean of code changes" means "I did not modify code", not "force the
   tree back to HEAD".
-- **All four test suites must be green** before considering any change done.
+- **All five test suites must be green** before considering any change done.
 - Commit nothing from worker/dev runs unless explicitly told to; end work with
   a report including a "Needs Decision" section.
 
@@ -49,12 +49,14 @@ No-LLM (fast, run on every change — ~17s total):
 
 ```bash
 node test/guards.test.mjs && node test/tools.test.mjs \
-  && node test/transcript.test.mjs && node test/overlay.test.mjs
+  && node test/review.test.mjs && node test/transcript.test.mjs && node test/overlay.test.mjs
 pi -p --no-extensions -e .pi/extensions/delegation --thinking off "/delegation-test"   # load check; prints usage
 ```
 
-The four suites also carry a **pi pin-check** (fails loud if the installed pi ≠
-`PI_PIN` — `tools.test.mjs`), a **spawn-smoke** (a real `pi --mode rpc` child with a
+The suites also carry an **installed-pi version report** (informational:
+`tools.test.mjs` prints the pi version it ran against — there is **no pin**; pi
+releases often, so the suites plus the load check *are* the compatibility test,
+run them after upgrading pi), a **spawn-smoke** (a real `pi --mode rpc` child with a
 bogus model), **kill-ladder** ordering tests, and a **per-suite watchdog** (hard
 wall-clock cap that fails the suite on an async hang).
 
@@ -156,33 +158,23 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
     `len(out)` *before* the triggering keypress and check new bytes with an
     offset window (`saw(marker, since)` pattern), not a second sequential
     `wait_for`.
-19. **Plannotator integration facts:** the delegation extension talks to
-    Plannotator ONLY over the plain-string pi event bus
-    (`plannotator:request` / `plannotator:review-result` /
-    `plannotator:plan-approved`) — no imports, no package.json deps, no build
-    step. The bridge (`plannotator-bridge.ts`) emits a `(channel, payload)`
-    FUNCTION via `plannotatorEmit()`; passing the pi object instead silently
-    no-ops (the request helper catches the throw and resolves null) — the
-    review UI then never opens and only "not available" fallbacks appear.
-    **Re-verify on Plannotator upgrade:** the event contract and the
-    `plan-review` / `review-status` / `annotate` actions are from
-    v0.27.x (`plannotator-events.ts`); check `npm view @plannotator/pi-extension
-    time` cadence and the bundled `plannotator-events.ts` before assuming
-    compatibility. **CLI/skill confusion:** the Plannotator *skill* is
-    CLI-first — in pi sessions use the `/plannotator-*` slash commands
-    (`plannotator annotate <f>` → `/plannotator-annotate <f>`,
-    `plannotator last` → `/plannotator-last`; plan review → planning mode or
-    the delegation `start_plan` flow; `plannotator sessions` → no pi
-    equivalent). The `plannotator` binary exists only if the full multi-agent
-    installer was run. Per repo, Plannotator must run in
-    `{"executionMode":"external"}` (`.pi/plannotator.json`) — otherwise
-    approving via `/plannotator-plan-mode` hands execution to Plannotator's
-    own executor (the extension warns once at `start_plan`/`session_start`).
+19. **The review gate is first-party — do not re-externalise it.** `start_plan`
+    writes the plan-of-record doc and `sha256`-hashes it; `dispatch_task` throws
+    while `plan.review.status === "pending"`; approval is `/plan` key `a` (double
+    press → `manualApproveReview`) or `/planreview approve`, and both record the
+    same evidence, so keep them equivalent. Approval calls `injectReviewMessage`
+    — without that the conductor sits idle after a human approves, because nothing
+    else tells it the gate opened. Doc drift is detected by hash (`/planreview
+    resubmit` re-hashes and re-arms); `set_outlook(reReview: true)` is the
+    conductor-facing path. An earlier revision bridged a third-party browser review
+    UI over pi's event bus; that was removed because the oversight path must not
+    depend on a package whose event contract we do not control — don't reintroduce
+    that shape (no `pi.events.emit` round-trips for the gate).
 
 ## Known issues & future direction
 
 See **DESIGN.md §13 (Known Issues)** and **§14 (Future Direction)** — the
-single source of truth (pi pin re-verify, `totalTokens` underreport, orphan
+single source of truth (pi-version drift, `totalTokens` underreport, orphan
 EPIPE window, recovery-scan grace, KV re-prefill, structured-outlook
 compliance, deferred footguns; packaging, v1.1 steering, ROLES, v2 ideas).
 
@@ -201,10 +193,9 @@ cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation --thinking off
 1. **Start a plan (review gate):** ask the conductor to call `start_plan`
    (goal "Manual check", outlook `["Long append drill"]`). Expect: the review
    doc written (`.pi/plan-review/<id>.md`), a review line in the widget
-   (`⏸ review pending`), and — with Plannotator installed — the browser review
-   opening; **`dispatch_task` is BLOCKED until approval** (`reviewGate: hard`
-   default). Approve via the Plannotator UI, the `/plan` overlay key `a`
-   (inline confirm), or `/planreview approve`. (Drill shortcut: set
+   (`⏸ review pending`), and **`dispatch_task` is BLOCKED until approval**
+   (`reviewGate: hard` default). Approve with the `/plan` overlay key `a`
+   (press twice) or `/planreview approve`. (Drill shortcut: set
    `{"reviewGate":"off"}` in the scratch repo's `.pi/delegation.json`.)
 2. **Long task:** now `dispatch_task` with a multi-step mission (e.g. "create
    drill.txt by appending lines 1..400 in EIGHT 50-line seq commands, each
@@ -212,16 +203,15 @@ cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation --thinking off
    `⏳ … · t1 running …`, live tool row.
 3. **While it runs:** `/plan` (double-Enter — gotcha 2) → overlay: review
    line (`review: approved …`), tasks pane `⏳ t1 …`, outlook, hint line
-   (adds `a approve · o open` while a review is pending). `l` → live transcript view
+   (adds `a approve` while a review is pending). `l` → live transcript view
    (word-wrapped, stick-to-tail; `↑`/`k` releases, `↓`/`end` re-sticks; the
    worker's thinking is shown raw per-line with a `◆ ` prefix by default —
    `T` collapses each thinking block to one `◆ thinking (N lines)` marker). `p` → plan
    "Epic" view, `g` →
    goal view. `Esc` back, `Esc` close (never cancels the worker).
-4. **Open in Plannotator (`o`):** with a task selected, `o` opens its report
-   (or the inline mission text) in the Plannotator browser UI; closing without
-   submitting injects nothing; without Plannotator → built-in pager fallback
-   flash.
+4. **Headless approval:** in a no-TUI session (`pi -p …`) drive the same gate
+   with `/planreview status|show|approve|resubmit` → the gate unblocks with no
+   TUI present, and the conductor receives `[Review approved] …`.
 5. **Steer at the boundary:** while t1 runs, send a normal chat message
    ("When the task ends, say 'boundary-steer-ok' before your next action.") —
    it queues and the conductor acts on it at t1's completion.
@@ -238,10 +228,7 @@ cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation --thinking off
 10. **Complete:** ask for `complete_plan` with a one-sentence summary →
     `Plan … completed — ~/.pi/plans/<id>/final-report.md` notification,
     widget cleared; `plan_status` now says "No active plan" (intended —
-    DESIGN.md Known Issues). `openForReview: true` additionally opens the
-    final report for an advisory review (annotations return as
-    `[Plan review · final report] …`); `/planreview final status|show|resubmit`
-    drives it headless. Tier 2: `complete_plan(superseded: true, reason,
+    DESIGN.md Known Issues). Tier 2: `complete_plan(superseded: true, reason,
     successorPlanFile?)` → status `superseded` + `↪ superseded` in `/plan` +
     "Superseded — <reason>" report section. Inspect the plan dir, then
     `rm -rf` the scratch plan.
