@@ -231,6 +231,12 @@ when a doc hash was already approved this session):
   `complete_plan(superseded: true, reason, successorPlanFile?)` writes a "Superseded —
   <reason>" final report, sets the terminal status, records `supersededBy`; the
   successor starts with a fresh review cycle.
+- **No final-report close-out review.** An advisory post-completion review existed while
+  approval ran through a browser annotator; annotation was its only channel in and out, so
+  it was removed with the annotator rather than kept as a state that can be opened and never
+  resolved. The human reads `final-report.md` (path printed by `complete_plan`) and replies
+  in chat, which carries more signal than a comment field; a native approve-only variant is
+  the option if a structured "report reviewed" record is ever wanted.
 - **Scouts:** `dispatch_scout` runs one self-contained research worker in a scratch plan
   (no plan required; the scratch plan is marked `complete` immediately — invisible to the
   recovery scan) and returns status + digest + report path. **Scouts are not gated** —
