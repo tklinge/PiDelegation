@@ -416,6 +416,13 @@ let planId;
 			threw = e.message;
 		}
 		check("dispatch-attach-overflow", /exceeding maxAttachedReportBytes 32768/.test(threw ?? ""), threw ?? "no throw");
+		// the rejection must also name the way out (dogfood item 2: five attachments
+		// was a dead end — passing report paths is what actually works on long plans)
+		check(
+			"dispatch-attach-overflow-names-path-alternative",
+			/report paths in the mission|report PATHS/i.test(threw ?? "") && (threw ?? "").includes("tasks/<id>/report.md"),
+			(threw ?? "").slice(-170),
+		);
 		// no task may have been created for the rejected dispatch
 		check("dispatch-attach-overflow-no-task", JSON.parse(fs.readFileSync(pj, "utf8")).tasks.length === 1);
 	}
@@ -1271,6 +1278,11 @@ section("graceful-finish-turns");
 
 	// capToBytes truncation carries an in-text marker with the byte count
 	const { capToBytes } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
+	// a realistic over-cap report: digest + summary, a fat middle, and the
+	// reviewer-relevant tail (dogfood item 2 is about that tail). Short markdown
+	// lines, as workers actually write them — so the line-boundary cuts can fill
+	// the budget instead of wasting it on one enormous line.
+	const longReport = ["### Digest", "- shipped the widget", "", "## Summary", ...Array.from({ length: 300 }, (_, i) => `- summary line ${i}: did the thing and checked it`), "", "## Verification", ...Array.from({ length: 300 }, (_, i) => `- npm run check pass ${i}`), "", "## Notes", ...Array.from({ length: 300 }, (_, i) => `- note ${i}`), "", "## Open Issues / Needs Decision", "- the flaky overlay suite needs an owner — decide before the next task"].join("\n") + "\n";
 	{
 		const [same, zero] = capToBytes("abc", 100);
 		check("cap-bytes-untouched", same === "abc" && zero === 0 && !same.includes("truncated"), `${JSON.stringify(same)} / ${zero}`);
@@ -1286,20 +1298,57 @@ section("graceful-finish-turns");
 			"cap-bytes-multibyte", r2 === 300 && c2.startsWith("é".repeat(50)) && c2.indexOf("\n") === 50 && c2.includes(`[truncated: ${r2} bytes removed]`),
 			`removed=${r2} tail=${JSON.stringify(c2.slice(-40))}`,
 		);
+		// MIDDLE-OUT (dogfood item 2): a report's tail is the reviewer-relevant part
+		// (`## Open Issues / Needs Decision`, hand-off notes) — head-only capping used
+		// to delete exactly that. Head + tail are kept, the middle is cut on line
+		// boundaries, and the marker names the sections that fell in the cut.
+		{
+			const [c3, r3] = capToBytes(longReport, 900);
+			const markerLine = c3.split("\n").find((l) => l.startsWith("… [")) ?? "";
+			check(
+				"cap-bytes-middle-keeps-head-and-tail",
+				r3 > 0 && c3.startsWith("### Digest") && c3.includes("shipped the widget") && c3.includes("the flaky overlay suite needs an owner"),
+				`removed=${r3} bytes=${Buffer.byteLength(c3, "utf8")}`,
+			);
+			check(
+				"cap-bytes-marker-names-elided-sections",
+				/^… \[middle truncated: \d+ bytes removed; \d+ section\(s\) elided: "[^"]*"/.test(markerLine),
+				markerLine.slice(0, 120),
+			);
+			check("cap-bytes-middle-within-budget", Buffer.byteLength(c3, "utf8") <= 900 + 170, String(Buffer.byteLength(c3, "utf8")));
+			// and the budget is actually USED (line-boundary cutting must not throw
+			// most of the cap away): head + tail together fill the kept bytes
+			check("cap-bytes-fills-budget", Buffer.byteLength(c3, "utf8") >= 900 * 0.6, String(Buffer.byteLength(c3, "utf8")));
+			// every kept line is a COMPLETE line of the original (no mid-line cut)
+			const origLines = new Set(longReport.split("\n"));
+			const splitLine = c3.split("\n").find((l) => !l.startsWith("… [") && !origLines.has(l));
+			check("cap-bytes-no-split-lines", splitLine === undefined, JSON.stringify(splitLine?.slice(0, 60)) ?? "");
+		}
 	}
 	// the digest path keeps the truncation count visible (marker rides in the digest)
 	const { extractReport } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 	const smallCfg = { reportCapBytes: 8192, digestCapBytes: 64 };
 	{
-		// explicit `### Digest` section, longer than the digest cap
-		const { digest, digestDerived } = extractReport("### Digest\n" + "x".repeat(200), smallCfg);
+		// explicit `### Digest` section, longer than the digest cap: capped
+		// middle-out, so a digest cannot silently lose its last line either
+		const { digest, digestDerived } = extractReport("### Digest\n" + "x".repeat(200) + "\nLAST DIGEST LINE", smallCfg);
 		check(
-			"cap-digest-section-marker", !digestDerived && /\[truncated: \d+ bytes removed\]/.test(digest) && digest.includes("[truncated: 136 bytes removed]"),
-			digest.slice(-45),
+			"cap-digest-section-marker", !digestDerived && /\[middle truncated: \d+ bytes removed/.test(digest) && /^x+/.test(digest) && digest.trimEnd().endsWith("LAST DIGEST LINE"),
+			digest.slice(-60),
 		);
 		// derived digest (no `### Digest` section) is capped with the marker too
 		const { digest: d2, digestDerived: dd2 } = extractReport("word ".repeat(100), smallCfg);
 		check("cap-digest-derived-marker", dd2 && /\[truncated: \d+ bytes removed\]/.test(d2), d2.slice(-45));
+		// the ON-DISK report path: truncated, yet its `Needs Decision` tail survives
+		const rep = extractReport(longReport, { reportCapBytes: 900, digestCapBytes: 1536 });
+		check(
+			"extract-report-keeps-needs-decision",
+			rep.reportTruncated === true &&
+				rep.report.includes("Needs Decision") &&
+				rep.report.includes("the flaky overlay suite needs an owner") &&
+				rep.digest.includes("shipped the widget"),
+			rep.report.split("\n").find((l) => l.startsWith("… ["))?.slice(0, 90) ?? "(no marker)",
+		);
 	}
 }
 

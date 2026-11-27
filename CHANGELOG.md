@@ -58,6 +58,20 @@ that report a bounded structured digest instead of a transcript.
 
 Found by running the extension against this repo with itself in charge.
 
+- **Report truncation deleted the most actionable part.** Reports were capped
+  head-only at `reportCapBytes`, so the sections a conductor and a human reviewer
+  act on — `## Open Issues / Needs Decision`, hand-off notes for the next task —
+  were the first thing to go (three reports came out byte-identical at the cap,
+  each minus exactly that, and the plan's last task had to reconstruct the
+  missing content from the code). `capToBytes` is now **middle-out**: ~70% head
+  (`### Digest` + Summary) plus the trailing lines, cut on line boundaries, with a
+  marker that names the elided section headings
+  (`… [middle truncated: 24627 bytes removed; 2 section(s) elided: "Verification",
+  "Notes"]`). The same policy applies to a capped digest. Attachments: the
+  over-budget rejection now names the way out (pass report **paths** — workers
+  read `~/.pi/plans/<id>/tasks/<id>/report.md`), and `attachReports`' description
+  states both caps and that alternative up front (DESIGN.md §6.2, §11).
+
 - **`changedFiles` could report "none" for real edits (silent, misleading).**
   The per-task delta compared *porcelain path presence* before vs after, so any
   file already dirty when the task started was excluded from its delta even when

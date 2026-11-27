@@ -19,7 +19,7 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { DelegationConfig, OutlookItem, Plan, Task } from "./types.ts";
-import { IS_RESUMABLE_TASK } from "./types.ts";
+import { IS_RESUMABLE_TASK, DEFAULT_CONFIG } from "./types.ts";
 import { loadConfig, renderProfileTable, resolveEffectiveBudget } from "./config.ts";
 import {
 	addTask,
@@ -158,6 +158,28 @@ export function globalProfileTableSuffix(): string {
 		);
 		return "";
 	}
+}
+
+/**
+ * The report-size facts an operator actually needs mid-task, for a
+ * registration-time tool description: the attachment budget and the on-disk
+ * alternative. Derived from the merged GLOBAL config like the profile table
+ * above, falling back to the built-in defaults — a bad global config must never
+ * crash pi at startup, and a description that lies about the numbers is worse
+ * than none (the byte budget is what made five attachments a hard rejection).
+ */
+export function reportCapsHint(): string {
+	let cfg = DEFAULT_CONFIG;
+	try {
+		cfg = loadConfig();
+	} catch {
+		/* bad global config — quote the built-in defaults */
+	}
+	return (
+		`Reports are capped on disk at ${cfg.reportCapBytes} bytes (middle-out: head + tail kept, elided sections named in the marker). ` +
+		`attachReports totals must stay under ${cfg.maxAttachedReportBytes} bytes — beyond a couple of reports, do NOT attach: pass the report paths in the mission instead, ` +
+		`workers read ~/.pi/plans/<planId>/tasks/<taskId>/report.md themselves.`
+	);
 }
 
 function injectProtocolMessage(pi: ExtensionAPI, _ctx: ExtensionContext, plan: Plan): void {
@@ -1159,7 +1181,9 @@ function registerTools(pi: ExtensionAPI): void {
 			}),
 			title: Type.Optional(Type.String({ description: "Short task title (default: first words of the mission)" })),
 			attachReports: Type.Optional(
-				Type.Array(Type.String(), { description: 'Task ids whose full report.md to attach (e.g. ["t1"])' }),
+				Type.Array(Type.String(), {
+					description: `Task ids whose full report.md to attach (e.g. ["t1"]). ${reportCapsHint()}`,
+				}),
 			),
 			resumeTaskId: Type.Optional(
 				Type.String({ description: 'Resume a failed/interrupted/cancelled task, or a done task that finished over budget (e.g. "t2"), with its worker session' }),
@@ -1261,7 +1285,9 @@ function registerTools(pi: ExtensionAPI): void {
 				}
 				if (totalBytes > cfg.maxAttachedReportBytes) {
 					throw new Error(
-						`Dispatch rejected: attached reports total ${totalBytes} bytes, exceeding maxAttachedReportBytes ${cfg.maxAttachedReportBytes}. Remove attachments or split the work across tasks.`,
+						`Dispatch rejected: attached reports total ${totalBytes} bytes, exceeding maxAttachedReportBytes ${cfg.maxAttachedReportBytes}. ` +
+						`Drop attachments or split the work across tasks — or attach nothing and put the report PATHS in the mission instead: a worker can read ` +
+						`~/.pi/plans/${plan.id}/tasks/<id>/report.md itself (that scales past the byte budget and is the better default for long plans).`,
 					);
 				}
 			}

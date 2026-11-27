@@ -332,8 +332,18 @@ profile → config → conductor; §8.1/§11) from the config's `profiles`/`defa
 ```
 
 Full report cap 8KB (mission-instructed; executor truncates-and-flags on overflow rather
-than failing the task). If the worker omits `### Digest`, the executor falls back to the
-first 1.5KB of the final text and flags `digest: derived` in the tool result.
+than failing the task). Truncation is **middle-out**: ~70% head (the `### Digest` + Summary)
+plus the trailing lines, with an in-text marker naming how many bytes went and **which
+section headings were elided** (`… [middle truncated: 24627 bytes removed; 2 section(s)
+elided: "Verification", "Notes"]`). Head-only capping was the original policy and it deleted
+exactly what the conductor and the human reviewer act on — `## Open Issues / Needs Decision`
+and hand-off notes sit at the END of a report (three reports in the dogfood plan came out
+byte-identical at the cap; the last task had to reconstruct their content from the code).
+Cuts are line-wise; the documented exception is when the region before the tail is smaller
+than the head budget, where a partial leading stretch is kept rather than losing the tail.
+If the worker omits `### Digest`, the executor falls back to the capped final text and
+flags `digest: derived` in the tool result (same middle-out capping, so a capped derived
+digest keeps its last line too).
 
 ### 6.3 Session files
 
@@ -654,9 +664,10 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   "contextBudgetTokens": 131072,   // single-budget: hard ceiling for graceful abort; nudge at 75%
   // contextWarnTokens — DEPRECATED / IGNORED: removed from the config surface. Legacy configs
   // containing this key are harmlessly ignored (unknown-key path).
-  "reportCapBytes": 8192,         // worker report cap (instructed + enforced-truncate)
+  "reportCapBytes": 8192,         // worker report cap (instructed + enforced-truncate, middle-out: head+tail kept)
   "digestCapBytes": 1536,         // conductor digest cap
-  "maxAttachedReportBytes": 32768,// total attached context per dispatch (4× report cap)
+  "maxAttachedReportBytes": 32768,// total attached context per dispatch (4× report cap) — beyond a couple of
+                                  // reports, pass report PATHS in the mission instead (workers can read the plan dir)
   "maxTurns": 60,                 // per-worker turn cap; nudge at 75%, graceful handoff checkpoint at the cap
   "loopThresholdWarn": 3,         // identical consecutive tool calls
   "loopThresholdAbort": 5,

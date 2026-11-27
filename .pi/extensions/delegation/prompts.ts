@@ -150,14 +150,94 @@ ${REPORT_FORMAT}`);
 	return parts.join("\n");
 }
 
-/** Cap content to a byte budget; returns [content, truncatedBytes].
- * Truncated output carries an in-text marker so an LLM reader can
- * never mistake a partial report/digest for a complete one. */
+/**
+ * Cap content to a byte budget: `[cappedText, removedBytes]`.
+ *
+ * Truncated output always carries an in-text marker, so an LLM reader can never
+ * mistake a partial report/digest for a complete one.
+ *
+ * The cut is **middle-out, never head-only**. A report's LAST sections are the
+ * reviewer-relevant ones — `## Open Issues / Needs Decision`, the hand-off notes
+ * for the next task — and head-only capping deleted exactly those: three reports
+ * of one dogfood plan came out byte-identical at the 8 KB cap, each minus its
+ * Needs Decision section, and the plan's last task had to reconstruct that
+ * content from the code. So keep roughly the first 70% (`### Digest` + Summary,
+ * what a reader orients on) and the rest as the tail, cut the middle, and NAME
+ * the section headings that fell in the cut so the reader knows what is missing.
+ *
+ * Everything is computed line-wise: a cut never splits a line (and therefore
+ * never splits a multi-byte character either). The tail is computed first, since
+ * it is the part being protected; if the final line alone is bigger than the
+ * tail's slice, it is kept whole and the head takes what is left. Two
+ * degradations, both honest: when the budget is too small for a head+tail cut at
+ * all (or the text is a single line) it falls back to a plain head cut whose
+ * marker text is the original `[truncated: N bytes removed]`; when the region
+ * before the tail is smaller than the head budget (so no whole-line head can pair
+ * with the tail) it keeps a partial leading stretch — one cut line is a better
+ * price than losing the tail. A marker longer than its reserve degrades to the
+ * short form rather than blowing the budget.
+ */
 export function capToBytes(text: string, maxBytes: number): [string, number] {
-	const buf = Buffer.from(text, "utf8");
-	if (buf.byteLength <= maxBytes) return [text, 0];
-	let cut = text.slice(0, maxBytes);
-	while (Buffer.byteLength(cut, "utf8") > maxBytes) cut = cut.slice(0, -1);
-	const removed = buf.byteLength - Buffer.byteLength(cut, "utf8");
-	return [`${cut}\n… [truncated: ${removed} bytes removed]`, removed];
+	const total = Buffer.byteLength(text, "utf8");
+	if (total <= maxBytes) return [text, 0];
+	const headOnly = (): [string, number] => {
+		let cut = text.slice(0, maxBytes);
+		while (Buffer.byteLength(cut, "utf8") > maxBytes) cut = cut.slice(0, -1);
+		const removed = total - Buffer.byteLength(cut, "utf8");
+		return [`${cut}\n… [truncated: ${removed} bytes removed]`, removed];
+	};
+	const reserve = Math.min(160, Math.floor(maxBytes / 3)); // room for the marker
+	const keep = maxBytes - reserve;
+	if (keep < 40 || !text.includes("\n")) return headOnly();
+
+	const lines = text.split("\n");
+	const width = (n: number) => Buffer.byteLength(lines.slice(0, n).join("\n"), "utf8") + (n > 0 ? 1 : 0);
+	// trailing blank lines are not worth keeping, but ride along in the tail
+	let end = lines.length;
+	while (end > 0 && lines[end - 1] === "") end--;
+
+	// tail first: whole trailing lines while they fit ~30% of the kept budget,
+	// with the final line always taken (it is worth more than head bytes)
+	const tailBudget = keep - Math.floor(keep * 0.7);
+	let take = 0;
+	for (let i = end - 1; i >= 0; i--) {
+		const add = Buffer.byteLength(lines[i], "utf8") + 1;
+		if (take > 0 && width(end) - width(i) + add > tailBudget) break;
+		take++;
+	}
+	const headBudget = Math.max(20, keep - (width(end) - width(end - take)));
+	let give = 0;
+	for (let i = 0; i < end - take; i++) {
+		const add = Buffer.byteLength(lines[i], "utf8") + 1;
+		if (give > 0 && width(give) + add > headBudget) break;
+		give++;
+	}
+	if (take === 0 || give === 0) return headOnly(); // no tail, or no head line fits at all
+	let head: string;
+	if (give >= end - take) {
+		// The head region (everything before the tail) is smaller than the head
+		// budget, so no whole-line cut can pair it with the tail. Keep a partial
+		// leading stretch + the tail — losing the tail to protect a whole line is
+		// the wrong trade (this is the one case where a line may be cut).
+		let cut = text.slice(0, headBudget);
+		while (Buffer.byteLength(cut, "utf8") > headBudget) cut = cut.slice(0, -1);
+		if (cut.length === 0) return headOnly();
+		head = cut;
+	} else {
+		head = `${lines.slice(0, give).join("\n")}\n`;
+	}
+	const tail = lines.slice(end - take).join("\n") + (text.endsWith("\n") ? "\n" : "");
+	const removed = total - Buffer.byteLength(head, "utf8") - Buffer.byteLength(tail, "utf8");
+	const elided = lines
+		.slice(give, end - take)
+		.filter((l) => /^#{1,6}[ \t]+\S/.test(l))
+		.filter((l) => !head.includes(l))
+		.map((l) => l.replace(/^#+[ \t]*/, "").trim());
+	let marker = `… [middle truncated: ${removed} bytes removed` +
+		(elided.length > 0
+			? `; ${elided.length} section(s) elided: ${elided.slice(0, 4).map((h) => `"${h}"`).join(", ")}${elided.length > 4 ? ` +${elided.length - 4} more` : ""}`
+			: "; no section heading fell in the cut") + "]";
+	if (Buffer.byteLength(marker, "utf8") > reserve) marker = `… [middle truncated: ${removed} bytes removed]`;
+	return [`${head}${marker}\n${tail}`, removed];
 }
+
