@@ -331,6 +331,24 @@ function readReviewDoc(plan: Plan): string | null {
 	}
 }
 
+/**
+ * Compare the plan of record's CURRENT bytes with the hash the approval was recorded
+ * against — PURE and shared by the dispatch gate and the read-only `plan_status` view, so
+ * the two cannot disagree (gotcha 19). Returns null when there is no approval to drift
+ * from; `hash: null` means the doc is unreadable, which is NOT drift (dispatch re-arms only
+ * on a changed, readable doc; approving unreadable bytes is refused elsewhere).
+ *
+ * `plan_status` uses this to say "drifted — re-approval needed" BEFORE an operator composes
+ * a long mission and has the dispatch rejected (dogfood item 7.1). It does not mutate.
+ */
+function reviewDriftCheck(plan: Plan): { drifted: boolean; hash: string | null } | null {
+	if (plan.review?.status !== "approved" || !plan.review.contentHash) return null;
+	const doc = readReviewDoc(plan);
+	if (doc === null) return { drifted: false, hash: null };
+	const hash = sha256Hex(doc);
+	return { drifted: hash !== plan.review.contentHash, hash };
+}
+
 /** steer|followUp choice for review messages (owned by the review gate). */
 function reviewDeliverAs(): "steer" | "followUp" | undefined {
 	if (overlayState.running != null) return "followUp";
@@ -1031,7 +1049,16 @@ export default function (pi: ExtensionAPI) {
 				}
 				const r = plan.review;
 				const drift = r.status === "approved" && r.reviewedVersion < plan.version ? ` (reviewed@v${r.reviewedVersion}, now v${plan.version})` : "";
-				const lines = [`review: ${r.status}${drift}${r.source ? ` [${r.source}]` : ""}`, `  doc: ${r.file}`];
+				const docDrift = reviewDriftCheck(plan);
+				const driftNote =
+					docDrift === null
+						? ""
+						: docDrift.hash === null
+							? " — ⚠ plan doc not readable, cannot verify it still matches the approval"
+							: docDrift.drifted
+								? " — ⚠ DOC DRIFTED since approval: the gate re-arms at the next dispatch; re-approve (/plan key a, or /planreview approve)"
+								: "";
+				const lines = [`review: ${r.status}${drift}${driftNote}${r.source ? ` [${r.source}]` : ""}`, `  doc: ${r.file}`];
 				if (r.contentHash) lines.push(`  hash: ${r.contentHash.slice(0, 16)}…`);
 				if (r.approvedAt) lines.push(`  approved: ${r.approvedAt}`);
 				if (r.feedback) lines.push(`  feedback: ${r.feedback.slice(0, 300)}`);
@@ -1313,26 +1340,24 @@ function registerTools(pi: ExtensionAPI): void {
 			// post-approval doc drift (DESIGN §5.5: "an edited doc is a different doc, so
 			// a drifted plan cannot inherit an older approval"): re-verify the doc of
 			// record's hash against the approval evidence on every dispatch.
-			if (plan.review && plan.review.status === "approved" && plan.review.contentHash) {
-				const docNow = readReviewDoc(plan);
-				const nowHash = docNow === null ? null : sha256Hex(docNow);
-				if (nowHash !== null && nowHash !== plan.review.contentHash) {
-					plan.review.status = "pending";
-					plan.review.contentHash = nowHash;
-					delete plan.review.source;
-					delete plan.review.approvedAt;
-					delete plan.review.feedback;
-					savePlan(plan);
-					evidenceStore.record({ planId: plan.id, event: "pending", contentHash: nowHash, at: new Date().toISOString() });
-					if (cfg.reviewGate === "hard") {
-						throw new Error(
-							`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) changed after approval — the gate is re-armed (an edited doc is a different doc). ` +
-								`The human must re-approve the changed doc — approval binds the doc as it now stands, so read it first: /plan (key a) or /planreview approve.`,
-							);
-						}
-						notifyUser(ctx, `reviewGate advisory: plan ${plan.id}'s plan of record changed after approval — gate re-armed, dispatching anyway.`, "warning");
-					}
+			const drift = reviewDriftCheck(plan);
+			if (drift?.drifted && plan.review) {
+				const nowHash = drift.hash as string;
+				plan.review.status = "pending";
+				plan.review.contentHash = nowHash;
+				delete plan.review.source;
+				delete plan.review.approvedAt;
+				delete plan.review.feedback;
+				savePlan(plan);
+				evidenceStore.record({ planId: plan.id, event: "pending", contentHash: nowHash, at: new Date().toISOString() });
+				if (cfg.reviewGate === "hard") {
+					throw new Error(
+						`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) changed after approval — the gate is re-armed (an edited doc is a different doc). ` +
+							`The human must re-approve the changed doc — approval binds the doc as it now stands, so read it first: /plan (key a) or /planreview approve.`,
+					);
 				}
+				notifyUser(ctx, `reviewGate advisory: plan ${plan.id}'s plan of record changed after approval — gate re-armed, dispatching anyway.`, "warning");
+			}
 
 			// reject empty/whitespace-only missions at the tool boundary
 			// params arrive straight from the model (pi does not schema-validate
@@ -1668,11 +1693,15 @@ function registerTools(pi: ExtensionAPI): void {
 			// snapshot was loaded — merge the new outlook against the current on-disk
 			// state instead of clobbering its fields with this entry snapshot.
 			const savedOutlook = savePlanMerged(plan.id, (p) => {
+				const before = JSON.stringify(p.outlook ?? []);
 				p.outlook = [...titles];
-				// Every outlook change is a plan-of-record mutation: bump the version so
-				// the reviewed@vN indicator (status/overlay) is real; approval re-sets
-				// reviewedVersion, so drift clears exactly on re-approval (DESIGN §9.1).
-				p.version = (Number.isFinite(p.version) ? p.version : 1) + 1;
+				// Version bump ONLY on a real change (dogfood item 7.2): the `reviewed@vN, now vM`
+				// indicator is drift information, so re-writing an identical outlook must not move
+				// it. Deliberate divergence from one option in the dogfood report: REORDERING does
+				// bump — the outlook is an ordered list and the human approved an order.
+				if (JSON.stringify(p.outlook) !== before) {
+					p.version = (Number.isFinite(p.version) ? p.version : 1) + 1;
+				}
 			});
 			plan.outlook = [...titles]; // keep the entry snapshot in sync (widget + nextStepNudge below)
 			if (!savedOutlook) setOutlook(plan, titles); // legacy: disk plan missing/corrupt → snapshot save (old behavior)
@@ -1805,6 +1834,21 @@ function registerTools(pi: ExtensionAPI): void {
 				lines.push(`repo: ${plan.repo}`);
 				const git = recordGitState(plan.repo);
 				if (git.isGit) lines.push(`git: HEAD ${git.preSha ?? "?"} · dirty: ${git.dirty ? "yes" : "no"}`);
+				// the gate's state belongs in the pre-dispatch read (dogfood item 7.1): drift is
+				// cheap to detect here and expensive to discover inside a rejected dispatch
+				if (plan.review) {
+					const rd = reviewDriftCheck(plan);
+					const verdict =
+						plan.review.status === "pending"
+							? "⏸ pending — dispatch is blocked until the human approves"
+							: rd?.hash === null
+								? "✓ approved — ⚠ plan doc NOT READABLE, cannot confirm it still matches"
+								: rd?.drifted
+									? "✓ approved — ⚠ DOC DRIFTED since approval: dispatch will re-arm the gate; re-approve (/plan key a, or /planreview approve)"
+									: "✓ approved, doc unchanged";
+					const vnote = plan.review.reviewedVersion < plan.version ? ` (reviewed@v${plan.review.reviewedVersion}, now v${plan.version})` : "";
+					lines.push(`review: ${verdict}${vnote} · doc ${plan.review.file}`);
+				}
 				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
 				for (const t of plan.tasks) {
 					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);

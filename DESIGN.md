@@ -539,7 +539,7 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 | `set_outlook` | `titles: Array<{title, profile?, detail?, mission?}>`, `reReview?: boolean` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). Input is normalized (`plan-store.normalizeOutlook`): a bare title string is accepted and stored as `{ title }`, blank items/fields are dropped, so stored outlook is always objects. `reReview` (or config `reviewReReview: always`) re-hashes the plan doc and re-opens the human review gate (Tier 1, §5.5). |
 | `complete_plan` | `summary: string`, `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). |
 | `dispatch_scout` | `mission: string`, `title?`, `profile?`, `model?`, `thinking?`, `contextBudgetTokens?`, `maxTurns?` | One-off research worker in a scratch plan — **no plan required**, distinct from `dispatch_task` (plan-bound, review-gated). Returns status + digest + report path; the scratch plan is marked `complete` immediately (terminal, invisible to the recovery scan). Works during the planning phase (workers are separate processes, outside the conductor's write-gate). |
-| `plan_status` | — | Read-only: active plan state (goal, repo, task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). |
+| `plan_status` | — | Read-only: active plan state (goal, repo, **review line** (status + doc-drift verdict + `reviewed@vN, now vM`), task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). The review line is the pre-dispatch warning surface: if the plan of record changed after approval it says `⚠ DOC DRIFTED … dispatch will re-arm the gate` (and `⏸ pending` while unapproved) — a pure re-hash of a local file, so it never mutates state and cannot disagree with the gate (one detector, `reviewDriftCheck`, shared with `dispatch_task`). |
 
 Tool descriptions + `promptGuidelines` teach the conductor the loop. Long-running
 `dispatch_task` supports live rendering (§9.3).
@@ -661,8 +661,10 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
 - **Hint line:** `↑/↓ select · r report · m mission · l live · p plan · g goal · esc
   close`; while a review is pending: `… a approve`.
 - **Review line:** one line under the plan header — status, source, doc, and version
-  delta (`reviewed@v3, now v4`; `plan.version` bumps on every `set_outlook`, and
-  approval sets `reviewedVersion` so the drift marker clears exactly on re-approval).
+  delta (`reviewed@v3, now v4`; `plan.version` bumps when `set_outlook` actually changes
+  the normalized outlook — an identical re-set does not move the indicator, a REORDER does,
+  since the list is ordered and the human approved an order; approval sets `reviewedVersion`
+  so the drift marker clears exactly on re-approval).
   `a` approves manually with inline confirm (manual
   evidence; headless sessions use `/planreview approve`); `o` opens the selected task
   report / mission / plan of record / final report use the built-in pagers (`r`
@@ -878,6 +880,20 @@ end-to-end.
    `createPlan` has a TOCTOU on the plan directory; the plan-store→worker
    import layering is pragmatic rather than clean; the notification
    console-log fallback in TUI mode.
+10. **The doc-of-record reader falls back to the plan-dir mirror.** `reviewDocAbs()`
+    resolves `plan.review.file` (repo-relative) and, when that file is missing, falls back
+    to `~/.pi/plans/<id>/plan.md` — which contradicts the documented intent (the repo doc
+    is the doc of record) and makes the two readers asymmetric: the approval path is strict
+    (unreadable → approval refused), while drift detection compares the **stale mirror**,
+    so deleting the repo doc reports "DOC DRIFTED" instead of "unreadable". Consequences
+    seen in tests: an approved doc whose bytes were never mirrored reports drift after
+    deletion, and a deleted repo doc could in principle let a dispatch ride the mirror
+    rather than re-arm. Left as-is while item 7 landed (changing gate semantics is not an
+    ergonomics fix); the fix is to make `reviewDocAbs` strict and delete the fallback, so
+    status and gate compare exactly one file (gotcha 19's one-path rule).
+    **Verified not-a-defect** (dogfood item 7.4): the `/plan` `a` double-press does have a
+    visible affordance (the hint line lists `a approve`, and the first press flashes
+    "press a again to approve (manual evidence)").
 
 ## 14. Future Direction
 

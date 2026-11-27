@@ -141,3 +141,9 @@ approval re-arms the gate at the next dispatch. Consequences:
 - A resubmit re-arms the gate on the doc's **new** hash; approving binds the bytes that
   exist at approval time. Formatting-only repair of an approved doc still needs a
   resubmit + re-approval — that is intended, not a papercut to work around.
+- **Check drift before you compose a mission:** `plan_status` prints the gate state —
+  `⏸ pending`, `✓ approved, doc unchanged`, or `⚠ DOC DRIFTED since approval: dispatch will
+  re-arm the gate` — from a pure re-hash of the doc, no dispatch required to find out.
+- Step numbers in the doc are editorial; engine task ids (`tN`) are assigned in dispatch
+  order. The rendered doc says so, and `CONDUCTING.md` → "Task ids are dispatch order"
+  explains what to re-read after a scope change.

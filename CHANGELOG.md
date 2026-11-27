@@ -77,6 +77,19 @@ Found by running the extension against this repo with itself in charge.
   protect was thrown away, and its marker embedded a newline. Single-line text is now
   capped middle-out by code-point walk (never splits a surrogate pair); only a budget too
   small for any head+tail cut falls back to the head cut.
+- **Doc drift was discovered at the worst moment** (dogfood item 7): only inside a
+  `dispatch_task` rejection, after the mission had been composed. `plan_status` now prints
+  the gate state from a pure re-hash of the doc of record — `⏸ pending`, `✓ approved, doc
+  unchanged`, `⚠ DOC DRIFTED since approval: dispatch will re-arm the gate`, or `✓ approved
+  — ⚠ plan doc NOT READABLE` — via one shared detector (`reviewDriftCheck`) used by both
+  the gate and the status view, so they cannot disagree and the status view never mutates.
+  Also in this item: `set_outlook` bumps `plan.version` only when the normalized outlook
+  actually changes (an identical re-set no longer churns the `reviewed@vN, now vM`
+  indicator; a REORDER still does — the list is ordered and the human approved an order),
+  and the rendered plan doc now states that step numbers are editorial while `tN` ids come
+  from dispatch order (the divergence the dogfood plan hit). Verified NOT a defect: the
+  `/plan` `a` double-press affordance (§13.10). Flagged, not fixed: the mirror fallback in
+  `reviewDocAbs()` (§13.10).
 - **The conductor had no operational guidance** (dogfood item 8) — the three operator
   mistakes of the dogfood plan each traced to a fact that existed nowhere a conductor
   would read it. New **`CONDUCTING.md`** (ships in the tarball, linked from README and

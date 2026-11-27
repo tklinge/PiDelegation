@@ -3996,6 +3996,85 @@ section("cumulative-and-verify");
 	fs.rmSync(cRepo, { recursive: true, force: true });
 }
 
+// -------------------------------------- ergonomics: pre-dispatch drift, version churn (item 7)
+section("ergonomics-drift-and-version");
+{
+	const reviewMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/review.ts"));
+	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
+	fs.writeFileSync(cfgFile, JSON.stringify({ reviewGate: "hard" }));
+	const docPathOf = (id) => path.join(scratchRepo, readPlan(id).review.file);
+
+	const dStart = await tools.start_plan.execute("tdrift", { goal: "Drift visible early", outlook: ["Step one"] }, new AbortController().signal, () => {}, fakeCtx);
+	const dId = dStart.details.planId;
+	check("drift-render-says-ids-are-editorial", reviewMod.renderPlanReviewMarkdown(readPlan(dId), { now: "t" }).includes("assigned in **dispatch order**"), "doc must state the numbering rule");
+	await commands.planreview.handler("approve", fakeCtx);
+	check("drift-approved-before-edit", readPlan(dId).review.status === "approved", JSON.stringify(readPlan(dId).review.status));
+	const psClean = await tools.plan_status.execute("tdrift-ps1", {}, new AbortController().signal, () => {}, fakeCtx);
+	check(
+		"drift-clean-status",
+		psClean.content[0].text.includes("review: ✓ approved, doc unchanged"),
+		psClean.content[0].text.split("\n").find((l) => l.includes("review:")) ?? "(no review line)",
+	);
+
+	fs.appendFileSync(docPathOf(dId), "\nEdited after approval, on purpose.\n");
+	const psDrift = await tools.plan_status.execute("tdrift-ps2", {}, new AbortController().signal, () => {}, fakeCtx);
+	check(
+		"drift-shown-in-plan-status-before-dispatch",
+		psDrift.content[0].text.includes("⚠ DOC DRIFTED") && psDrift.content[0].text.includes("/planreview approve"),
+		psDrift.content[0].text.split("\n").find((l) => l.includes("review:")) ?? "(no review line)",
+	);
+	check("drift-status-does-not-mutate", readPlan(dId).review.status === "approved", "plan_status must warn, not re-arm");
+	const psDrift2 = await tools.plan_status.execute("tdrift-ps3", {}, new AbortController().signal, () => {}, fakeCtx);
+	check("drift-status-is-repeatable", psDrift2.content[0].text.includes("⚠ DOC DRIFTED"), "a read-only check must stay stable across calls");
+	let driftBlock = "";
+	try {
+		await tools.dispatch_task.execute("tdrift-d", { mission: "should be blocked by drift" }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		driftBlock = e instanceof Error ? e.message : String(e);
+	}
+	check("drift-still-blocks-at-dispatch", /changed after approval/.test(driftBlock) && readPlan(dId).review.status === "pending", `${driftBlock.slice(0, 60)} / ${readPlan(dId).review.status}`);
+	const psAfter = await tools.plan_status.execute("tdrift-ps4", {}, new AbortController().signal, () => {}, fakeCtx);
+	check("pending-status-says-blocked", psAfter.content[0].text.includes("⏸ pending"), psAfter.content[0].text.split("\n").find((l) => l.includes("review:")) ?? "(none)");
+
+	// unreadable doc: status must say it cannot verify. NOTE: reviewDocAbs() falls back to
+	// the plan-dir mirror (plan.md) when the repo doc is gone, so "unreadable" requires both
+	// to be absent — the fallback itself is flagged in Needs Decision (it lets drift compare a
+	// stale mirror, while the approval path is strict).
+	fs.rmSync(docPathOf(dId), { force: true });
+	await commands.planreview.handler("approve", fakeCtx).catch(() => {});
+	fs.appendFileSync(docPathOf(dId), "# x\n");
+	await commands.planreview.handler("approve", fakeCtx);
+	fs.rmSync(docPathOf(dId));
+	fs.rmSync(path.join(tmpHome, ".pi", "plans", dId, "plan.md"), { force: true });
+	const psUnreadable = await tools.plan_status.execute("tdrift-ps5", {}, new AbortController().signal, () => {}, fakeCtx);
+	check(
+		"unreadable-doc-status-is-honest",
+		psUnreadable.content[0].text.includes("NOT READABLE") && !psUnreadable.content[0].text.includes("DOC DRIFTED"),
+		psUnreadable.content[0].text.split("\n").find((l) => l.includes("review:")) ?? "(none)",
+	);
+	await tools.complete_plan.execute("tdrift-c", { summary: "drift status checks" }, new AbortController().signal, () => {}, fakeCtx);
+
+	// cosmetic version churn: an identical set_outlook must not move the version, a real
+	// change (or a reorder) must
+	const vStart = await tools.start_plan.execute(
+		"tver",
+		{ goal: "Version churn", outlook: [{ title: "A", detail: "d" }, { title: "B", profile: "fast" }] },
+		new AbortController().signal,
+		() => {},
+		fakeCtx,
+	);
+	const vId = vStart.details.planId;
+	const v0 = readPlan(vId).version;
+	await tools.set_outlook.execute("tver1", { titles: [{ title: "A", detail: "d" }, { title: "B", profile: "fast" }] }, new AbortController().signal, () => {}, fakeCtx);
+	check("version-stable-on-identical-outlook", readPlan(vId).version === v0, `v${v0} → v${readPlan(vId).version}`);
+	await tools.set_outlook.execute("tver2", { titles: [{ title: "B", profile: "fast" }, { title: "A", detail: "d" }] }, new AbortController().signal, () => {}, fakeCtx);
+	check("version-bumps-on-reorder", readPlan(vId).version === v0 + 1, `→ v${readPlan(vId).version} (order is meaning here)`);
+	await tools.set_outlook.execute("tver3", { titles: [{ title: "A", detail: "d" }, { title: "B", profile: "fast" }] }, new AbortController().signal, () => {}, fakeCtx);
+	check("version-bumps-on-real-change", readPlan(vId).version === v0 + 2, `→ v${readPlan(vId).version}`);
+	await tools.complete_plan.execute("tver-c", { summary: "version churn checks" }, new AbortController().signal, () => {}, fakeCtx);
+	fs.rmSync(cfgFile, { force: true });
+}
+
 // ---------------------------------------------------------------- cleanup
 section("cleanup");
 

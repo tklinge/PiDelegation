@@ -239,6 +239,14 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
    `deliverAs` when not idle: `followUp` while a worker runs, `steer` while
    the conductor is mid-turn, plain call only when idle (this is the
    mechanism behind the review-outcome injection, `reviewDeliverAs`).
+   Post-approval **doc drift is checked from `plan.review.contentHash`** by
+   `reviewDriftCheck()`, which is pure (no mutation) and shared by the gate and
+   `plan_status` — so `plan_status` can say `⚠ DOC DRIFTED` before a dispatch composes a
+   mission the gate would then reject, and the two cannot disagree.
+- **`reviewDocAbs()` mirrors-fallback caveat:** when the repo doc of record is missing,
+  the reader falls back to `~/.pi/plans/<id>/plan.md`, so drift compares a stale mirror
+  instead of reporting "unreadable" (the approval path is strict). See DESIGN.md §13.10 —
+  flagged, not fixed.
 8. **`ctx.ui.custom` facts:** the factory gets `(tui, theme, keybindings,
    done)`; return a Component whose `render(width)` returns string lines (pi
    wraps it; the editor is hidden while open, `done()` restores it). Parse

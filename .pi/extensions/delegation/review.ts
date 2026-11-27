@@ -36,6 +36,12 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 	lines.push("");
 	lines.push("## Steps");
 	lines.push("");
+	// Dogfood item 7.3: the doc numbers steps, the engine numbers tasks, and they are NOT
+	// the same numbering (ids come from dispatch order). Say it in the doc the human reads,
+	// rather than re-deriving ids into the doc (which would re-hash an approved doc on every
+	// dispatch).
+	lines.push("_Advisory outlook. Each step becomes an engine task whose id (`tN`) is assigned in **dispatch order**, so the numbering here is editorial and can diverge from `tN` after a scope change — refer to tasks by `tN`._");
+	lines.push("");
 	for (const item of plan.outlook) {
 		if (typeof item === "string") {
 			lines.push(`- [ ] ${item.trim()}`);
