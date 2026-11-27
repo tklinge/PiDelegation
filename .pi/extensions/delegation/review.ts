@@ -9,7 +9,7 @@
 
 import * as crypto from "node:crypto";
 import * as path from "node:path";
-import type { Plan } from "./types.ts";
+import type { Plan, PlanReview } from "./types.ts";
 import { atomicWrite } from "./plan-store.ts";
 
 /** sha256 hex digest (doc hash for the review gate). */
@@ -40,7 +40,8 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 		const title = (item.title ?? "").trim() || "(untitled)";
 		lines.push(`- [ ] ${title}`);
 		if (item.profile) lines.push(`  - profile: ${item.profile}`);
-		if (item.detail && item.detail.trim()) lines.push(`  - ${item.detail.trim()}`);
+		const detail = typeof item.detail === "string" ? item.detail.trim() : "";
+		if (detail) lines.push(`  - ${detail}`);
 	}
 	if (plan.outlook.length === 0) lines.push("- (no outlook yet)");
 	lines.push("");
@@ -147,6 +148,66 @@ export interface EvidenceStore {
 	all(planId: string): ReviewEvidence[];
 	/** Most recent approval (any plan) for a doc hash — satisfies the gate immediately on restart of an identical plan. */
 	findApprovedByHash(hash: string): ReviewEvidence | undefined;
+}
+
+/**
+ * What an approval attempt decided, given the doc-of-record bytes the caller
+ * read at approval time (see `applyApprovalEvidence`). Discriminated on `kind`
+ * so the caller cannot forget the refusal case.
+ */
+export type ApprovalOutcome =
+	/** Gate closed on these bytes. `rehashed` = the hash the gate carried differs from them. */
+	| { kind: "approved"; review: PlanReview; evidence: ReviewEvidence; rehashed: boolean }
+	/** The recorded hash already matches these bytes: nothing to re-date, nothing to record. */
+	| { kind: "unchanged"; review: PlanReview; evidence: null; rehashed: false }
+	/**
+	 * Refused — there were no doc bytes to bind: the doc of record was unreadable,
+	 * or (unreachable from index.ts, which guards it first) the plan carries no
+	 * review state at all. The gate stays EXACTLY as it is: absent bytes must never
+	 * satisfy it.
+	 */
+	| { kind: "refused"; review: null; evidence: null; rehashed: false };
+
+/**
+ * Approval policy of the review gate: approval binds the bytes that exist AT
+ * APPROVAL TIME (finding F8). The caller re-reads the doc of record and passes
+ * it here, so approval can always close the gate whatever re-armed it (drift
+ * check at dispatch, `resubmit`, `set_outlook(reReview)`). Inheriting the stored
+ * hash instead — the old behavior — left the human approving bytes the gate had
+ * never seen: the next dispatch drifted again, and the block message's own
+ * instruction could not be followed. The drift check keeps its teeth because it
+ * compares the doc against THIS approved-at hash: an edit made after approval
+ * still re-arms and blocks.
+ *
+ * `at` is the injected ISO timestamp. Pure — hashing only, no I/O, no clock. A
+ * plan with no `review` block answers `refused` too (there is nothing to bind),
+ * which keeps the function total; index.ts checks that case separately because it
+ * has its own message for it.
+ */
+export function applyApprovalEvidence(plan: Plan, docContent: string | null, at: string): ApprovalOutcome {
+	const current = plan.review;
+	if (!current || docContent === null) return { kind: "refused", review: null, evidence: null, rehashed: false };
+	const contentHash = sha256Hex(docContent);
+	// Re-approving the SAME bytes is a no-op: keep the original approval time and
+	// evidence (a fresh entry every keypress would bury the real lifecycle events).
+	if (current.status === "approved" && current.contentHash === contentHash) {
+		return { kind: "unchanged", review: current, evidence: null, rehashed: false };
+	}
+	const review: PlanReview = {
+		...current,
+		status: "approved",
+		source: "manual",
+		contentHash,
+		approvedAt: at,
+		// approval re-syncs the reviewed@vN indicator (set_outlook bumps plan.version)
+		reviewedVersion: plan.version,
+	};
+	return {
+		kind: "approved",
+		review,
+		rehashed: current.contentHash !== undefined && current.contentHash !== contentHash,
+		evidence: { planId: plan.id, event: "approved", source: "manual", contentHash, at },
+	};
 }
 
 /**

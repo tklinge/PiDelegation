@@ -45,16 +45,17 @@ import {
 	writePrivateFile,
 } from "./plan-store.ts";
 import {
+	applyApprovalEvidence,
 	createEvidenceStore,
 	parsePlanFile,
 	renderPlanReviewMarkdown,
 	sha256Hex,
 	writePlanDoc,
-	type ReviewEvidence,
 } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
 import { capDiffstat, extractReport, gitStatusBlock, recordGitState, runGit, taskGitDelta, runWorker } from "./worker.ts";
+import type { WorkerResult } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
 import {
 	clearPlanWidget,
@@ -159,7 +160,7 @@ export function globalProfileTableSuffix(): string {
 	}
 }
 
-function injectProtocolMessage(pi: ExtensionAPI, ctx: ExtensionContext, plan: Plan): void {
+function injectProtocolMessage(pi: ExtensionAPI, _ctx: ExtensionContext, plan: Plan): void {
 	try {
 		const cfg = loadConfig(plan.repo);
 		const profileTable = renderProfileTable(cfg);
@@ -191,8 +192,11 @@ export interface ResolveWorkerModelCtx {
 }
 
 /**
- * Registry validation for a resolved (model, thinking) pair (RESEARCH.md §4.2):
- * rejects thinking on non-reasoning models and unsupported thinking levels.
+ * Registry validation for a resolved (model, thinking) pair: rejects thinking
+ * on non-reasoning models and unsupported thinking levels. Nothing upstream
+ * checks this — profiles (§11) are user config and §7.1 hands the resolved
+ * pair straight to the worker's `--model`/`--thinking` flags, so a bad
+ * combination would otherwise surface only as a worker that fails silently.
  * Registry miss (unknown model / registry not ready) → warn and pass through.
  */
 function validateModelThinking(
@@ -218,8 +222,11 @@ function validateModelThinking(
 	if (m.reasoning === false) {
 		throw new Error(`'${model}' does not support thinking; omit thinking or pick another profile`);
 	}
-	if (m.thinkingLevelMap && m.thinkingLevelMap[thinking] == null) {
-		const supported = Object.keys(m.thinkingLevelMap).filter((k) => m.thinkingLevelMap[k] != null);
+	// Hoisted: the narrowing on the mutable `m` is not carried into the filter
+	// callback's closure, so `m.thinkingLevelMap[k]` would re-widen there.
+	const levelMap = m.thinkingLevelMap;
+	if (levelMap && levelMap[thinking] == null) {
+		const supported = Object.keys(levelMap).filter((k) => levelMap[k] != null);
 		throw new Error(`'${model}' does not support thinking level '${thinking}'. Supported: ${supported.join(", ")}`);
 	}
 }
@@ -327,30 +334,45 @@ function injectReviewMessage(text: string): void {
 	}
 }
 
-/** Manual approval evidence (/plan key a, /planreview approve). */
+/**
+ * Manual approval (/plan key a, /planreview approve) — the ONE approval path both
+ * channels share, so they cannot drift apart (gotcha 19). All the semantics live
+ * in `applyApprovalEvidence` (review.ts, unit-tested); this is I/O + delivery.
+ *
+ * Approval binds the doc AS IT STANDS: it is re-read and re-hashed here (F8),
+ * because the stored hash is whatever last armed the gate and is unreachable to
+ * the human after a drift re-arm — so approving had to be repeated blindly, or
+ * routed through `resubmit`. An unreadable doc is refused: the gate never opens
+ * on absent bytes.
+ */
 function manualApproveReview(ctx: UiCtx, plan: Plan): void {
 	if (!plan.review) {
 		notifyUser(ctx, "No review state on this plan (reviewGate off or legacy plan).", "info");
 		return;
 	}
-	if (plan.review.status === "approved") {
-		notifyUser(ctx, `Plan ${plan.id} review already approved (${plan.review.approvedAt ?? "earlier"}).`, "info");
+	const outcome = applyApprovalEvidence(plan, readReviewDoc(plan), new Date().toISOString());
+	if (outcome.kind === "refused") {
+		notifyUser(
+			ctx,
+			`Cannot approve plan ${plan.id}: the plan of record (${plan.review.file}) is not readable on disk — the gate stays pending. Restore the doc, then /planreview approve.`,
+			"warning",
+		);
 		return;
 	}
-	plan.review.status = "approved";
-	plan.review.source = "manual";
-	plan.review.approvedAt = new Date().toISOString();
-	plan.review.reviewedVersion = plan.version; // clears the reviewed@vN drift indicator
+	if (outcome.kind === "unchanged") {
+		notifyUser(ctx, `Plan ${plan.id} review already approved (${plan.review.approvedAt ?? "earlier"}) — the plan of record is unchanged.`, "info");
+		return;
+	}
+	plan.review = outcome.review;
 	savePlan(plan);
-	const entry: ReviewEvidence = {
-		planId: plan.id,
-		event: "approved",
-		source: "manual",
-		contentHash: plan.review.contentHash,
-		at: plan.review.approvedAt,
-	};
-	evidenceStore.record(entry);
-	notifyUser(ctx, `Plan ${plan.id} review approved (manual) — dispatch unblocked.`, "info");
+	evidenceStore.record(outcome.evidence);
+	notifyUser(
+		ctx,
+		outcome.rehashed
+			? `Plan ${plan.id} review approved (manual) — the doc had changed since the recorded hash, so the gate now binds the CHANGED plan of record. Dispatch unblocked.`
+			: `Plan ${plan.id} review approved (manual) — dispatch unblocked.`,
+		"info",
+	);
 	// The human approved out-of-band (overlay key a / headless command): tell the
 	// conductor, so a blocked dispatch loop resumes without being asked to retry.
 	injectReviewMessage(`[Review approved] Plan ${plan.id}: the human approved the plan of record (${plan.review.file}). Dispatch the first task.`);
@@ -550,7 +572,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			opts.missionPromptOverride ??
 			buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission, reportCapBytes: cfg.reportCapBytes });
 
-		let result;
+		let result: WorkerResult;
 		try {
 			result = await runWorker({
 				cwd: plan.repo,
@@ -750,7 +772,7 @@ export default function (pi: ExtensionAPI) {
 	// kill + report orphaned workers after a sudden death
 	pi.on("session_start", async (_event, ctx) => {
 		lastUiCtx = ctx as UiCtx;
-		let changed;
+		let changed: Plan[];
 		const orphans: { planId: string; taskId: string; pid: number }[] = [];
 		try {
 			changed = recoverStalePlans(Date.now(), undefined, (info) => orphans.push(info));
@@ -1178,7 +1200,7 @@ function registerTools(pi: ExtensionAPI): void {
 					if (cfg.reviewGate === "hard") {
 						throw new Error(
 							`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) changed after approval — the gate is re-armed (an edited doc is a different doc). ` +
-								`The human must re-approve: /plan (key a) or /planreview approve.`,
+								`The human must re-approve the changed doc — approval binds the doc as it now stands, so read it first: /plan (key a) or /planreview approve.`,
 							);
 						}
 						notifyUser(ctx, `reviewGate advisory: plan ${plan.id}'s plan of record changed after approval — gate re-armed, dispatching anyway.`, "warning");
@@ -1186,6 +1208,12 @@ function registerTools(pi: ExtensionAPI): void {
 				}
 
 			// reject empty/whitespace-only missions at the tool boundary
+			// params arrive straight from the model (pi does not schema-validate
+			// tool args), so mission may be any JSON value: the explicit truthiness
+			// check turns 0/""/null/undefined into this clean tool error, where
+			// `!params.mission?.trim()` would throw a TypeError on a non-string
+			// (e.g. 0 has no .trim). Not an optional-chain site in spirit.
+			// biome-ignore lint/complexity/useOptionalChain: keeps the friendly empty-mission error for non-string model input
 			if (!params.mission || !params.mission.trim()) {
 				throw new Error("dispatch_task: mission is empty — provide a non-empty mission string.");
 			}
@@ -1339,7 +1367,7 @@ function registerTools(pi: ExtensionAPI): void {
 			// expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
 			overlayState.running = running;
 			overlayState.liveTail = [];
-			overlayState.livePath = task.sessionPath;
+			overlayState.livePath = task.sessionPath ?? null;
 			overlayState.livePartial = null;
 			let lastToolLine = "";
 			let lastTailLine = "";
@@ -1617,7 +1645,7 @@ function registerTools(pi: ExtensionAPI): void {
 		promptSnippet: "Show active delegation plan state and recoverable plans",
 		promptGuidelines: ["Use plan_status to re-brief on plan progress or to find recoverable plans after a restart."],
 		parameters: Type.Object({}),
-		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, _params, _signal, _onUpdate, _ctx) {
 			const plan = getActivePlan();
 			const lines: string[] = [];
 			if (plan) {
