@@ -278,13 +278,17 @@ export function resolveWorkerModel(
 
 // ---------------------------------------------------------------- review gate helpers (DESIGN.md §5.5)
 
-/** Absolute path of the plan's review doc (plan-dir copy preferred). */
+/** Absolute path of the plan's review doc (repo doc of record preferred;
+ *  the plan-dir copy is the worker-facing mirror and fallback when the repo
+ *  doc is gone). Approval evidence hashes THIS doc — post-approval edits to
+ *  the repo doc must be visible to `resubmit`/`show`/dispatch re-verification. */
 function reviewDocAbs(plan: Plan): string | null {
 	if (!plan.review) return null;
+	const repoDoc = path.resolve(plan.repo, plan.review.file);
+	if (fs.existsSync(repoDoc)) return repoDoc;
 	const inPlanDir = path.join(planDir(plan.id), "plan.md");
 	if (fs.existsSync(inPlanDir)) return inPlanDir;
-	const rel = path.resolve(plan.repo, plan.review.file);
-	return fs.existsSync(rel) ? rel : null;
+	return null;
 }
 
 function readReviewDoc(plan: Plan): string | null {
@@ -329,6 +333,7 @@ function manualApproveReview(ctx: UiCtx, plan: Plan): void {
 	plan.review.status = "approved";
 	plan.review.source = "manual";
 	plan.review.approvedAt = new Date().toISOString();
+	plan.review.reviewedVersion = plan.version; // clears the reviewed@vN drift indicator
 	savePlan(plan);
 	const entry: ReviewEvidence = {
 		planId: plan.id,
@@ -365,6 +370,12 @@ async function resubmitReview(ctx: UiCtx, plan: Plan): Promise<void> {
 	delete plan.review.feedback;
 	savePlan(plan);
 	evidenceStore.record({ planId: plan.id, event: "pending", contentHash: hash, at: new Date().toISOString() });
+	// keep the worker-facing plan-dir mirror in sync with the doc of record
+	try {
+		atomicWrite(path.join(planDir(plan.id), "plan.md"), content);
+	} catch {
+		/* mirror resync is best-effort */
+	}
 	notifyUser(ctx, `Review re-armed for ${plan.review.file} (doc re-hashed) — the human approves with /plan (key a) or /planreview approve.`, "info");
 }
 
@@ -1143,6 +1154,30 @@ function registerTools(pi: ExtensionAPI): void {
 				notifyUser(ctx, `reviewGate advisory: plan ${plan.id} is still awaiting review — dispatching anyway.`, "warning");
 			}
 
+			// post-approval doc drift (DESIGN §5.5: "an edited doc is a different doc, so
+			// a drifted plan cannot inherit an older approval"): re-verify the doc of
+			// record's hash against the approval evidence on every dispatch.
+			if (plan.review && plan.review.status === "approved" && plan.review.contentHash) {
+				const docNow = readReviewDoc(plan);
+				const nowHash = docNow === null ? null : sha256Hex(docNow);
+				if (nowHash !== null && nowHash !== plan.review.contentHash) {
+					plan.review.status = "pending";
+					plan.review.contentHash = nowHash;
+					delete plan.review.source;
+					delete plan.review.approvedAt;
+					delete plan.review.feedback;
+					savePlan(plan);
+					evidenceStore.record({ planId: plan.id, event: "pending", contentHash: nowHash, at: new Date().toISOString() });
+					if (cfg.reviewGate === "hard") {
+						throw new Error(
+							`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) changed after approval — the gate is re-armed (an edited doc is a different doc). ` +
+								`The human must re-approve: /plan (key a) or /planreview approve.`,
+							);
+						}
+						notifyUser(ctx, `reviewGate advisory: plan ${plan.id}'s plan of record changed after approval — gate re-armed, dispatching anyway.`, "warning");
+					}
+				}
+
 			// reject empty/whitespace-only missions at the tool boundary
 			if (!params.mission || !params.mission.trim()) {
 				throw new Error("dispatch_task: mission is empty — provide a non-empty mission string.");
@@ -1450,6 +1485,10 @@ function registerTools(pi: ExtensionAPI): void {
 			// state instead of clobbering its fields with this entry snapshot.
 			const savedOutlook = savePlanMerged(plan.id, (p) => {
 				p.outlook = [...params.titles];
+				// Every outlook change is a plan-of-record mutation: bump the version so
+				// the reviewed@vN indicator (status/overlay) is real; approval re-sets
+				// reviewedVersion, so drift clears exactly on re-approval (DESIGN §9.1).
+				p.version = (Number.isFinite(p.version) ? p.version : 1) + 1;
 			});
 			plan.outlook = [...params.titles]; // keep the entry snapshot in sync (widget + nextStepNudge below)
 			if (!savedOutlook) setOutlook(plan, params.titles); // legacy: disk plan missing/corrupt → snapshot save (old behavior)

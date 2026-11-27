@@ -206,7 +206,12 @@ when a doc hash was already approved this session):
 
 - **Approval is a hash.** `plan.review = { status, file, contentHash, reviewedVersion }`;
   `dispatch_task` throws while `status === "pending"`. An edited doc is a different doc,
-  so a drifted plan cannot inherit an older approval.
+  so a drifted plan cannot inherit an older approval — the doc of record's hash is
+  re-verified **on every `dispatch_task`**: drift re-arms the gate (hard mode blocks
+  with a clear error; advisory warns and proceeds). `/planreview show|resubmit` hash the
+  repo doc of record (`plan.review.file`; the plan-dir `plan.md` is the worker-facing
+  mirror and only a fallback when the repo doc is gone) and `resubmit` re-syncs that
+  mirror from the doc of record.
 - **Evidence:** every transition is recorded in a session-scoped evidence store
   (`appendEntry`-persisted) as `{planId, event, source, contentHash, at}`. A prior
   approval for the **same doc hash** satisfies the gate immediately (a restarted plan
@@ -561,7 +566,9 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
 - **Hint line:** `↑/↓ select · r report · m mission · l live · p plan · g goal · esc
   close`; while a review is pending: `… a approve`.
 - **Review line:** one line under the plan header — status, source, doc, and version
-  delta (`reviewed@v3, now v4`). `a` approves manually with inline confirm (manual
+  delta (`reviewed@v3, now v4`; `plan.version` bumps on every `set_outlook`, and
+  approval sets `reviewedVersion` so the drift marker clears exactly on re-approval).
+  `a` approves manually with inline confirm (manual
   evidence; headless sessions use `/planreview approve`); `o` opens the selected task
   report / mission / plan of record / final report use the built-in pagers (`r`
   report, `m` mission, `p` plan, `g` goal). Review outcomes arrive as **real user

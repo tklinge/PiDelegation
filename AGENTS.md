@@ -166,9 +166,14 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
     press → `manualApproveReview`) or `/planreview approve`, and both record the
     same evidence, so keep them equivalent. Approval calls `injectReviewMessage`
     — without that the conductor sits idle after a human approves, because nothing
-    else tells it the gate opened. Doc drift is detected by hash (`/planreview
-    resubmit` re-hashes and re-arms); `set_outlook(reReview: true)` is the
-    conductor-facing path. An earlier revision bridged a third-party browser review
+    else tells it the gate opened. Doc drift is detected by hash: `dispatch_task`
+    re-verifies the doc of record (`plan.review.file`, repo-relative — NOT the
+    plan-dir mirror) against the approval evidence on every dispatch and re-arms
+    the gate on drift (hard blocks, advisory warns); `/planreview resubmit`
+    re-hashes the repo doc and re-syncs the plan-dir mirror; `set_outlook(reReview:
+    true)` is the conductor-facing re-arm path. `set_outlook` bumps `plan.version`
+    so the `reviewed@vN, now vM` indicator is real (approval re-syncs
+    `reviewedVersion`). An earlier revision bridged a third-party browser review
     UI over pi's event bus; that was removed because the oversight path must not
     depend on a package whose event contract we do not control — don't reintroduce
     that shape (no `pi.events.emit` round-trips for the gate).

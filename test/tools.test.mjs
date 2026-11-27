@@ -3171,6 +3171,75 @@ section("t2-review-gate");
 		readPlan(gatePlanId).review.status === "approved" && readPlan(gatePlanId).review.source === "manual",
 		JSON.stringify(readPlan(gatePlanId).review),
 	);
+
+	// ND-4a: /planreview resubmit hashes the REPO doc of record (not the frozen
+	// plan-dir copy) and re-syncs the worker-facing mirror
+	const repoDocPath = path.join(scratchRepo, readPlan(gatePlanId).review.file);
+	const hashBefore = readPlan(gatePlanId).review.contentHash;
+	fs.appendFileSync(repoDocPath, "\nPost-approval human edit.\n");
+	await commands.planreview.handler("resubmit", fakeCtx);
+	const afterResubmit = readPlan(gatePlanId).review;
+	check(
+		"gate-resubmit-hashes-repo-doc",
+		afterResubmit.status === "pending" && (afterResubmit.contentHash ?? "") !== hashBefore,
+		`${String(afterResubmit.contentHash).slice(0, 12)} vs ${String(hashBefore).slice(0, 12)}`,
+	);
+	check(
+		"gate-resubmit-resyncs-mirror",
+		fs.readFileSync(path.join(tmpHome, ".pi", "plans", gatePlanId, "plan.md"), "utf8") === fs.readFileSync(repoDocPath, "utf8"),
+		"plan-dir mirror diverges from the doc of record",
+	);
+	await commands.planreview.handler("approve", fakeCtx);
+
+	// ND-4b: post-approval drift is caught at dispatch — hard mode re-arms the
+	// gate (an edited doc is a different doc, DESIGN §5.5) and blocks
+	const tasksBeforeDrift = readPlan(gatePlanId).tasks.length;
+	fs.appendFileSync(repoDocPath, "\nDrift after approval.\n");
+	gateErr = null;
+	try {
+		await tools.dispatch_task.execute("tg3b", { mission: "drifted plan" }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		gateErr = e.message;
+	}
+	const driftPlan = readPlan(gatePlanId);
+	check(
+		"gate-drift-rearms-at-dispatch",
+		/dispatch_task blocked.*changed after approval/.test(gateErr ?? "") &&
+			driftPlan.review.status === "pending" &&
+			driftPlan.review.approvedAt === undefined &&
+			driftPlan.tasks.length === tasksBeforeDrift,
+		gateErr ?? JSON.stringify(driftPlan.review),
+	);
+	// re-approving the drifted doc opens the gate again
+	await commands.planreview.handler("approve", fakeCtx);
+	gateErr = null;
+	try {
+		await tools.dispatch_task.execute("tg3c", { mission: "re-approved" }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		gateErr = e.message;
+	}
+	check("gate-dispatch-after-drift-reapprove", gateErr === null, gateErr ?? "");
+
+	// ND-5: set_outlook bumps plan.version (drift indicator becomes real);
+	// Tier-1 re-review + approval re-syncs reviewedVersion and clears the drift
+	const versionBefore = readPlan(gatePlanId).version;
+	await tools.set_outlook.execute("tg8", { titles: ["G1", "G2 (added)"] }, new AbortController().signal, () => {}, fakeCtx);
+	const vPlan = readPlan(gatePlanId);
+	check("outlook-bumps-version", vPlan.version === versionBefore + 1, `v${versionBefore} -> v${vPlan.version}`);
+	check(
+		"outlook-shows-review-drift",
+		vPlan.review.status === "approved" && vPlan.review.reviewedVersion < vPlan.version,
+		`reviewed@v${vPlan.review.reviewedVersion} vs v${vPlan.version}`,
+	);
+	await tools.set_outlook.execute("tg9", { titles: ["G1", "G2 (added)"], reReview: true }, new AbortController().signal, () => {}, fakeCtx);
+	check("tier1-rereview-rearms", readPlan(gatePlanId).review.status === "pending", JSON.stringify(readPlan(gatePlanId).review));
+	await commands.planreview.handler("approve", fakeCtx);
+	const syncedPlan = readPlan(gatePlanId);
+	check(
+		"approve-syncs-reviewed-version",
+		syncedPlan.review.reviewedVersion === syncedPlan.version,
+		`reviewed@v${syncedPlan.review.reviewedVersion} vs v${syncedPlan.version}`,
+	);
 	await tools.complete_plan.execute("tg6", { summary: "Gate drill complete." }, new AbortController().signal, () => {}, fakeCtx);
 
 	// advisory: dispatch proceeds, the human is only notified
