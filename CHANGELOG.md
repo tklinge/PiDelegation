@@ -77,6 +77,24 @@ Found by running the extension against this repo with itself in charge.
   protect was thrown away, and its marker embedded a newline. Single-line text is now
   capped middle-out by code-point walk (never splits a surrogate pair); only a budget too
   small for any head+tail cut falls back to the head cut.
+- **The conductor had no operational guidance** (dogfood item 8) — the three operator
+  mistakes of the dogfood plan each traced to a fact that existed nowhere a conductor
+  would read it. New **`CONDUCTING.md`** (ships in the tarball, linked from README and
+  AGENTS.md): sizing table (mechanical edit 15–25 turns · code+tests 40–60 ·
+  code+tests+verification 90–130 · split anything past 130), *task ids are dispatch
+  order* (why a Tier-1 scope change makes doc numbers and `tN` diverge, and what to
+  re-read before dispatching), the resume-vs-re-run rule, the verify pattern with a
+  copyable mission template (`verifies=` + `cumulative.diff` + the repo's gate),
+  hand-off/attachment etiquette, and a failure playbook keyed to the exact result lines
+  (`over budget`, `over turns` + `⚠ NO REPORT`, `Digest (derived)`, `changed files:
+  none`, `loop_detected`, `spawn_failed`, orphaned `running`). Also: a terse **Operating
+  discipline** bullet in the injected protocol (`conductor.ts`) — measured cost +~290
+  tokens on a ~1.57k-token block, documented in §8.2 along with the fact that the old
+  "~700–800 tokens" figure understated it; and the operational numbers moved into the
+  tool descriptions an operator actually reads mid-task (`maxTurns` now states the
+  default, the sizing bands and what a cut-off task is recorded as; `resumeTaskId` says
+  it carries the worker's session and when that is the right move; `attachReports`
+  already stated the cap and the path alternative).
 - **Independent verification had no cheap entry point** (dogfood item 4, revised per the
   owner's steer: criteria stay the conductor's). A verify worker had to re-derive the
   plan's state from raw git, so the operator re-ran `npm run check` ~8 times instead.

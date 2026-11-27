@@ -15,9 +15,11 @@ import { kNotation } from "./config.ts";
 
 export const PROTOCOL_CUSTOM_TYPE = "delegation-protocol";
 
-/** The conductor protocol (~700-800 tokens incl. profile table, DESIGN.md §8.2). `globalBudget` is the
- * configured (repo-merged) context budget — rendered into the budget bullet
- * instead of a hard-coded default. */
+/** The conductor protocol — ~6.3k chars with a 4-profile table substituted (≈1.6k tokens;
+ * measured, see DESIGN.md §8.2 — it rides every request of an active plan, so grow it only
+ * for a line that prevents a measured failure; long form lives in CONDUCTING.md).
+ * `globalBudget` is the configured (repo-merged) context budget — rendered into the budget
+ * bullet instead of a hard-coded default. */
 export function conductorProtocolText(plan: Plan, profileTable?: string, globalBudget?: number): string {
 	const budget = typeof globalBudget === "number" && Number.isFinite(globalBudget) && globalBudget > 0 ? globalBudget : DEFAULT_CONFIG.contextBudgetTokens;
 	return `Delegation protocol — plan ${plan.id} is ACTIVE.
@@ -34,6 +36,7 @@ Loop (one decision at a time):
 - Scout: dispatch_scout runs one self-contained research worker in a scratch plan (no plan required; advisory result; the scratch plan completes itself). Use it for quick lookups that would bloat your context; it never touches the active plan.
 - Mid-plan changes (two tiers): Tier 1 — the approach still holds but the scope changed: update the plan of record file FIRST, then set_outlook(reReview: true) re-opens the gate; further dispatch waits for re-approval. Tier 2 — the approach itself is infeasible (especially if completed work would be invalidated): complete_plan(superseded: true, reason, successorPlanFile?) then start_plan(planFile=<revised doc>) — a fresh plan and a fresh review cycle; its missions may reference the predecessor's reports by path.
 - Outlook duty: keep outlook items substantive — each with a profile and a 1-3 sentence detail; pre-draft mission for non-trivial items so the user can read the intended plan in the /plan view. At dispatch, REUSE/ADAPT the item's pre-drafted mission rather than silently diverging from what the user read.
+- Operating discipline (what cost real time in the run this tool was built on): SIZE every task — set maxTurns and, for big tasks, contextBudgetTokens deliberately; the defaults (120 turns, the budget above) cover a multi-step task that also verifies its own work, while a mechanical edit needs ~15–25 turns and code+tests+verification often 90–130. A result marked over turns / NO REPORT has NO conclusion: verify with git and resume or re-dispatch narrower. Before believing a green-sounding digest, run the repo's own gate; trust 'git status' / 'git diff' over any summary field (a task's changed-files list is a delta against a baseline that may already be dirty). Prefer report PATHS over attachments — workers read files. After any Tier-1 scope change: edit the doc → set_outlook(reReview: true) → re-read plan_status; task ids are DISPATCH ORDER, outlook positions are editorial, so they diverge once you drop or reorder items. Resume when the worker's own context is what you need; re-run fresh when the MISSION was wrong.
 1. dispatch_task runs ONE worker at a time (serial). Missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters to the next task.
 2. After each dispatch result, decide: dispatch the next task / set_outlook when reality diverges / ask the user / complete_plan.
 3. Don't do planned work yourself — a dispatched mission's work belongs to the worker (you may read files and run checks only to VERIFY results). Out-of-plan or trivial work — a one-line edit, a quick lookup — you may handle directly.

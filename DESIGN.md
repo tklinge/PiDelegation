@@ -548,9 +548,25 @@ Tool descriptions + `promptGuidelines` teach the conductor the loop. Long-runnin
 
 While a plan is active, the extension ensures one persistent custom message
 (`customType: "delegation-protocol"`, display off) exists in the session; it is
-re-injected if compaction removes it (checked in `before_agent_start`). Content (~700–800
-tokens including the profile table):
+re-injected if compaction removes it (checked in `before_agent_start`).
 
+**Size (measured, not estimated — this text rides every request of an active plan):**
+~5.1k chars without the Operating-discipline block, **~6.3k chars with it**, with a
+4-profile table substituted (≈1.28k → ≈1.57k tokens at 4 chars/token; the real tokenizer
+counts near that). The **Operating discipline** bullet added ~1.15k chars (~290 tokens)
+— justified only because each line prevents a failure that cost real minutes in the
+dogfood plan (defaults accepted blindly, a `done (over turns)` digest believed, an
+attach-budget rejection, doc-vs-id drift after a Tier-1 change). Full operator detail
+lives in `CONDUCTING.md`, which is NOT injected. (The older claim of "~700–800 tokens"
+was measured against a shorter text and understated the block; do not trust it, measure:
+build `conductorProtocolText()` with a substituted profile table and divide by 4.)
+
+- **Operating discipline** (added after the dogfood plan; terse because it rides every
+  request): size both budgets per task and say what "large" means here; an
+  over-turns/NO-RESULT-without-report is not a conclusion; verify with the repo's own gate
+  and prefer `git status`/`git diff` over any summary field; prefer report paths over
+  attachments; after a Tier-1 change re-read `plan_status` (ids are dispatch order, doc
+  numbers are editorial); resume vs re-run rule. Long form: `CONDUCTING.md`.
 - **Pick a profile per task by nature of the work** (when profiles are configured):
   the default profile suits most work; escalate to a heavier profile only for
   genuinely design/architecture/judgment-heavy tasks.

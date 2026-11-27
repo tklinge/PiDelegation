@@ -204,6 +204,10 @@ and what we deliberately do *not* treat as one, is in
 - [`SECURITY.md`](./SECURITY.md) — the oversight-vs-containment distinction, what
   is not treated as a vulnerability, how to report one, and the pre-1.0 support
   policy.
+- [`CONDUCTING.md`](./CONDUCTING.md) — operator notes for the conductor session:
+  task sizing, why ids are dispatch order, resume-vs-re-run, how to verify a worker
+  cheaply (`cumulative.diff` + the verify convention), hand-off etiquette, and a
+  failure playbook keyed to the result lines.
 - Maintainer checkouts also carry a research archive
   (`local/RESEARCH.md`) — gitignored, not shipped in a public clone, and
   therefore never cited from shipped code or docs.

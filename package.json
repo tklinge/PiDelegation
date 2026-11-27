@@ -40,6 +40,7 @@
     ".pi/extensions/delegation",
     ".pi/delegation.example.json",
     "README.md",
+    "CONDUCTING.md",
     "DESIGN.md",
     "AGENTS.md",
     "SECURITY.md",

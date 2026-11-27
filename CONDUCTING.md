@@ -1,0 +1,143 @@
+# Conducting a plan
+
+Operator notes for the **conductor** session — the one that owns the plan and dispatches
+workers. Design and rationale: `DESIGN.md` (§7.4 verification, §8.2 protocol, §5.5 review
+gate). This file is about *running* a plan without shooting yourself; it was written after
+a plan that shot itself three times (`DOGFOODING` report, plan `20261126-214654`).
+
+The short version: **the tool reports what it observed, not what is true.** Every summary
+field is a hint. Your own `git status`, the repo's own gate, and the task's report file on
+disk are the evidence.
+
+## Sizing
+
+Set both budgets per task; do not accept the defaults reflexively. `maxTurns` default is
+**120**, `contextBudgetTokens` default comes from config (131072 unless the repo or a
+profile says otherwise; the worker is nudged at 75% and stops gracefully above the
+ceiling).
+
+Observed on this repo's own dogfood plan (local model, ~15–30s for a trivial task):
+
+| Task shape | Turns | Notes |
+|---|---|---|
+| Scan / read-only research | 5–15 | usually better as `dispatch_scout` |
+| Mechanical edit (rename, add a field, config key) | 15–25 | |
+| Code + its tests, one file or two | 40–60 | |
+| Code + tests + run the repo gate + fix fallout | 90–130 | three such tasks here needed ~90–130 |
+| Cross-cutting refactor with verification | 130+ | split it instead |
+
+The context budget, not the turn cap, is the real cost governor: a 120-turn ceiling that
+the context ceiling reaches first is harmless, while a turn cap that bites mid-work
+destroys the report (§Failure playbook). If you cannot tell how big a task is, make the
+mission narrower rather than raising the cap.
+
+**Every user message at a decision point is weighed, not obeyed**: substantial direction
+goes into the next mission or the outlook; trivial or off-plan asks you may handle
+directly and note it.
+
+## Task ids are dispatch order
+
+`nextTaskId` assigns `t1, t2, …` **in the order tasks are dispatched** — never by outlook
+position. Drop or reorder an outlook item mid-plan (a Tier-1 scope change) and the doc's
+numbered list and the engine's ids diverge permanently: the doc said "Task 4" while the
+engine said `t5`.
+
+So: after any Tier-1 change, edit the plan doc → `set_outlook(reReview: true)` →
+re-read `plan_status` **before** dispatching, and refer to tasks by engine id
+(`t5`), not by document position. Doc numbers are editorial; `tN` is the truth.
+
+## Resume or re-run
+
+- **Resume** (`resumeTaskId="t7"`) when the worker's own context is what you need: it
+  explored for 80 turns, hit the cap or the budget, and re-deriving that state would cost
+  the same again. The worker keeps its session and gets a WORKING STATE block
+  (`prompts.ts resumePreambleLine`) with its last output and the git state — and, if the
+  previous run was cut off without a report, an explicit warning that no handoff exists.
+- **Re-run fresh** when the *mission* was wrong: a misunderstood scope, a missing
+  constraint, a bad approach. Resuming a misunderstandings does not improve it.
+- A `done` task is not resumable (the guard rejects it) — except one that ended
+  `overBudget` or `overTurns`, which are both resumable with a fresh budget.
+
+## Verifying a worker's result
+
+A digest is a claim. Check it with the repo's own gates — for this repo,
+`npm run check` (typecheck → lint → five suites → load check), and the crash drills only
+when a worker touched worker/transport stop paths.
+
+Do **not** trust the summary field alone:
+
+- `changed files:` is a content-based **delta** against the task's baseline. When it is
+  empty and `preDirtyCount > 0` it means *"this task changed nothing"*, not *"git shows
+  nothing"* — the tree may be dirty from earlier tasks (workers never commit, so a dirty
+  baseline is the normal state). If it says `unknown — … verify with git`, verify with git.
+- `✓ done` + `⚠ NO REPORT (cut off)` means there is **no conclusion** (§Failure playbook).
+- `Digest (derived)` means the worker never wrote the report format; the text is its last
+  words, not a summary.
+
+To verify **cheaply**, dispatch a verify task instead of doing it yourself:
+
+```
+dispatch_task(
+  mission="VERIFY, DO NOT FIX. Read ~/.pi/plans/<id>/cumulative.diff (and cumulative.stat.txt
+           for untracked paths). Run `npm run check` in <repo>. For each file in the diff,
+           read the change and judge it against t7's mission: <criteria>. Report: what you
+           ran, what you saw, verdict per criterion, and anything you would not merge.",
+  verifies="t7",
+  title="Verify t7",
+)
+```
+
+The plan's `cumulative.diff` is the whole plan's working-tree delta vs where the plan
+started, rewritten after every task (`DESIGN.md §7.4`); `verifies="t7"` records the
+relationship so `/plan`, `plan_status` and `final-report.md` show "t7 … verified by t9".
+Nothing in the engine enforces "do not fix" — say it in the mission, and give the verifier
+a mission whose success condition is a *judgement*, not an edit. If the verifier reports
+a defect, dispatch a fix task; do not fix it yourself unless it is a one-liner (then note
+it in the outlook).
+
+Before `complete_plan`: read the cumulative diff yourself (`git diff <plan baseline>`),
+run the gate, and resolve or explicitly defer **every** task's `Needs Decision` item —
+`complete_plan` aggregates them, so a skipped one is visible in the final report.
+
+## Hand-offs and attachments
+
+- Put hand-off content **in the report**, in a section (`## Open Issues / Needs Decision`
+  or a final bullet of `## Summary`). Reports are capped on disk at `reportCapBytes`
+  **middle-out** — head and tail kept, the elided middle named in the marker — so the
+  tail survives, but a 40-line wall of prose in the middle will not.
+- Prefer report **paths** over `attachReports` beyond a couple of reports: the total
+  attach budget is `maxAttachedReportBytes` (~32 KB) and exceeding it *rejects the
+  dispatch*, wasting the mission you just composed. A worker can read
+  `~/.pi/plans/<id>/tasks/<id>/report.md` itself; that scales to a long plan.
+- The mission is the worker's only reliable input at turn 0. Anything you know that can
+  change the outcome — "biome's `useOptionalChain` autofix is unsafe, do not apply it
+  blindly" — belongs in the mission, not in a later steer.
+
+## Failure playbook
+
+| Result | What it means | Move |
+|---|---|---|
+| `✗ failed (context_budget_exceeded)` | hit the hard ceiling, partial report | re-dispatch with `contextBudgetTokens` **+50–100k** AND a narrower mission — never the same budget unchanged; resume only if its exploration was good |
+| `✓ done (over budget)` | finished above the ceiling | accept, or resume for the last mile with a bigger ceiling |
+| `✓ done (over turns)` | cap reached, handoff attempted | if `⚠ NO REPORT` → no conclusion: check `git diff`, then resume (fresh turn budget) or re-dispatch narrower. `no report: interrupted at turn N of M` in the digest is the executor's record, not the worker's claim |
+| `Digest (derived — worker omitted ### Digest)` | it stopped without writing the format | treat as unverified; check the report file on disk |
+| `changed files: none` with a dirty tree | this task genuinely changed nothing (or the delta is `unknown`) | read the report; verify with git |
+| `✗ failed (loop_detected)` | ≥5 identical consecutive tool calls | the mission let it wander: sharpen the target and the stop condition |
+| `↷ cancelled (aborted)` | you Esc'd it | resume if its partial report has usable work |
+| `spawn_failed` | the worker could not start | model/profile/endpoint problem, not a task problem |
+| task left `running` after a crash | orphaned executor | the startup recovery scan interrupts it after the 30s heartbeat grace (`plan_status` shows it); re-dispatch or resume |
+
+## What the plan doc is for
+
+The doc of record (`.pi/plan-review/<id>.md`, mirrored into the plan dir) is what the human
+approves; `dispatch_task` stays blocked while its review is pending, and drift after
+approval re-arms the gate at the next dispatch. Consequences:
+
+- Put the intent **in the doc**, not only in chat: outlook items with `detail` and a
+  pre-drafted `mission` render into it (mission capped middle-out at 2 KiB), so what the
+  human approves is what the worker will be told.
+- When they ask for changes: targeted edits to the doc, then `/planreview resubmit` (or
+  `set_outlook(reReview: true)` if the scope moved). Do not rewrite an approved doc wholesale.
+- A resubmit re-arms the gate on the doc's **new** hash; approving binds the bytes that
+  exist at approval time. Formatting-only repair of an approved doc still needs a
+  resubmit + re-approval — that is intended, not a papercut to work around.

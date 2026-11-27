@@ -13,8 +13,11 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
 - `scripts/typecheck.mjs` — links the installed pi's types into
   `node_modules/` for `npm run typecheck` (repo-only, like `test/`).
 - `tsconfig.json`, `biome.json` — the two check configs (no build step).
-- `README.md`, `DESIGN.md`, `AGENTS.md`, `CHANGELOG.md`, `RELEASING.md` —
-  docs (all five ship in the tarball). `package.json` is the npm/pi package
+- `README.md`, `DESIGN.md`, `AGENTS.md`, `CONDUCTING.md`, `CHANGELOG.md`,
+  `RELEASING.md`, `SECURITY.md` — docs (all ship in the tarball; `package.json`
+  `files`). `CONDUCTING.md` is operator guidance for a conductor session (task
+  sizing, resume-vs-re-run, the verify pattern, failure playbook) — read it
+  before running a plan in this repo. `package.json` is the npm/pi package
   manifest: `pi` manifest key, `files` allowlist, scripts (checks only —
   there is still no build step) and pinned devDependencies.
   `package-lock.json` is committed for `npm ci` and excluded from the
@@ -100,7 +103,11 @@ checks — an npm user installs pi plus the extension, nothing else.
 
 - `npm run check` — the whole battery in one command: typecheck → lint → the
   five suites → load check. This is the gate; run it after every change and
-  after every pi upgrade.
+  after every pi upgrade. It is also **the conductor's verification command**: a
+  dispatched task is not believed green until this passes over the worktree the
+  worker left (`CONDUCTING.md` → "Verifying a worker's result"). Give a verify
+  worker exactly two things in its mission: this command, and
+  `~/.pi/plans/<id>/cumulative.diff` (the plan's whole working-tree delta).
 - `npm test` — the five no-LLM suites in order (guards, tools, review,
   transcript, overlay), each still runnable standalone as
   `node test/<suite>.test.mjs`. This + the load check is the pi-compatibility
