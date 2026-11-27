@@ -623,6 +623,21 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
 - The executor records, per task: `preSha`, post-task `git status --porcelain` summary,
   `changedFiles`, and a short diffstat — standardized "what did this task do" bookkeeping,
   fully recoverable after interruption. Non-git repo → fields omitted, plan still works.
+- **`changedFiles` is a content-based delta** (`taskFileDelta`, `worker.ts`), not a
+  porcelain-path diff. Path-presence comparison silently reported **nothing** for a file that
+  was already dirty at task start and got rewritten by the worker — and since workers never
+  commit, a dirty baseline is the normal state of a multi-task plan, not an edge case (4 of 10
+  tasks in the dogfood plan printed `changed files: none` for real edits). So each dirty path
+  is content-hashed (`git hash-object --no-filters`, read-only, no stash, no worktree
+  mutation) in both snapshots: newly dirty → this task; dirty in both with different bytes →
+  this task, flagged `alsoTouchedBefore`; dirty in both, byte-identical → NOT this task
+  (`untouchedCarryover`); dirty before and clean after → the task reverted it; HEAD moved
+  between snapshots → `git diff <preSha> <postSha>` names it (a worker that committed is not
+  invisible). `preDirtyCount` on the task record qualifies an empty list — `[]` with a dirty
+  baseline means "this task changed nothing", never "git shows nothing" — and
+  `changedFilesSummary()` renders that distinction into the dispatch result, the plan doc and
+  the overlay instead of a bare `none`. If hashing is ever unavailable the delta degrades to
+  path presence and stamps itself `changedFilesUnverified`.
 - **The conductor decides commits** (it has normal bash): commit when a task's work
   stands alone; leave WIP dirty. The next dispatch's WORKING STATE preamble tells the
   next worker about uncommitted changes, so dirty trees are a supported, communicated

@@ -54,7 +54,7 @@ import {
 } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
-import { capDiffstat, extractReport, gitStatusBlock, recordGitState, runGit, taskGitDelta, runWorker } from "./worker.ts";
+import { capDiffstat, changedFilesSummary, extractReport, gitStatusBlock, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
 import type { WorkerResult } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
 import {
@@ -541,6 +541,10 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		failureReason: null,
 		startedAt: task.startedAt ?? now(),
 		preSha: preGit?.preSha,
+		// recorded up front (not only at the end) so an interrupted task's
+		// recovery-path changedFiles — which is HEAD-based and therefore includes
+		// whatever the baseline already carried — is qualified too
+		preDirtyCount: preGit?.changedFiles.length || undefined,
 		// executor liveness stamp: refreshed every 10s while the worker runs so
 		// the startup recovery scan can tell a live executor from a crashed one
 		heartbeatAt: now(),
@@ -627,6 +631,8 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		// one post-worker git snapshot, shared by the failure report and the task
 		// record so they always agree (DESIGN.md §5.2)
 		const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
+		const delta =
+			preGit?.isGit && postGit?.isGit ? taskFileDelta(preGit, postGit, plan.repo) : null;
 
 		let reportText = extracted.report;
 		if (failed) {
@@ -681,11 +687,14 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			reportPath: reportFile,
 			sessionPath: sessionFile,
 			dirtyAfter: postGit?.dirty,
-			// changedFiles = what THIS task did (per-task delta: post minus pre, DESIGN.md
-			// §10); dirtyAfter/postSha stay whole-tree state. Falls back to the whole
-			// dirty tree when there is no usable pre snapshot.
-			changedFiles:
-				preGit?.isGit && postGit?.isGit ? taskGitDelta(preGit, postGit) : postGit?.changedFiles,
+			// changedFiles = what THIS task did, by CONTENT (DESIGN.md §10): a file that was
+			// already dirty at task start and got rewritten by the worker counts, and a dirty
+			// file the worker never touched does not. preDirtyCount qualifies an empty list so
+			// "the worker changed nothing" can never read as "git shows nothing"; dirtyAfter /
+			// postSha stay whole-tree state. Without a usable pre snapshot: whole dirty tree.
+			changedFiles: delta?.touched ?? postGit?.changedFiles,
+			preDirtyCount: delta ? delta.preDirtyCount || undefined : undefined,
+			changedFilesUnverified: delta?.unverified || undefined,
 			postSha: postGit?.preSha,
 			peakContextTokens: result.peakContextTokens,
 			turns: result.turns,
@@ -738,7 +747,7 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	const lines: string[] = [];
 	lines.push(`${icon} ${t.id} "${t.title}" — ${t.status}${t.overBudget ? " (over budget)" : t.overTurns ? " (over turns)" : t.failureReason ? ` (${t.failureReason})` : ""}`);
 	if (t.digest) lines.push(`Digest${t.digestDerived ? " (derived — worker omitted `### Digest`)" : ""}:\n${t.digest}`);
-	lines.push(`changed files: ${t.changedFiles?.length ? t.changedFiles.join(", ") : "none"}`);
+	lines.push(`changed files: ${changedFilesSummary(t)}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
 	if (t.reportPath) lines.push(`report: ${t.reportPath}`);
 	// resume hint only when the resume guard (IS_RESUMABLE_TASK) will accept it —
@@ -1461,6 +1470,8 @@ function registerTools(pi: ExtensionAPI): void {
 					digest: doneTask.digest,
 					digestDerived: doneTask.digestDerived,
 					changedFiles: doneTask.changedFiles,
+					preDirtyCount: doneTask.preDirtyCount,
+					changedFilesUnverified: doneTask.changedFilesUnverified,
 					turns: doneTask.turns,
 					peakContextTokens: doneTask.peakContextTokens,
 					usage: doneTask.usage,

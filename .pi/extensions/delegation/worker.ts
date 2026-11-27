@@ -949,7 +949,22 @@ export interface GitState {
 	/** porcelain lines, capped. */
 	statusLines: string[];
 	changedFiles: string[];
+	/**
+	 * Working-tree content hash per dirty path (`git hash-object --no-filters`,
+	 * raw bytes, nothing written to the object DB), keyed by the destination path
+	 * of a rename. Snapshot-only — never persisted into plan.json. This is what
+	 * makes the per-task delta content-based instead of path-presence-based:
+	 * a path that was already dirty and is byte-identical afterwards was NOT
+	 * touched by this task, and one whose bytes changed was, no matter which
+	 * state it started in (DESIGN.md §10, dogfood item 5).
+	 * Absent/empty when hashing was impossible → the delta degrades to path
+	 * presence and marks itself unverified.
+	 */
+	contentHashes?: Record<string, string>;
 }
+
+/** Marker hash for a dirty path that has no readable file (deleted). */
+const ABSENT_HASH = "<absent>";
 
 /** Run one git command, capturing stdout; null on any error (incl. non-repo). */
 export function runGit(cwd: string, args: string[]): string | null {
@@ -973,15 +988,59 @@ export function recordGitState(repo: string, maxLines = 50): GitState {
 	const sha = runGit(repo, ["rev-parse", "HEAD"])?.trim();
 	const porcelain = runGit(repo, ["status", "--porcelain=v1"]) ?? "";
 	const lines = porcelain.split("\n").filter(Boolean);
+	const changedFiles = lines
+		.map((l) => (l.length >= 4 ? l.slice(3) : l))
+		.slice(0, 200);
 	return {
 		isGit: true,
 		preSha: sha,
 		dirty: lines.length > 0,
 		statusLines: lines.slice(0, maxLines),
-		changedFiles: lines
-			.map((l) => (l.length >= 4 ? l.slice(3) : l))
-			.slice(0, 200),
+		changedFiles,
+		contentHashes: hashWorkingTreePaths(repo, changedFiles),
 	};
+}
+
+/**
+ * Content hashes for `paths` (rename lines hashed by destination), one batch
+ * `git hash-object --stdin-paths` call. A count mismatch (a path name containing
+ * a newline, a path that vanished mid-call) yields {} rather than a partial,
+ * positionally-paired map — a wrong pairing would silently misreport a delta.
+ */
+export function hashWorkingTreePaths(repo: string, paths: string[], maxPaths = 200): Record<string, string> {
+	const dest = (p: string) => (p.includes(" -> ") ? p.slice(p.lastIndexOf(" -> ") + 4) : p);
+	const targets = paths.map(dest).slice(0, maxPaths);
+	if (targets.length === 0) return {};
+	const out: Record<string, string> = {};
+	const onDisk: string[] = [];
+	for (const p of targets) {
+		let isFile = false;
+		try {
+			isFile = fs.statSync(path.join(repo, p)).isFile();
+		} catch {
+			isFile = false;
+		}
+		if (isFile) onDisk.push(p);
+		else out[p] = ABSENT_HASH;
+	}
+	if (onDisk.length === 0) return out;
+	try {
+		const stdout = execFileSync("git", ["hash-object", "--no-filters", "--stdin-paths"], {
+			cwd: repo,
+			encoding: "utf8",
+			input: `${onDisk.join("\n")}\n`,
+			timeout: 10_000,
+			stdio: ["pipe", "pipe", "ignore"],
+		}) as string;
+		const hashes = stdout.split("\n").filter(Boolean);
+		if (hashes.length !== onDisk.length) return out; // unusable pairing → degrade
+		onDisk.forEach((p, i) => {
+			out[p] = hashes[i];
+		});
+		return out;
+	} catch {
+		return out; // no hashes for the live paths → delta stays path-presence-only
+	}
 }
 
 /**
@@ -1018,6 +1077,127 @@ export function taskGitDelta(pre: GitState, post: GitState): string[] {
 	const dest = (p: string) => (p.includes(" -> ") ? p.slice(p.lastIndexOf(" -> ") + 4) : p);
 	const prePaths = new Set(pre.changedFiles.map(dest));
 	return post.changedFiles.map(dest).filter((p) => !prePaths.has(p));
+}
+
+/** What one task did to the working tree, classified (see `taskFileDelta`). */
+export interface TaskFileDelta {
+	/** Paths THIS task changed: newly dirty, dirty-with-different-bytes, reverted to clean, or committed. */
+	touched: string[];
+	/** Touched paths that were already dirty when the task started. */
+	alsoTouchedBefore: string[];
+	/** Paths dirty in both snapshots with identical bytes — the task left them alone. */
+	untouchedCarryover: string[];
+	/** Paths recorded because HEAD moved between the two snapshots (a commit happened mid-task). */
+	committed: string[];
+	/** How many paths were already dirty at task start (0 ⇒ clean baseline). */
+	preDirtyCount: number;
+	/** True when at least one overlap could not be content-compared → `touched` is path-presence-only there. */
+	unverified: boolean;
+}
+
+/**
+ * The honest per-task delta (DESIGN.md §10; dogfood item 5). `taskGitDelta()`
+ * answers "which paths became dirty", which silently reports **nothing** for a
+ * file that was already dirty when the task started and got rewritten by it —
+ * and because "workers never commit" is the rule, a dirty baseline is the normal
+ * state, not an edge case. This compares *content*:
+ *
+ * - dirty only in `post` → touched (the task made it dirty);
+ * - dirty in both, bytes differ → touched + alsoTouchedBefore;
+ * - dirty in both, bytes identical → untouchedCarryover (NOT this task's work);
+ * - dirty in `pre`, clean in `post` → touched (the task reverted/restored it);
+ * - HEAD moved between snapshots → everything `git diff <preSha> <postSha>`
+ *   names is touched (a worker that committed, or amended, is not invisible).
+ *
+ * Needs no working-tree mutation and no stash — hashing is read-only, so this
+ * stays inside the AGENTS.md "never discard working-tree changes" rule.
+ * `repo` enables the commit comparison; without it a moved HEAD is not detected.
+ */
+export function taskFileDelta(pre: GitState, post: GitState, repo?: string): TaskFileDelta {
+	const dest = (p: string) => (p.includes(" -> ") ? p.slice(p.lastIndexOf(" -> ") + 4) : p);
+	const touched: string[] = [];
+	const alsoTouchedBefore: string[] = [];
+	const untouchedCarryover: string[] = [];
+	const committed: string[] = [];
+	const touchedSet = () => new Set(touched);
+	if (!pre.isGit || !post.isGit) {
+		return { touched, alsoTouchedBefore, untouchedCarryover, committed, preDirtyCount: 0, unverified: false };
+	}
+	const prePaths = pre.changedFiles.map(dest);
+	const postPaths = post.changedFiles.map(dest);
+	const preSet = new Set(prePaths);
+	const postSet = new Set(postPaths);
+	let unverified = false;
+	const h = (side: GitState, p: string) => side.contentHashes?.[p];
+
+	for (const p of postPaths) {
+		if (!preSet.has(p)) {
+			touched.push(p);
+			continue;
+		}
+		const a = h(pre, p);
+		const b = h(post, p);
+		if (!a || !b) {
+			// no content evidence: assume the task may have touched it, and say so
+			unverified = true;
+			touched.push(p);
+			alsoTouchedBefore.push(p);
+			continue;
+		}
+		if (a === b) untouchedCarryover.push(p);
+		else {
+			touched.push(p);
+			alsoTouchedBefore.push(p);
+		}
+	}
+	// dirty before, clean now: the task restored/reverted it — that is a change
+	for (const p of prePaths) {
+		if (!postSet.has(p)) {
+			touched.push(p);
+			alsoTouchedBefore.push(p);
+		}
+	}
+	// HEAD moved during the task: the diff between the two HEADs is its work too
+	if (repo && pre.preSha && post.preSha && pre.preSha !== post.preSha) {
+		for (const line of (runGit(repo, ["diff", "--name-only", pre.preSha, post.preSha]) ?? "").split("\n")) {
+			const p = line.trim();
+			if (!p) continue;
+			committed.push(p);
+			if (!touchedSet().has(p)) {
+				touched.push(p);
+				alsoTouchedBefore.push(p);
+			}
+		}
+	}
+	return {
+		touched,
+		alsoTouchedBefore,
+		untouchedCarryover,
+		committed,
+		preDirtyCount: pre.changedFiles.length,
+		unverified,
+	};
+}
+
+/**
+ * One-line, conductor-facing rendering of a task's `changedFiles` (the honest
+ * replacement for a bare "none", which is what a dirty-baseline task used to
+ * print). Used by the dispatch result, the plan doc and the overlay.
+ */
+export function changedFilesSummary(t: { changedFiles?: string[]; preDirtyCount?: number; changedFilesUnverified?: boolean }): string {
+	const files = t.changedFiles ?? [];
+	const preDirty = t.preDirtyCount ?? 0;
+	const suffix = t.changedFilesUnverified ? " (unverified: content comparison unavailable)" : "";
+	if (files.length > 0) {
+		const also = preDirty > 0 ? ` (${files.length} this task; ${preDirty} path(s) were already dirty at task start)` : "";
+		return `${files.join(", ")}${also}${suffix}`;
+	}
+	if (preDirty > 0) {
+		return t.changedFilesUnverified
+			? `unknown — baseline was already dirty (${preDirty} path(s)) and content comparison was unavailable: verify with git status/diff`
+			: `none by this task (${preDirty} path(s) were already dirty at task start, left untouched)`;
+	}
+	return `none${suffix}`;
 }
 
 /**

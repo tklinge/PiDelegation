@@ -53,3 +53,29 @@ that report a bounded structured digest instead of a transcript.
   and docs included in the published tarball — `pi install
   npm:pi-delegation` / `pi install ./pi-delegation-0.1.0.tgz` now
   discovers and loads the extension.
+
+### Fixes from dogfooding (plan `20261126-214654`, 2026-11-27)
+
+Found by running the extension against this repo with itself in charge.
+
+- **`changedFiles` could report "none" for real edits (silent, misleading).**
+  The per-task delta compared *porcelain path presence* before vs after, so any
+  file already dirty when the task started was excluded from its delta even when
+  the worker rewrote it — and because workers never commit, a dirty baseline is
+  the normal state of a multi-task plan. The delta is now **content-based**
+  (`taskFileDelta`): dirty paths are content-hashed in both snapshots, so a
+  rewrite of a pre-dirty file counts, untouched pre-existing dirt does not, a
+  mid-task commit is picked up from the HEAD move, and the task record carries
+  `preDirtyCount` so an empty list reads as "this task changed nothing" rather
+  than "git shows nothing". The dispatch result, plan doc and overlay say it in
+  words instead of printing a bare `none` (DESIGN.md §10).
+- **Dev gate broken on the managed pi install layout.** The pi/jiti locator only
+  understood a plain global npm install; `npm run check` could not start under
+  `~/.pi/agent/install/releases/<ver>/`. One shared locator
+  (`findPiInstalls()` in `test/helpers/harness.mjs`) now resolves both layouts —
+  and `scripts/typecheck.mjs` imports it instead of keeping a second copy.
+- **Worker spawn could recurse into the host process.** `getPiInvocation()`
+  treated `process.argv[1]` as the pi CLI whenever it existed; that holds only
+  inside pi, so a test harness (or an SDK embedder) spawned *itself* as the
+  worker — `test/tools.test.mjs` fork-bombed this way. The fast path now
+  requires a path inside `@earendil-works/pi-coding-agent`, else `pi` on PATH.

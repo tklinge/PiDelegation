@@ -23,7 +23,7 @@ const section = wd.section;
 
 const { createJiti } = await importCreateJiti();
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, getPiInvocation } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, taskFileDelta, changedFilesSummary, hashWorkingTreePaths, getPiInvocation } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 
 const CFG = {
 	contextBudgetTokens: 128000,
@@ -319,6 +319,116 @@ section("10. git-state-recording");
 		block.includes("git status --porcelain:") && block.includes("git diff --stat:") && block.includes("a.txt"),
 		block.replace(/\n/g, " | ").slice(0, 120),
 	);
+
+	// (f) CONTENT-based per-task delta (dogfood item 5). Baseline: a.txt and
+	// keep.txt already dirty (the normal state under "workers never commit"),
+	// gone.txt committed and clean. The "task" rewrites a.txt, adds new.txt,
+	// deletes gone.txt — and leaves keep.txt alone.
+	{
+		const r = makeRepo();
+		repos.push(r.dir);
+		fs.writeFileSync(path.join(r.dir, "a.txt"), "a\nbaseline wip\n");
+		fs.writeFileSync(path.join(r.dir, "keep.txt"), "keep\nbaseline wip\n");
+		fs.writeFileSync(path.join(r.dir, "gone.txt"), "gone\n");
+		r.git(["add", "gone.txt"]);
+		r.git(["commit", "-qm", "gone"]);
+		const pre = recordGitState(r.dir);
+		check("filedelta-baseline-dirty", pre.dirty === true && pre.changedFiles.length === 2, JSON.stringify(pre.changedFiles));
+		fs.writeFileSync(path.join(r.dir, "a.txt"), "a\nrewritten by the task\n");
+		fs.writeFileSync(path.join(r.dir, "new.txt"), "new\n");
+		fs.rmSync(path.join(r.dir, "gone.txt"));
+		const post = recordGitState(r.dir);
+		const d = taskFileDelta(pre, post, r.dir);
+		const dj = JSON.stringify(d);
+		check("filedelta-rewrote-predirty-file", d.touched.includes("a.txt") && d.alsoTouchedBefore.includes("a.txt"), dj);
+		check("filedelta-added-file", d.touched.includes("new.txt") && !d.alsoTouchedBefore.includes("new.txt"), dj);
+		check("filedelta-deleted-clean-file", d.touched.includes("gone.txt"), dj);
+		check(
+			"filedelta-untouched-carryover-not-attributed",
+			d.untouchedCarryover.length === 1 && d.untouchedCarryover[0] === "keep.txt" && !d.touched.includes("keep.txt"),
+			dj,
+		);
+		check("filedelta-predirty-count", d.preDirtyCount === 2 && d.unverified === false, dj);
+		// the old path-presence delta misses a.txt — asserted so nobody "simplifies"
+		// back to it: this is the exact shape that printed `changed files: none`
+		check(
+			"filedelta-beats-path-presence-delta",
+			!taskGitDelta(pre, post).includes("a.txt") && d.touched.includes("a.txt"),
+			JSON.stringify({ old: taskGitDelta(pre, post), touched: d.touched }),
+		);
+
+		// (g) a mid-task commit is not invisible: HEAD moved, tree went clean
+		const r2 = makeRepo();
+		repos.push(r2.dir);
+		fs.writeFileSync(path.join(r2.dir, "c.txt"), "c\n");
+		r2.git(["add", "c.txt"]);
+		const pre2 = recordGitState(r2.dir);
+		r2.git(["commit", "-qm", "task work"]);
+		const post2 = recordGitState(r2.dir);
+		const d2 = taskFileDelta(pre2, post2, r2.dir);
+		check(
+			"filedelta-committed-mid-task",
+			post2.dirty === false && d2.committed.includes("c.txt") && d2.touched.includes("c.txt"),
+			JSON.stringify(d2),
+		);
+		check(
+			"filedelta-commit-detection-needs-repo",
+			!taskFileDelta(pre2, post2).committed.includes("c.txt") && taskFileDelta(pre2, post2, r2.dir).committed.includes("c.txt"),
+			JSON.stringify(taskFileDelta(pre2, post2)),
+		);
+
+		// (h) a task that changed NOTHING with a dirty baseline says so honestly
+		const r3 = makeRepo();
+		repos.push(r3.dir);
+		fs.writeFileSync(path.join(r3.dir, "a.txt"), "a\npre-existing\n");
+		const pre3 = recordGitState(r3.dir);
+		const d3 = taskFileDelta(pre3, recordGitState(r3.dir), r3.dir);
+		check(
+			"filedelta-no-op-on-dirty-baseline",
+			d3.touched.length === 0 && d3.untouchedCarryover.length === 1 && d3.preDirtyCount === 1,
+			JSON.stringify(d3),
+		);
+		check(
+			"changedfiles-summary-noop-dirty-baseline",
+			changedFilesSummary({ changedFiles: [], preDirtyCount: 1 }) ===
+				"none by this task (1 path(s) were already dirty at task start, left untouched)",
+			changedFilesSummary({ changedFiles: [], preDirtyCount: 1 }),
+		);
+		check(
+			"changedfiles-summary-unverified-empty-is-unknown",
+			/^unknown — baseline was already dirty \(1 path\(s\)\).*verify with git status\/diff$/.test(
+				changedFilesSummary({ changedFiles: [], preDirtyCount: 1, changedFilesUnverified: true }),
+			),
+			changedFilesSummary({ changedFiles: [], preDirtyCount: 1, changedFilesUnverified: true }),
+		);
+		check(
+			"changedfiles-summary-qualifies-list",
+			changedFilesSummary({ changedFiles: ["a.txt", "b.txt"], preDirtyCount: 3 }) ===
+				"a.txt, b.txt (2 this task; 3 path(s) were already dirty at task start)",
+			changedFilesSummary({ changedFiles: ["a.txt", "b.txt"], preDirtyCount: 3 }),
+		);
+		check("changedfiles-summary-clean-baseline", changedFilesSummary({ changedFiles: [] }) === "none" && changedFilesSummary({ changedFiles: ["x"] }) === "x");
+
+		// (i) hashing: 40-hex for a real path, marker for a missing one, {} off-repo
+		const hz = hashWorkingTreePaths(r.dir, ["a.txt", "not-there.txt", "R  old.txt -> new.txt"]);
+		check(
+			"hashworktree-paths-shapes",
+			/^[0-9a-f]{40}$/.test(hz["a.txt"]) && hz["not-there.txt"] === "<absent>" && /^[0-9a-f]{40}$/.test(hz["new.txt"]),
+			JSON.stringify(hz),
+		);
+		// off-repo `hash-object` is just a hasher, so real paths still hash; what it
+		// must never do is invent a hash for a path it cannot read
+		fs.writeFileSync(path.join(nonGitDir, "f.txt"), "f\n");
+		const hzOff = hashWorkingTreePaths(nonGitDir, ["f.txt", "not-there.txt"]);
+		check(
+			"hashworktree-paths-off-repo-no-invented-hash",
+			/^[0-9a-f]{40}$/.test(hzOff["f.txt"]) && hzOff["not-there.txt"] === "<absent>",
+			JSON.stringify(hzOff),
+		);
+
+		// (j) non-git snapshots degrade to an empty, non-crashing delta
+		check("filedelta-nongit-empty", taskFileDelta(nonGit, post, r.dir).touched.length === 0 && taskFileDelta(pre, nonGit, r.dir).touched.length === 0);
+	}
 
 	for (const dir of repos) fs.rmSync(dir, { recursive: true, force: true });
 }

@@ -328,6 +328,10 @@ export interface DispatchResultDetails {
 	digest?: string;
 	digestDerived?: boolean;
 	changedFiles?: string[];
+	/** Paths already dirty at task start — qualifies the file count (item 5). */
+	preDirtyCount?: number;
+	/** The delta could not be fully content-compared. */
+	changedFilesUnverified?: boolean;
 	turns?: number;
 	peakContextTokens?: number;
 	usage?: Usage;
@@ -405,6 +409,9 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 	const stats = `turns ${d.turns ?? "?"}` +
 		(d.usage ? ` ${formatTokensK(d.usage.input)}↑ ${formatTokensK(d.usage.output)}↓ R${formatTokensK(d.usage.cacheRead)} W${formatTokensK(d.usage.cacheWrite)}` : "") +
 		` · ctx peak ${formatTokensK(d.peakContextTokens ?? 0)} · ${d.changedFiles?.length ?? 0} file(s)` +
+		// an empty list is only "no work" when the baseline was clean (item 5)
+		(d.preDirtyCount ? ` (baseline already dirty: ${d.preDirtyCount})` : "") +
+		(d.changedFilesUnverified ? " ⚠unverified" : "") +
 		(d.overBudget ? " · ⚠over" : "") +
 		(d.overTurns ? " · ⚠over-turns" : "") +
 		modelInfo +

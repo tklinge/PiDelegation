@@ -16,6 +16,7 @@ import type { Plan, Task, OutlookItem, PlanReview } from "./types.ts";
 import { IS_TERMINAL_PLAN } from "./types.ts";
 import { loadConfig } from "./config.ts";
 import {
+	changedFilesSummary,
 	extractReport,
 	gitChangedSinceSha,
 	isPidAlive,
@@ -566,7 +567,8 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 			t.profile ? (t.thinking != null ? `thinking ${t.thinking}` : "no-thinking") : null,
 			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
 			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
-			t.changedFiles?.length ? `files: ${t.changedFiles.join(", ")}` : null,
+			// content-based delta, qualified when the baseline was already dirty
+			changedFilesSummary(t) !== "none" ? `files: ${changedFilesSummary(t)}` : null,
 			durationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,
 		].filter(Boolean).join(" · ");

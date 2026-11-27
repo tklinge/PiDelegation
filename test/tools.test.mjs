@@ -3500,6 +3500,83 @@ section("t8-f8-approval-binds-doc");
 	}
 }
 
+// ---------------------------------------------------------------- Item 5: changedFiles on a dirty baseline
+// The bug this repo shipped with: the per-task delta was porcelain-path
+// presence, so a task that rewrote a file which was ALREADY dirty reported
+// `changed files: none` — and under "workers never commit" a dirty baseline is
+// the normal state. Asserted end-to-end here (unit coverage of the delta itself
+// is in guards.test.mjs §10): the dispatch result text and the plan record must
+// both stay honest whether the task wrote something or nothing at all.
+section("item5-changed-files-dirty-baseline");
+{
+	const workerMod5 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const realRunWorker5 = workerMod5.runWorker;
+	const cfg5 = path.join(scratchRepo, ".pi", "delegation.json");
+	fs.writeFileSync(cfg5, JSON.stringify({ reviewGate: "off" }));
+	const preDirty = path.join(scratchRepo, "item5-pre.txt");
+	const byTask = path.join(scratchRepo, "item5-new.txt");
+	fs.writeFileSync(preDirty, "pre-existing wip\n"); // dirty BEFORE the task
+	const done5 = (text) => async () => ({
+		exitCode: 0,
+		finalText: `### Digest\n- ${text}\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone`,
+		turns: 1,
+		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+		peakContextTokens: 100,
+		failureReason: null,
+		stderrTail: "",
+	});
+	const res5 = async (mission) => (await tools.dispatch_task.execute("ci5", { mission }, new AbortController().signal, () => {}, fakeCtx)).content[0].text;
+
+	try {
+		const start5 = await tools.start_plan.execute("ci5a", { goal: "Item 5 delta drill", outlook: ["D1", "D2"] }, new AbortController().signal, () => {}, fakeCtx);
+		const id5 = start5.details.planId;
+		// task 1: rewrites the pre-dirty file AND adds a new one
+		workerMod5.runWorker = async () => {
+			fs.writeFileSync(preDirty, "pre-existing wip\nrewritten by the task\n");
+			fs.writeFileSync(byTask, "written by the task\n");
+			return done5("wrote both")();
+		};
+		const text1 = await res5("rewrite the pre-dirty file, add a new one");
+		const plan5 = readPlan(id5);
+		const task1 = plan5.tasks[0];
+		check(
+			"item5-dirty-baseline-lists-rewritten-file",
+			task1.changedFiles?.includes("item5-pre.txt") && task1.changedFiles?.includes("item5-new.txt"),
+			JSON.stringify(task1.changedFiles),
+		);
+		check(
+			"item5-result-text-names-rewritten-file",
+			text1.includes("changed files:") &&
+				text1.includes("item5-pre.txt") &&
+				!/^changed files: none$/m.test(text1),
+			text1.split("\n").find((l) => l.startsWith("changed files")) ?? "(no changed-files line)",
+		);
+		check("item5-record-qualifies-baseline", (task1.preDirtyCount ?? 0) >= 1 && task1.changedFilesUnverified !== true, `preDirtyCount=${task1.preDirtyCount}`);
+
+		// task 2: writes NOTHING while the tree stays dirty — this used to print the
+		// same `changed files: none` as a genuinely clean no-op
+		workerMod5.runWorker = done5("changed nothing");
+		const text2 = await res5("change nothing");
+		const plan5b = readPlan(id5);
+		const task2 = plan5b.tasks[1];
+		check(
+			"item5-noop-does-not-claim-untouched-dirt",
+			(task2.changedFiles?.length ?? 0) === 0 && (task2.preDirtyCount ?? 0) >= 2,
+			JSON.stringify({ changedFiles: task2.changedFiles, preDirtyCount: task2.preDirtyCount }),
+		);
+		check(
+			"item5-noop-result-text-is-honest",
+			!/^changed files: none$/m.test(text2) && /changed files: none by this task \(\d+ path\(s\) were already dirty at task start/.test(text2),
+			text2.split("\n").find((l) => l.startsWith("changed files")) ?? "(no changed-files line)",
+		);
+		await tools.complete_plan.execute("ci5b", { summary: "Item 5 delta drill complete." }, new AbortController().signal, () => {}, fakeCtx);
+	} finally {
+		workerMod5.runWorker = realRunWorker5;
+		fs.rmSync(cfg5, { force: true });
+		for (const f of [preDirty, byTask]) fs.rmSync(f, { force: true });
+	}
+}
+
 // ---------------------------------------------------------------- T3 dispatch_scout
 section("t3-dispatch-scout");
 {

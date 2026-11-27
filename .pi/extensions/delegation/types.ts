@@ -78,6 +78,15 @@ export interface Task {
 	postSha?: string;
 	dirtyAfter?: boolean;
 	changedFiles?: string[];
+	/**
+	 * Paths already dirty when this task started (0 ⇒ clean baseline). The delta
+	 * is content-based (worker.ts `taskFileDelta`), so this only qualifies the
+	 * list: `changedFiles: []` with `preDirtyCount > 0` means "this task changed
+	 * nothing", not "git shows nothing" (dogfood item 5).
+	 */
+	preDirtyCount?: number;
+	/** True when part of the delta could not be content-compared (hashes unavailable). */
+	changedFilesUnverified?: boolean;
 	// telemetry
 	peakContextTokens?: number;
 	turns?: number;
