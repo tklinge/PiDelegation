@@ -30,6 +30,7 @@ import {
 	listRecoverablePlans,
 	loadPlan,
 	nextTaskId,
+	normalizeOutlook,
 	openIssuesInReport,
 	planDir,
 	readLastAssistantText,
@@ -1029,23 +1030,21 @@ export default function (pi: ExtensionAPI) {
 
 // outlook item = back-compat bare string OR "Epic sub-task" object
 // {title, profile?, detail?, mission?} (types.ts OutlookItem).
-const OUTLOOK_ITEM_SCHEMA = Type.Union(
-	[
-		Type.String({ description: "Short task title" }),
-		Type.Object({
-			title: Type.String({ description: "Short task title (one line)" }),
-			profile: Type.Optional(Type.String({ description: "Intended model profile name" })),
-			detail: Type.Optional(Type.String({ description: "1-3 sentences: what this task will do and why" })),
-			mission: Type.Optional(
-				Type.String({ description: "Optional pre-drafted full mission text (advisory — the conductor adapts it at dispatch)" }),
-			),
-		}),
-	],
-	{
-		description:
-			"A planned task: a short title string, or an object with title, intended profile, a 1-3 sentence detail and an optional pre-drafted mission",
-	},
-);
+// Outlook item: the OBJECT form is what the model sees — an item is always a task
+// with a title and three optional fields. (It used to be Union([String, Object]);
+// dogfood item 6: pi renders a union as its one-line description, so the object
+// branch was invisible in the prompt and the conductor passed bare titles for 9/10
+// items, silently dropping the detail/mission it had written. Bare strings are still
+// accepted at runtime — pi does not schema-validate args — and normalized to
+// { title } by plan-store's normalizeOutlook.)
+const OUTLOOK_ITEM_SCHEMA = Type.Object({
+	title: Type.String({ description: "Short task title (one line)" }),
+	profile: Type.Optional(Type.String({ description: "Intended model profile name" })),
+	detail: Type.Optional(Type.String({ description: "1-3 sentences: what this task will do and why" })),
+	mission: Type.Optional(
+		Type.String({ description: "Optional pre-drafted full mission text (advisory — the conductor adapts it at dispatch)" }),
+	),
+});
 
 // Echo back the STORED
 // outlook shape in start_plan/set_outlook results so the conductor can
@@ -1083,7 +1082,7 @@ function registerTools(pi: ExtensionAPI): void {
 			outlook: Type.Optional(
 				Type.Array(OUTLOOK_ITEM_SCHEMA, {
 					description:
-						"Advisory ordered list of intended tasks (~5-20 items, each a short title or an object {title, profile?, detail?, mission?}); not a contract",
+						"Advisory ordered list of intended tasks (~5-20 items); each item is an object {title, profile?, detail?, mission?} — a bare title string is also accepted but carries no intent for the reviewer",
 				}),
 			),
 			planFile: Type.Optional(
@@ -1113,7 +1112,7 @@ function registerTools(pi: ExtensionAPI): void {
 				throw new Error(`repo not found or not a directory: ${repo}`);
 			}
 			let goal = params.goal ?? "";
-			let outlook: Array<string | OutlookItem> = params.outlook ?? [];
+			let outlook: Array<string | OutlookItem> = normalizeOutlook(params.outlook);
 			let planDocContent: string | null = null;
 			if (params.planFile) {
 				const abs = path.resolve(repo, params.planFile);
@@ -1127,9 +1126,7 @@ function registerTools(pi: ExtensionAPI): void {
 				const parsed = parsePlanFile(planDocContent);
 				if (!goal.trim() && parsed.goal) goal = parsed.goal;
 				if (outlook.length === 0 && parsed.outlook.length > 0) {
-					outlook = parsed.outlook.map((o) =>
-						o.profile || o.detail ? { title: o.title, ...(o.profile ? { profile: o.profile } : {}), ...(o.detail ? { detail: o.detail } : {}) } : o.title,
-					);
+					outlook = normalizeOutlook(parsed.outlook);
 				}
 			}
 			if (!goal.trim()) {
@@ -1574,7 +1571,7 @@ function registerTools(pi: ExtensionAPI): void {
 		parameters: Type.Object({
 			titles: Type.Array(OUTLOOK_ITEM_SCHEMA, {
 				description:
-					"New ordered list of intended tasks (replaces the outlook); each a short title string or an object {title, profile?, detail?, mission?}",
+					"New ordered list of intended tasks (replaces the outlook); each item is an object {title, profile?, detail?, mission?} — a bare title string is also accepted but carries no intent for the reviewer",
 			}),
 			reReview: Type.Optional(
 				Type.Boolean({
@@ -1586,19 +1583,22 @@ function registerTools(pi: ExtensionAPI): void {
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const plan = getActivePlan();
 			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
+			// Same normalization as start_plan (item 6): titles arrive as strings or objects;
+			// what lands on disk is always OutlookItem objects.
+			const titles = normalizeOutlook(params.titles);
 			// Disk-fresh merge write (savePlanMerged): a concurrent sibling tool call (pi
 			// runs sibling calls in parallel) may have written the plan since the entry
 			// snapshot was loaded — merge the new outlook against the current on-disk
 			// state instead of clobbering its fields with this entry snapshot.
 			const savedOutlook = savePlanMerged(plan.id, (p) => {
-				p.outlook = [...params.titles];
+				p.outlook = [...titles];
 				// Every outlook change is a plan-of-record mutation: bump the version so
 				// the reviewed@vN indicator (status/overlay) is real; approval re-sets
 				// reviewedVersion, so drift clears exactly on re-approval (DESIGN §9.1).
 				p.version = (Number.isFinite(p.version) ? p.version : 1) + 1;
 			});
-			plan.outlook = [...params.titles]; // keep the entry snapshot in sync (widget + nextStepNudge below)
-			if (!savedOutlook) setOutlook(plan, params.titles); // legacy: disk plan missing/corrupt → snapshot save (old behavior)
+			plan.outlook = [...titles]; // keep the entry snapshot in sync (widget + nextStepNudge below)
+			if (!savedOutlook) setOutlook(plan, titles); // legacy: disk plan missing/corrupt → snapshot save (old behavior)
 			setPlanWidget(ctx, savedOutlook ?? plan, null);
 			// Tier 1 re-review (DESIGN.md §5.5): re-open the gate when the conductor
 			// asks (reReview, explicit mode) or on every outlook change (always mode);
@@ -1624,10 +1624,10 @@ function registerTools(pi: ExtensionAPI): void {
 				content: [
 					{
 						type: "text",
-						text: `Outlook replaced with ${params.titles.length} item(s):\n${params.titles.length ? outlookEchoLines(params.titles) : "(none)"}\n${nextStepNudge(plan)}${reReviewNote}`,
+						text: `Outlook replaced with ${titles.length} item(s):\n${titles.length ? outlookEchoLines(titles) : "(none)"}\n${nextStepNudge(plan)}${reReviewNote}`,
 					},
 				],
-				details: { outlook: params.titles },
+				details: { outlook: titles },
 			};
 		},
 	});

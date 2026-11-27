@@ -275,6 +275,42 @@ export function listRecoverablePlans(): Plan[] {
 
 // ---------------------------------------------------------------- mutations
 
+/**
+ * Normalize whatever the conductor passed into stored `OutlookItem` objects
+ * (dogfood item 6). The tool schema used to be `Union([String, Object])`; a union
+ * whose object branch is invisible in the rendered prompt means a model that guesses
+ * the string form also loses `detail`/`mission` silently — which is what happened in
+ * the dogfood plan, where 9/10 outlook items carried only `title`, so the
+ * plan-of-record doc never held the written intent a human was asked to approve.
+ *
+ * The schema now lists the OBJECT form only (all four fields visible to the model);
+ * bare strings are still accepted and normalized here, because pi does not
+ * schema-validate tool args and plan files written before this change contain them.
+ * Trimmed; blank items and blank optional fields dropped rather than stored as noise.
+ */
+export function normalizeOutlook(items: Array<string | OutlookItem> | unknown): OutlookItem[] {
+	const out: OutlookItem[] = [];
+	if (!Array.isArray(items)) return out;
+	for (const raw of items) {
+		if (typeof raw === "string") {
+			const title = raw.trim();
+			if (title) out.push({ title });
+			continue;
+		}
+		if (!raw || typeof raw !== "object") continue;
+		const src = raw as Partial<OutlookItem>;
+		const title = typeof src.title === "string" ? src.title.trim() : "";
+		if (!title) continue;
+		const item: OutlookItem = { title };
+		for (const key of ["profile", "detail", "mission"] as const) {
+			const v = typeof src[key] === "string" ? (src[key] as string).trim() : "";
+			if (v) item[key] = v;
+		}
+		out.push(item);
+	}
+	return out;
+}
+
 export function createPlan(goal: string, repo: string, outlook: Array<string | OutlookItem>, planId?: string, ownerSession?: string): Plan {
 	// second-granular ids can collide on rapid successive plans → suffix -2, -3, ...
 	let id = planId ?? newPlanId(goal);
@@ -294,7 +330,7 @@ export function createPlan(goal: string, repo: string, outlook: Array<string | O
 		createdAt: now,
 		updatedAt: now,
 		status: "active",
-		outlook: [...outlook],
+		outlook: normalizeOutlook(outlook),
 		ownerSession: ownerSession ?? undefined,
 		tasks: [],
 	};
@@ -325,7 +361,7 @@ export function updatePlan(plan: Plan, patch: Partial<Plan>): Plan {
 }
 
 export function setOutlook(plan: Plan, titles: Array<string | OutlookItem>): Plan {
-	return updatePlan(plan, { outlook: [...titles] });
+	return updatePlan(plan, { outlook: normalizeOutlook(titles) });
 }
 
 export function updateTask(plan: Plan, taskId: string, patch: Partial<Task>): Plan {

@@ -17,6 +17,10 @@ export function sha256Hex(content: string): string {
 	return crypto.createHash("sha256").update(content, "utf8").digest("hex");
 }
 
+// Pure string helper, for capping the outlook's mission text in the review doc (no cycle:
+// prompts.ts imports config/types only).
+import { capToBytes } from "./prompts.ts";
+
 /**
  * Deterministic doc renderer (DESIGN.md §5.5): deterministic markdown for a plan created
  * from goal + outlook (no planFile). Emits a `# <goal>` heading and a
@@ -42,6 +46,13 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 		if (item.profile) lines.push(`  - profile: ${item.profile}`);
 		const detail = typeof item.detail === "string" ? item.detail.trim() : "";
 		if (detail) lines.push(`  - ${detail}`);
+		const mission = typeof item.mission === "string" ? item.mission.replace(/\s+/g, " ").trim() : "";
+		if (mission) {
+			// dogfood item 6b: if the plan-of-record doc does not show the task intent, the human
+			// approves titles while the real intent sits unseen in plan.json. Capped at 2 KiB (the
+			// reviewer asked for a short doc), middle-out so the next step survives the cut.
+			lines.push(`  - mission: ${capToBytes(mission, 2048)[0]}`);
+		}
 	}
 	if (plan.outlook.length === 0) lines.push("- (no outlook yet)");
 	lines.push("");
@@ -59,8 +70,8 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 export interface ParsedPlanDoc {
 	/** First `# ` heading; fallback: first line of a `## Context` section; else "". */
 	goal: string;
-	/** `- [ ]` checklist items (title + optional `profile:`/detail sub-lines). Empty when no checklist. */
-	outlook: Array<{ title: string; profile?: string; detail?: string }>;
+	/** `- [ ]` checklist items (title + optional `profile:`/`mission:`/detail sub-lines). Empty when no checklist. */
+	outlook: Array<{ title: string; profile?: string; detail?: string; mission?: string }>;
 	/** sha256 hex of the full document. */
 	contentHash: string;
 }
@@ -100,7 +111,9 @@ export function parsePlanFile(content: string): ParsedPlanDoc {
 			if (sub) {
 				const text = sub[1].trim();
 				const pm = text.match(/^profile:\s*(.+)$/);
+				const mm = text.match(/^mission:\s*(.+)$/);
 				if (pm) current.profile = pm[1].trim();
+				else if (mm) current.mission = mm[1].trim(); // single-line in the doc form; the tool field is free-form
 				else current.detail = current.detail ? `${current.detail} ${text}` : text;
 			}
 		}

@@ -501,9 +501,9 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
-| `start_plan` | `goal?: string` (or `planFile` with a `# <goal>` heading), `repo?: string` (default cwd), `outlook?: Array<string \| {title, profile?, detail?, mission?}>`, `planFile?: string` (repo-relative plan doc; `# <goal>` + `## Steps` checkboxes parse into goal/outlook) | Creates `~/.pi/plans/<id>/plan.json`, writes the review doc of record and arms the review gate when `reviewGate ≠ off` (§5.5), injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. The description/guidelines scope plans to work that genuinely spans 2+ tasks or would bloat the session's context (trivial one-shot edits are done directly, not planned); a 0-1-item outlook triggers a note in the result suggesting direct handling plus a one-line `complete_plan` to clear the vestigial plan. |
+| `start_plan` | `goal?: string` (or `planFile` with a `# <goal>` heading), `repo?: string` (default cwd), `outlook?: Array<{title, profile?, detail?, mission?}>`, `planFile?: string` (repo-relative plan doc; `# <goal>` + `## Steps` checkboxes parse into goal/outlook — a `- profile:` sub-line sets the profile, a `- mission:` sub-line sets a single-line mission, other `- ` sub-lines accumulate as `detail`) | Creates `~/.pi/plans/<id>/plan.json`, writes the review doc of record and arms the review gate when `reviewGate ≠ off` (§5.5), injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. The description/guidelines scope plans to work that genuinely spans 2+ tasks or would bloat the session's context (trivial one-shot edits are done directly, not planned); a 0-1-item outlook triggers a note in the result suggesting direct handling plus a one-line `complete_plan` to clear the vestigial plan. |
 | `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
-| `set_outlook` | `titles: Array<string \| {title, profile?, detail?, mission?}>`, `reReview?: boolean` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). `reReview` (or config `reviewReReview: always`) re-hashes the plan doc and re-opens the human review gate (Tier 1, §5.5). |
+| `set_outlook` | `titles: Array<{title, profile?, detail?, mission?}>`, `reReview?: boolean` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). Input is normalized (`plan-store.normalizeOutlook`): a bare title string is accepted and stored as `{ title }`, blank items/fields are dropped, so stored outlook is always objects. `reReview` (or config `reviewReReview: always`) re-hashes the plan doc and re-opens the human review gate (Tier 1, §5.5). |
 | `complete_plan` | `summary: string`, `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). |
 | `dispatch_scout` | `mission: string`, `title?`, `profile?`, `model?`, `thinking?`, `contextBudgetTokens?`, `maxTurns?` | One-off research worker in a scratch plan — **no plan required**, distinct from `dispatch_task` (plan-bound, review-gated). Returns status + digest + report path; the scratch plan is marked `complete` immediately (terminal, invisible to the recovery scan). Works during the planning phase (workers are separate processes, outside the conductor's write-gate). |
 | `plan_status` | — | Read-only: active plan state (goal, repo, task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). |
@@ -532,7 +532,8 @@ tokens including the profile table):
   the review; never silently ignore them.
 - **Outlook duty:** keep outlook items substantive — each with a `profile`
   and a 1–3 sentence `detail`; pre-draft a `mission` for non-trivial items so the
-  user can read the intended plan in the /plan `p` view. Pre-drafted missions are
+  user can read the intended plan in the /plan `p` view **and in the plan doc they
+  approve** (the review doc renders `mission`, capped middle-out at 2 KiB). Pre-drafted missions are
   **advisory** — at dispatch, **reuse/adapt** the item's pre-drafted mission rather
   than silently diverging from what the user read.
 - `dispatch_task` runs **one worker at a time** (serial). Missions must name exact
@@ -797,12 +798,20 @@ end-to-end.
    machine the root cause (llama.cpp KV cache sized too small → eviction →
    full re-reads) was found and fixed by enlarging the cache; the residual cost
    for very large contexts motivates the lean-conductor-context idea (§14).
-6. **Local models drop/mangle structured outlook fields.** Live runs have
-   observed the conductor silently dropping an item's `detail`/`mission` or
-   mangling the JSON in `start_plan`/`set_outlook`. Mitigated by the result
-   echo (§8.1), which lets the conductor self-correct against what actually
-   landed; the failure mode is expected of small local models and is not
-   treated as a product defect.
+6. **Structured outlook fields were silently lost — fixed at the shape level
+   (dogfood item 6), the model-side habit is not.** The dogfood plan passed bare title
+   strings for 9/10 items, so the plan-of-record doc carried no intent. Root cause was
+   the schema, not the model: the item type was `Union([String, Object])` and pi renders
+   a union as its single description line, so the object branch — and with it `detail`
+   and `mission` — was invisible in the prompt; guessing the string form cost the fields
+   with no error and no hint. Now the schema offers the OBJECT form only (all four
+   fields visible), bare strings are still accepted and normalized to `{ title }` on the
+   way in (`plan-store.normalizeOutlook`, so stored outlook is always objects), the doc
+   renders `mission` (§5.5) and the Epic view already did, and the result echo marks
+   title-only items `(title only)` so the conductor can see what it failed to supply.
+   A model can still under-supply intent; it can no longer do it by picking a branch it
+   could not see, and the review doc no longer hides what was supplied. Mangling of the
+   JSON itself remains expected of small local models — the echo (§8.1) is the mitigation.
 7. **`plan_status` after `complete_plan` reports "No active plan" — intended.**
    Terminal plans leave the active set (and are not in the recoverable list);
    `final-report.md` + `plan.json` under `~/.pi/plans/<id>/` are the durable

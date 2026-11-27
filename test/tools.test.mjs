@@ -358,7 +358,7 @@ let planId;
 // biome-ignore lint/complexity/noUselessLoneBlockStatements: deliberate per-section scope block, house test layout
 {
 	await tools.set_outlook.execute("tc4", { titles: ["A2", "B2", "C2"] }, new AbortController().signal, () => {}, fakeCtx);
-	check("set-outlook", readPlan(planId).outlook.join(",") === "A2,B2,C2", readPlan(planId).outlook.join(","));
+	check("set-outlook", readPlan(planId).outlook.map((o) => o.title).join(",") === "A2,B2,C2", JSON.stringify(readPlan(planId).outlook));
 }
 
 // dispatch_task validation errors (no worker spawned)
@@ -1339,17 +1339,34 @@ section("graceful-finish-turns");
 	{
 		const [same, zero] = capToBytes("abc", 100);
 		check("cap-bytes-untouched", same === "abc" && zero === 0 && !same.includes("truncated"), `${JSON.stringify(same)} / ${zero}`);
+		// A single long line (one-paragraph mission, minified text) is capped MIDDLE-OUT
+		// too — the promise of this cap is that the END survives, and the end is exactly
+		// what a head cut throws away. (This assertion used to pin the head-only fallback,
+		// which is how the single-line hole stayed invisible.)
 		const [capped, removed] = capToBytes("a".repeat(500), 100);
 		check(
-			"cap-bytes-marker", removed === 400 && capped.startsWith("a".repeat(100)) && capped.includes(`[truncated: ${removed} bytes removed]`),
-			capped.slice(-50),
+			"cap-bytes-marker",
+			removed > 300 && capped.startsWith("a".repeat(40)) && capped.endsWith("a") && capped.includes("middle truncated") && Buffer.byteLength(capped, "utf8") <= 150,
+			`removed=${removed} bytes=${Buffer.byteLength(capped, "utf8")} tail=${JSON.stringify(capped.slice(-20))}`,
 		);
-		// multi-byte boundary: é is 2 bytes/char — 400 bytes total, cap 100 → cut at
-		// exactly 50 chars, 300 removed, no split surrogate/byte at the boundary
+		// the tiny-budget fallback stays a plain head cut (a marker would not fit at all)
+		const [tiny, tinyRemoved] = capToBytes("b".repeat(500), 50);
+		check(
+			"cap-bytes-tiny-budget-head-only",
+			tinyRemoved === 450 && tiny.startsWith("b".repeat(50)) && !tiny.includes("middle") && tiny.includes("[truncated: 450 bytes removed]"),
+			tiny.slice(-40),
+		);
+		// multi-byte boundary, single line: é is 2 bytes/char — middle-out must not split a
+		// character at EITHER cut, so the output is pure é plus the marker
 		const [c2, r2] = capToBytes("é".repeat(200), 100);
 		check(
-			"cap-bytes-multibyte", r2 === 300 && c2.startsWith("é".repeat(50)) && c2.indexOf("\n") === 50 && c2.includes(`[truncated: ${r2} bytes removed]`),
-			`removed=${r2} tail=${JSON.stringify(c2.slice(-40))}`,
+			"cap-bytes-multibyte",
+			r2 > 100 &&
+				c2.startsWith("é".repeat(20)) &&
+				c2.endsWith("é") &&
+				/^é+… \[middle truncated: \d+ bytes removed[^\]]*\]é+$/.test(c2) &&
+				!c2.includes("\ufffd"),
+			`removed=${r2} tail=${JSON.stringify(c2.slice(-30))}`,
 		);
 		// MIDDLE-OUT (dogfood item 2): a report's tail is the reviewer-relevant part
 		// (`## Open Issues / Needs Decision`, hand-off notes) — head-only capping used
@@ -1390,8 +1407,10 @@ section("graceful-finish-turns");
 			digest.slice(-60),
 		);
 		// derived digest (no `### Digest` section) is capped with the marker too
+		// a derived digest with no `### Digest` heading is one blob of text → the
+		// single-line middle-out path; the last words still survive
 		const { digest: d2, digestDerived: dd2 } = extractReport("word ".repeat(100), smallCfg);
-		check("cap-digest-derived-marker", dd2 && /\[truncated: \d+ bytes removed\]/.test(d2), d2.slice(-45));
+		check("cap-digest-derived-marker", dd2 && /\[middle truncated: \d+ bytes removed/.test(d2) && d2.trimEnd().endsWith("word"), d2.slice(-45));
 		// the ON-DISK report path: truncated, yet its `Needs Decision` tail survives
 		const rep = extractReport(longReport, { reportCapBytes: 900, digestCapBytes: 1536 });
 		check(
@@ -2178,10 +2197,22 @@ section("KV-stable always-active");
 	for (const h of eventHandlers.session_start ?? []) await h({}, t4Ctx);
 	const t4Start = await tools.start_plan.execute("t4s", { goal: "Outlook enrichment", outlook: mixed }, new AbortController().signal, () => {}, t4Ctx);
 	const t4PlanId = t4Start.details.planId;
-	check("t4-start-plan-mixed-lossless", JSON.stringify(readPlan(t4PlanId).outlook) === JSON.stringify(mixed), JSON.stringify(readPlan(t4PlanId).outlook));
+	// (item 6) what lands on disk is the normalized OBJECT form — a bare title becomes
+	// { title }, which is what lets the review doc show intent at all. Nothing is lost:
+	// every field of `mixed` is present.
+	check(
+		"t4-start-plan-mixed-lossless",
+		JSON.stringify(readPlan(t4PlanId).outlook) ===
+			JSON.stringify([
+				{ title: "Plain string item" },
+				{ title: "Structured task", profile: "coder", detail: "What this does and why." },
+				{ title: "No profile here" },
+			]),
+		JSON.stringify(readPlan(t4PlanId).outlook),
+	);
 	check(
 		"t4-start-plan-text-compact",
-		t4Start.content[0].text.includes("  1. Plain string item\n  2. [coder] Structured task (detail)\n  3. No profile here (title only)"),
+		t4Start.content[0].text.includes("  1. Plain string item (title only)\n  2. [coder] Structured task (detail)\n  3. No profile here (title only)"),
 		t4Start.content[0].text.split("\n").filter((l) => /^\s+\d+\. /.test(l)).join(" | ") ?? "no echo lines",
 	);
 	const t4NewOutlook = [
@@ -2189,7 +2220,15 @@ section("KV-stable always-active");
 		"Back to a string",
 	];
 	const t4Set = await tools.set_outlook.execute("t4o", { titles: t4NewOutlook }, new AbortController().signal, () => {}, t4Ctx);
-	check("t4-set-outlook-lossless", JSON.stringify(readPlan(t4PlanId).outlook) === JSON.stringify(t4NewOutlook), JSON.stringify(readPlan(t4PlanId).outlook));
+	check(
+		"t4-set-outlook-lossless",
+		JSON.stringify(readPlan(t4PlanId).outlook) ===
+			JSON.stringify([
+				{ title: "Draft mission task", profile: "deep", detail: "Why this matters.", mission: "Full pre-drafted mission text." },
+				{ title: "Back to a string" },
+			]),
+		JSON.stringify(readPlan(t4PlanId).outlook),
+	);
 	check("t4-mission-round-trip", readPlan(t4PlanId).outlook[0].mission === "Full pre-drafted mission text.");
 	check(
 		"t4-set-outlook-text-compact",
@@ -2368,7 +2407,7 @@ section("KV-stable always-active");
 		"t8-start-plan-echo-lines",
 		t8StartText.includes(
 			"outlook (5):\n"
-				+ "  1. Bare string item\n"
+				+ "  1. Bare string item (title only)\n"
 				+ "  2. [main] Detail only (detail)\n"
 				+ "  3. [deep] Full epic item (detail, mission)\n"
 				+ "  4. Title only (title only)\n"
@@ -2390,7 +2429,7 @@ section("KV-stable always-active");
 		"t8-set-outlook-echo-lines",
 		t8SetText.includes(
 			"Outlook replaced with 5 item(s):\n"
-				+ "  1. Bare string item\n"
+				+ "  1. Bare string item (title only)\n"
 				+ "  2. [main] Detail only (detail)\n"
 				+ "  3. [deep] Full epic item (detail, mission)\n"
 				+ "  4. Title only (title only)\n"
@@ -2403,7 +2442,7 @@ section("KV-stable always-active");
 		!t8SetText.includes("long detail text that must not be echoed") && !t8SetText.includes("Step one…"),
 		"detail/mission bodies leaked into the result",
 	);
-	check("t8-set-outlook-stored-lossless", JSON.stringify(readPlan(t8Start.details.planId).outlook) === JSON.stringify(t8Outlook));
+	check("t8-set-outlook-stored-lossless", JSON.stringify(readPlan(t8Start.details.planId).outlook) === JSON.stringify(t8Outlook.map((o) => (typeof o === "string" ? { title: o } : o))));
 
 	// empty outlook → the pre-existing one-line "(none)" fallback stays
 	const t8Empty = await tools.set_outlook.execute("t8e", { titles: [] }, new AbortController().signal, () => {}, t8Ctx);
@@ -2570,7 +2609,7 @@ section("plan-state integrity");
 
 			// concurrent writer (sibling tool call): set_outlook from a FRESH read
 			const outlookRes = await tools.set_outlook.execute("iw3", { titles: ["survivor"] }, sig, () => {}, ctxA);
-			check("iw-outlook-fresh-write-landed", JSON.stringify(readPlan(planIdA).outlook) === JSON.stringify(["survivor"]), JSON.stringify(readPlan(planIdA).outlook));
+			check("iw-outlook-fresh-write-landed", JSON.stringify(readPlan(planIdA).outlook) === JSON.stringify([{ title: "survivor" }]), JSON.stringify(readPlan(planIdA).outlook));
 			// the nudge counts the actually-running task (sibling-call scenario) —
 			// the gated dispatch stamped its task running on disk before this call
 			check(
@@ -2592,7 +2631,7 @@ section("plan-state integrity");
 			const t1 = finalPlan.tasks[0];
 			check(
 				"iw-outlook-survives-heartbeat-and-final",
-				JSON.stringify(finalPlan.outlook) === JSON.stringify(["survivor"]),
+				JSON.stringify(finalPlan.outlook) === JSON.stringify([{ title: "survivor" }]),
 				JSON.stringify(finalPlan.outlook),
 			);
 			check(
@@ -3018,7 +3057,7 @@ section("concurrency-outlook-vs-complete");
 	);
 	check(
 		"tool-concurrency-outlook-vs-complete-outlook-survived",
-		JSON.stringify(concPlan.outlook) === JSON.stringify(["concurrent A", "concurrent B"]),
+		JSON.stringify(concPlan.outlook) === JSON.stringify([{ title: "concurrent A" }, { title: "concurrent B" }]),
 		JSON.stringify(concPlan.outlook),
 	);
 	check(
@@ -3782,6 +3821,63 @@ section("t4-agile-review");
 	const frB = fs.readFileSync(path.join(plansDir, planB, "final-report.md"), "utf8");
 	check("t4-superseded-report-section", frB.includes("## Superseded — Y pathway infeasible") && frB.includes("Successor plan file: local/next.md"), frB.slice(0, 260));
 	check("t4-supersede-result-hint", /start_plan\(planFile=local\/next\.md\)/.test(resB2.content[0].text), resB2.content[0].text.slice(0, 240));
+}
+
+// ------------------------------------------------- intent reaches the human (dogfood item 6)
+section("outlook-intent-reaches-reviewer");
+{
+	// The gate's whole premise is that a human reads the plan doc. A pre-drafted mission
+	// that only ever lived in plan.json was invisible there, so the reviewer approved
+	// titles while the intent sat unread.
+	const intentCtx = {
+		...fakeCtx,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", "intent-session.jsonl"),
+			buildContextEntries: () => [],
+		},
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, intentCtx);
+	const intentRes = await tools.start_plan.execute(
+		"tintent",
+		{
+			goal: "Intent reaches the reviewer",
+			outlook: [
+				{ title: "Bare title from a lazy caller" },
+				{
+					title: "Item with intent",
+					profile: "balanced",
+					detail: "Why this task exists at all.",
+					mission: `Read a.txt.\nAppend line 2.\nAcceptance: wc -l says 2 and the reviewer can see this step before approving.`,
+				},
+			],
+		},
+		new AbortController().signal,
+		() => {},
+		intentCtx,
+	);
+	const intentPlanId = intentRes.details.planId;
+	const doc = fs.readFileSync(path.join(scratchRepo, readPlan(intentPlanId).review.file), "utf8");
+	check(
+		"intent-doc-shows-detail",
+		doc.includes("  - Why this task exists at all."),
+		doc.split("\n").filter((l) => l.includes("Why this")).join(" | "),
+	);
+	check(
+		"intent-doc-shows-mission",
+		doc.includes("  - mission: Read a.txt. Append line 2. Acceptance: wc -l says 2 and the reviewer can see this step before approving."),
+		doc.split("\n").filter((l) => l.includes("mission:")).join(" | ").slice(0, 120),
+	);
+	check(
+		"intent-bare-string-normalized-not-dropped",
+		JSON.stringify(readPlan(intentPlanId).outlook[0]) === JSON.stringify({ title: "Bare title from a lazy caller" }),
+		JSON.stringify(readPlan(intentPlanId).outlook[0]),
+	);
+	check(
+		"intent-echo-admits-title-only",
+		intentRes.content[0].text.includes("1. Bare title from a lazy caller (title only)"),
+		intentRes.content[0].text.split("\n").find((l) => l.includes("lazy")) ?? "(missing)",
+	);
+	await tools.complete_plan.execute("tintentc", { summary: "intent check done" }, new AbortController().signal, () => {}, intentCtx);
 }
 
 // ---------------------------------------------------------------- cleanup

@@ -58,8 +58,27 @@ that report a bounded structured digest instead of a transcript.
 
 Found by running the extension against this repo with itself in charge.
 
-- **A cut-off task could report success with a mid-sentence "digest"** (and the turn
-  cap made that routine). The default `maxTurns` was 60 — sized for toy tasks, while
+- **The outlook's intent never reached the human who approves the plan.** 9/10 items in
+  the dogfood plan carried only `title`, because the item schema was
+  `Union([String, Object])` and pi renders a union as its one-line description — the
+  object branch, and with it `detail`/`mission`, was invisible in the prompt, so guessing
+  the string form lost those fields with no error and no hint. The plan-of-record doc then
+  showed the reviewer a checklist of titles while the real intent sat unseen in
+  `plan.json`. Now the schema offers the **object form only** (title + profile/detail/
+  mission visible to the model); bare strings are still accepted and **normalized** to
+  `{ title }` by the new `plan-store.normalizeOutlook` (used by `createPlan`/`setOutlook`/
+  both tool handlers — stored outlook is always objects, blank items/fields dropped); the
+  review doc renders `- mission: …` (middle-out cap 2 KiB, one line, never re-flowed) as
+  does the doc parser (`- mission:` sub-line → `mission`); the echo marks under-supplied
+  items `(title only)`. `/plan`'s Epic view already rendered detail+mission; the Outlook
+  pane stays a one-line list by design (§13.6).
+- **The middle-out report cap had a hole for single-line text** (found while testing the
+  above): one long line fell back to a head-only cut — the exact tail this cap exists to
+  protect was thrown away, and its marker embedded a newline. Single-line text is now
+  capped middle-out by code-point walk (never splits a surrogate pair); only a budget too
+  small for any head+tail cut falls back to the head cut.
+- **A cut-off task could report success with a mid-sentence "digest"** (and the turn cap
+  made that routine). The default `maxTurns` was 60 — sized for toy tasks, while
   three of ten real tasks needed ~90–130 and were cut at 62; and the turn-cap stop
   asked for a handoff report and sent the rpc `abort` in the same breath, which
   cancels the very turn the handoff would be written in, so the report almost never
@@ -72,7 +91,6 @@ Found by running the extension against this repo with itself in charge.
   `# ⚠ No worker report` header on the on-disk report, `⚠ NO REPORT (cut off)` in the
   result header, `⚠ no-report` in the plan doc/overlay, and a resume preamble that
   tells the next worker no handoff exists (DESIGN.md §5.2, §6.2).
-
 - **Report truncation deleted the most actionable part.** Reports were capped
   head-only at `reportCapBytes`, so the sections a conductor and a human reviewer
   act on — `## Open Issues / Needs Decision`, hand-off notes for the next task —

@@ -107,6 +107,71 @@ section("2. parsePlanFile");
 	check("parse-context-fallback", review.parsePlanFile(ctx).goal === "Ship the gate.", review.parsePlanFile(ctx).goal);
 }
 
+// ------------------------------------------------- 2b. outlook intent fields (dogfood item 6)
+section("2b. outlook-intent-fields");
+{
+	const mission = "Read test/guards.test.mjs, then append a section that asserts X.\nRun the suite. Acceptance: ALL GUARD TESTS PASSED.";
+	const plan = {
+		id: "p6", version: 1, goal: "Goal 6", repo: "/r", createdAt: "", updatedAt: "", status: "active",
+		tasks: [],
+		outlook: [
+			{ title: "With intent", profile: "balanced", detail: "Why this exists.", mission },
+			{ title: "Title only" },
+		],
+	};
+	const doc = review.renderPlanReviewMarkdown(plan, { now: "t" });
+	check("render-item-mission", doc.includes("  - mission: Read test/guards.test.mjs, then append a section that asserts X. Run the suite. Acceptance: ALL GUARD TESTS PASSED."), doc.split("\n").filter((l) => l.includes("mission")).join(" | ").slice(0, 120));
+	check("render-mission-one-line", doc.split("\n").filter((l) => l.includes("mission")).length === 1, "mission must not re-flow the doc");
+	check("render-mission-absent-when-none", !doc.includes("mission", doc.indexOf("Title only")), doc.split("\n").slice(-6).join(" | "));
+
+	// the doc is the plan of record: what the reviewer reads must include the intent
+	const parsed = review.parsePlanFile(doc);
+	check("parse-mission", parsed.outlook[0]?.mission === "Read test/guards.test.mjs, then append a section that asserts X. Run the suite. Acceptance: ALL GUARD TESTS PASSED.", JSON.stringify(parsed.outlook[0]));
+	check("parse-mission-not-detail", parsed.outlook[0]?.detail === "Why this exists.", JSON.stringify(parsed.outlook[0]?.detail));
+	check("parse-mission-absent", parsed.outlook[1]?.mission === undefined, JSON.stringify(parsed.outlook[1]));
+
+	// a mission longer than the doc's cap is truncated MIDDLE-OUT, not cut at the end
+	const huge = review.renderPlanReviewMarkdown(
+		{ ...plan, outlook: [{ title: "Long", mission: `HEAD ${"MID ".repeat(700)} END-MARKER-ACCEPTS` }] },
+		{ now: "t" },
+	);
+	const mline = huge.split("\n").find((l) => l.trim().startsWith("- mission:")) ?? "";
+	check(
+		"render-mission-capped-middle-out",
+		mline.startsWith("  - mission: HEAD") && mline.includes("END-MARKER-ACCEPTS") && mline.includes("middle truncated") && Buffer.byteLength(mline, "utf8") < 2300,
+		`${Buffer.byteLength(mline, "utf8")} bytes, tail kept: ${mline.includes("END-MARKER-ACCEPTS")}`,
+	);
+	// the mission stays ONE doc line — a cap marker must never inject a newline into the checklist
+	check("render-mission-no-newline", huge.split("\n").filter((l) => l.includes("MID")).length <= 1, huge.split("\n").filter((l) => l.includes("MID")).length + " lines");
+
+	// normalizeOutlook: the schema advertises objects; bare strings still work, and
+	// nothing blank is stored
+	const N = store.normalizeOutlook;
+	check(
+		"normalize-strings-become-objects",
+		JSON.stringify(N(["  Alpha  ", "", "   ", "Beta"])) === JSON.stringify([{ title: "Alpha" }, { title: "Beta" }]),
+		JSON.stringify(N(["  Alpha  ", "", "   ", "Beta"])),
+	);
+	check(
+		"normalize-trims-and-drops-blank-fields",
+		JSON.stringify(N([{ title: " T ", profile: "  ", detail: " d ", mission: "", extra: "x" }])) === JSON.stringify([{ title: "T", detail: "d" }]),
+		JSON.stringify(N([{ title: " T ", profile: "  ", detail: " d ", mission: "", extra: "x" }])),
+	);
+	check(
+		"normalize-drops-junk",
+		JSON.stringify(N([{ profile: "deep" }, null, 7, "ok", { title: "  " }])) === JSON.stringify([{ title: "ok" }]),
+		JSON.stringify(N([{ profile: "deep" }, null, 7, "ok", { title: "  " }])),
+	);
+	check("normalize-non-array", JSON.stringify(N(undefined)) === "[]" && JSON.stringify(N("x")) === "[]", JSON.stringify(N("x")));
+
+	// what createPlan/setOutlook persist is always the object form (index.ts passes raw args)
+	const p6 = store.createPlan("Goal 6", "/r", ["Alpha", { title: "Beta", mission }]);
+	check("createplan-normalizes", p6.outlook.every((o) => o && typeof o === "object" && typeof o.title === "string"), JSON.stringify(p6.outlook));
+	check("createplan-keeps-mission", store.loadPlan(p6.id).outlook[1].mission === mission, "mission lost between tool and disk");
+	store.setOutlook(p6, ["gamma"]);
+	check("setoutlook-normalizes", JSON.stringify(store.loadPlan(p6.id).outlook) === JSON.stringify([{ title: "gamma" }]), JSON.stringify(store.loadPlan(p6.id).outlook));
+}
+
 // ---------------------------------------------------------------- 3. doc write
 section("3. writePlanDoc");
 {

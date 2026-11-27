@@ -177,8 +177,8 @@ ${REPORT_FORMAT}`);
  * it is the part being protected; if the final line alone is bigger than the
  * tail's slice, it is kept whole and the head takes what is left. Two
  * degradations, both honest: when the budget is too small for a head+tail cut at
- * all (or the text is a single line) it falls back to a plain head cut whose
- * marker text is the original `[truncated: N bytes removed]`; when the region
+ * all it falls back to a plain head cut whose marker text is the original
+ * `[truncated: N bytes removed]`; when the region
  * before the tail is smaller than the head budget (so no whole-line head can pair
  * with the tail) it keeps a partial leading stretch — one cut line is a better
  * price than losing the tail. A marker longer than its reserve degrades to the
@@ -195,7 +195,40 @@ export function capToBytes(text: string, maxBytes: number): [string, number] {
 	};
 	const reserve = Math.min(160, Math.floor(maxBytes / 3)); // room for the marker
 	const keep = maxBytes - reserve;
-	if (keep < 40 || !text.includes("\n")) return headOnly();
+	if (keep < 40) return headOnly();
+	if (!text.includes("\n")) {
+		// One long line (a mission written as a single paragraph, a minified line): still
+		// middle-out — the whole point of the cap is that the END survives, and the end is
+		// exactly what a head cut throws away. Cut on safe boundaries: a head that would
+		// split a surrogate pair loses that half-character instead.
+		const cps = Array.from(text);
+		const tailBudget = keep - Math.floor(keep * 0.7);
+		const headBudget = keep - tailBudget;
+		// walk code points (not UTF-16 units): a cut never splits a surrogate pair
+		let headEnd = 0;
+		let hb = 0;
+		for (const cp of cps) {
+			const b = Buffer.byteLength(cp, "utf8");
+			if (hb + b > headBudget) break;
+			hb += b;
+			headEnd++;
+		}
+		let tailStart = cps.length;
+		let tb = 0;
+		for (let i = cps.length - 1; i >= 0; i--) {
+			const b = Buffer.byteLength(cps[i], "utf8");
+			if (tb + b > tailBudget) break;
+			tb += b;
+			tailStart = i;
+		}
+		const head = cps.slice(0, headEnd).join("");
+		const tail = cps.slice(Math.max(headEnd, tailStart)).join("");
+		if (head.length === 0 || tail.length === 0) return headOnly();
+		const removed1 = total - Buffer.byteLength(head, "utf8") - Buffer.byteLength(tail, "utf8");
+		let marker1 = `… [middle truncated: ${removed1} bytes removed; the rest of this line fell in the cut]`;
+		if (Buffer.byteLength(marker1, "utf8") > reserve) marker1 = `… [middle truncated: ${removed1} bytes removed]`;
+		return [`${head}${marker1}${tail}`, removed1];
+	}
 
 	const lines = text.split("\n");
 	const width = (n: number) => Buffer.byteLength(lines.slice(0, n).join("\n"), "utf8") + (n > 0 ? 1 : 0);
