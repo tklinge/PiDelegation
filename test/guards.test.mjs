@@ -4,65 +4,26 @@
  * Run from anywhere:  node test/guards.test.mjs
  *
  * Uses pi's bundled jiti to load the extension's TS directly. Locate jiti via
- * PI_JITI env var, or auto-derive from `which pi`.
+ * PI_JITI env var, or auto-derive from `which pi` (shared harness:
+ * test/helpers/harness.mjs — jiti locator, watchdog, check counter).
  */
-import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCheck, createWatchdog, importCreateJiti } from "./helpers/harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // ---------------------------------------------------------------- watchdog
-// Hard per-suite wall-clock cap + section tracking. Catches async hangs
-// (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
-// and turns uncaught exceptions into a labeled, non-stack-only failure.
-const WATCHDOG_CAP_MS = 180000;
-let wdSection = "(startup)";
-let wdLastCheck = "(none)";
-let wdChecks = 0;
-let wdFailed = 0;
-const section = (name) => { wdSection = name; };
-const _watchdogTimer = setTimeout(() => {
-	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed}`);
-	process.exit(1);
-}, WATCHDOG_CAP_MS);
-process.on("uncaughtException", (e) => {
-	const msg = e && e.message ? e.message : String(e);
-	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed} :: ${msg}`);
-	process.exit(1);
-});
+// Hard per-suite wall-clock cap + section tracking (see helpers/harness.mjs).
+const wd = createWatchdog({ capMs: 180000 });
+const section = wd.section;
 
-function findJiti() {
-	const candidates = [];
-	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
-	try {
-		const piBin = execFileSync("which", ["pi"], { encoding: "utf8" }).trim();
-		const real = fs.realpathSync(piBin); // → …/node_modules/@earendil-works/pi-coding-agent/dist/cli.js
-		candidates.push(
-			path.join(path.dirname(real), "..", "node_modules", "jiti", "lib", "jiti.mjs"),
-		);
-	} catch {
-		/* no pi on PATH */
-	}
-	candidates.push(
-		path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "jiti", "lib", "jiti.mjs"),
-	);
-	for (const c of candidates) {
-		if (c && fs.existsSync(c)) return c;
-	}
-	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
-}
-
-const { createJiti } = await import(pathToFileSafe(findJiti()));
+const { createJiti } = await importCreateJiti();
 const jiti = createJiti(import.meta.url);
 const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
-
-function pathToFileSafe(p) {
-	return new URL(`file://${p}`).href;
-}
 
 const CFG = {
 	contextBudgetTokens: 128000,
@@ -118,12 +79,7 @@ const base = { cwd: "/tmp", sessionPath: "/tmp/x.jsonl", name: "t", missionPromp
 const usage = (total) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: total });
 const toolStart = (args) => ({ type: "tool_start", toolName: "bash", toolArgs: args, text: "→ bash" });
 
-let failures = 0;
-const check = (name, cond, extra = "") => {
-	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`);
-	if (!cond) failures++;
-	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
-};
+const check = createCheck(wd);
 
 // 1. loop detector: 5× identical consecutive calls → loop_detected + abort
 section("1. loop-detector");
@@ -284,6 +240,9 @@ section("9. capDiffstat");
 	const cappedB = capDiffstat(wide);
 	const clb = cappedB.split("\n");
 	check("capdiffstat-byte-cap", clb.length >= 2 && Buffer.byteLength(clb.slice(0, -1).join("\n"), "utf8") <= 4096, `${clb.length} lines`);
+	// the two leading spaces are the marker's real left padding (worker.ts
+	// capDiffstat appends "\n  … N more line(s) omitted") — not a typo
+	// biome-ignore lint/complexity/noAdjacentSpacesInRegex: matching capDiffstat's two-space marker indent
 	check("capdiffstat-byte-marker", /^  … \d+ more line\(s\) omitted$/.test(clb.at(-1)), clb.at(-1));
 }
 
@@ -528,7 +487,7 @@ section("12. two-tier-context-watchdog");
 // 12d. ceiling with steering unavailable → hard-abort fallback (reason unchanged)
 {
 	class NoSteerFake extends FakeTransport {
-		steer(m) {
+		steer(_m) {
 			return false;
 		}
 	}
@@ -735,7 +694,7 @@ export const getAgentDir = () => path.join("${dir}", "agent"); // empty: no glob
 	check(
 		"legacy-warn-key-ignored-harmless",
 		err === null && c.contextBudgetTokens === 150000 && !(legacyKey in c),
-		`err=${err} budget=${c && c.contextBudgetTokens}`,
+		`err=${err} budget=${c?.contextBudgetTokens}`,
 	);
 	fs.rmSync(dir, { recursive: true, force: true });
 }
@@ -896,5 +855,6 @@ section("14. rpc-wire");
 	}
 }
 
+const failures = check.failures;
 console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

@@ -8,76 +8,30 @@
  * line) and the liveLines fallback.
  *
  * Uses pi's bundled jiti to load the extension's TS directly. Locate jiti via
- * PI_JITI env var, or auto-derive from `which pi`.
+ * PI_JITI env var, or auto-derive from `which pi` (shared harness:
+ * test/helpers/harness.mjs — jiti locator with pi-pkg-root discovery, watchdog,
+ * check counter).
  */
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCheck, createWatchdog, findJiti, importCreateJiti } from "./helpers/harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // ---------------------------------------------------------------- watchdog
-// Hard per-suite wall-clock cap + section tracking. Catches async hangs
-// (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
-// and turns uncaught exceptions into a labeled, non-stack-only failure.
-const WATCHDOG_CAP_MS = 180000;
-let wdSection = "(startup)";
-let wdLastCheck = "(none)";
-let wdChecks = 0;
-let wdFailed = 0;
-const section = (name) => { wdSection = name; };
-const _watchdogTimer = setTimeout(() => {
-	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed}`);
-	process.exit(1);
-}, WATCHDOG_CAP_MS);
-process.on("uncaughtException", (e) => {
-	const msg = e && e.message ? e.message : String(e);
-	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed} :: ${msg}`);
-	process.exit(1);
-});
+// Hard per-suite wall-clock cap + section tracking (see helpers/harness.mjs).
+const wd = createWatchdog({ capMs: 180000 });
+const section = wd.section;
 
-function findJiti() {
-	const candidates = [];
-	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
-	let piPkgRoot = null;
-	try {
-		const piBin = execFileSync("which", ["pi"], { encoding: "utf8" }).trim();
-		const real = fs.realpathSync(piBin); // → …/@earendil-works/pi-coding-agent/dist[/bundle]/cli.js
-		// walk up until the directory hosting node_modules/@earendil-works/pi-tui
-		for (let d = path.dirname(real); d !== path.dirname(d); d = path.dirname(d)) {
-			if (fs.existsSync(path.join(d, "node_modules", "@earendil-works", "pi-tui"))) {
-				piPkgRoot = d;
-				break;
-			}
-		}
-		if (piPkgRoot) candidates.push(path.join(piPkgRoot, "node_modules", "jiti", "lib", "jiti.mjs"));
-	} catch {
-		/* no pi on PATH */
-	}
-	const homePkgRoot = path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent");
-	if (fs.existsSync(path.join(homePkgRoot, "node_modules", "@earendil-works", "pi-tui"))) {
-		candidates.push(path.join(homePkgRoot, "node_modules", "jiti", "lib", "jiti.mjs"));
-		piPkgRoot ??= homePkgRoot;
-	}
-	for (const c of candidates) {
-		if (c && fs.existsSync(c)) return { jiti: c, piPkgRoot };
-	}
-	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
-}
-
-function pathToFileSafe(p) {
-	return new URL(`file://${p}`).href;
-}
-
-const { jiti: jitiPath, piPkgRoot } = findJiti();
+const { jiti: jitiPath, piPkgRoot } = findJiti({ wantPiPkgRoot: true });
 // Fake HOME (set before importing the extension) so the plan-dir path
 // verification (~/.pi/plans) never touches the real ~/.pi. findJiti() above
 // already located pi's packages under the real home.
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-overlay-home-"));
 process.env.HOME = tmpHome;
-const { createJiti } = await import(pathToFileSafe(jitiPath));
+const { createJiti } = await importCreateJiti(jitiPath);
 // ui.ts imports @earendil-works/pi-tui (pi's own node_modules) and, via
 // plan-store.ts, @earendil-works/pi-coding-agent (CONFIG_DIR_NAME only) —
 // alias both so jiti can resolve them (the repo has no node_modules of its own).
@@ -101,12 +55,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const { PlanOverlayComponent, turnBar, turnFill, turnPct, turnWarningTier, widgetLines } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
 
-let failures = 0;
-const check = (name, cond, extra = "") => {
-	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`);
-	if (!cond) failures++;
-	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
-};
+const check = createCheck(wd);
 
 // ---------------------------------------------------------------- fakes
 section("fakes");
@@ -587,5 +536,6 @@ section("10. widget-review-suffix");
 
 fs.rmSync(dir, { recursive: true, force: true });
 fs.rmSync(tmpHome, { recursive: true, force: true });
+const failures = check.failures;
 console.log(failures === 0 ? "ALL OVERLAY TESTS PASSED" : `${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

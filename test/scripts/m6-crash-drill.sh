@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# R5 harness-kill drill (RESEARCH.md §8 R5, power-failure acceptance):
+# R5 harness-kill drill (power-failure acceptance; the "R5" label is the
+# original drill number from the maintainer-only research archive, which is
+# gitignored — the procedure below is self-contained):
 #   session 1 (conductor, plain backgrounded pi, NO setsid/timeout so $! is the
 #     conductor's own pid) -> dispatch a multi-step task -> kill -9 the
 #     CONDUCTOR only -> wait for the dead heartbeat to cross the 30s grace
@@ -369,9 +371,11 @@ kill -9 "$CPID" 2>/dev/null
 sleep 1
 
 # --- A2: worker liveness right after the conductor kill.
-# Sept 2026 platform reality (pi 0.85.x): the worker exits on stdin EOF,
-# so it dies with the conductor. PASS = dead (a real power failure kills
-# both processes anyway).
+# Observed on pi 0.85.x: the worker exits on stdin EOF, so it died with the
+# conductor. PASS = dead (a real power failure kills both processes anyway).
+# This is an observation, not a contract — re-verify after a pi upgrade; a pi
+# that keeps the worker alive lands in the WARN branch and the drill still
+# proceeds (the recovery scan is what must reap it).
 WORKER_ALIVE=0
 if [ -n "$(fd_holders)" ]; then
   WORKER_ALIVE=1
@@ -382,7 +386,7 @@ echo "$WORKER_ALIVE" > "$BASE/worker-alive-after-kill.txt"
 if [ "$WORKER_ALIVE" = "0" ]; then
   log "PASS A2: worker $WORKER_PID exited with the conductor (stdin-EOF shutdown)"
 else
-  log "WARN A2: worker $WORKER_PID still live after kill -9 (unexpected on pi 0.85.x)"
+  log "WARN A2: worker $WORKER_PID still live after kill -9 (pi 0.85.x exited it on stdin EOF — re-verify this expectation after a pi upgrade)"
 fi
 
 # --- Phase 2: disk state immediately after the crash
@@ -416,13 +420,14 @@ if [ -n "$HB" ]; then
   while [ $SECONDS -lt $wdeadline ]; do
     AGE=$(( $(date +%s) - HBS ))
     [ "$AGE" -ge 31 ] && break
-    # The worker already exited with the conductor (stdin-EOF shutdown, Sept
-    # 2026 platform reality) — EXPECTED now. The scan still only marks t1
+    # The worker already exited with the conductor (stdin-EOF shutdown,
+    # observed on pi 0.85.x — re-verify after a pi upgrade) — EXPECTED there.
+    # The scan still only marks t1
     # once the heartbeat crosses the 30s grace window, so keep waiting
     # regardless; never break early (early launch = fresh heartbeat = scan
     # skips the task = every downstream assertion fails).
     if [ "$WORKER_GONE_NOTED" = "0" ] && [ -n "${WORKER_PID:-}" ] && ! kill -0 "$WORKER_PID" 2>/dev/null; then
-      log "note: worker $WORKER_PID exited with the conductor (expected on pi 0.85.x) — still waiting for the 30s grace window"
+      log "note: worker $WORKER_PID exited with the conductor (expected on pi 0.85.x, where stdin EOF stops it) — still waiting for the 30s grace window"
       WORKER_GONE_NOTED=1
     fi
     sleep 2
@@ -522,8 +527,10 @@ def leftovers():
 left = leftovers()
 check("A3 no-worker-leftovers", not left, f"leftovers={left}" if left else "no process references the worker (fd or pi-in-repo)")
 
-# A4: recovery-scan notification in session 2 (interrupted marking; no live
-# orphan exists to kill on pi 0.85.x, so no "killed ..." clause is expected)
+# A4: recovery-scan notification in session 2 (interrupted marking; on pi
+# 0.85.x no live orphan survives the conductor, so no "killed ..." clause is
+# expected there — a newer pi that keeps the worker alive SHOULD produce one,
+# which is a finding about pi, not a drill bug)
 try:
     s2 = open(s2log).read()
 except Exception:

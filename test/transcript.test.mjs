@@ -4,71 +4,27 @@
  * Run from anywhere:  node test/transcript.test.mjs
  *
  * Uses pi's bundled jiti to load the extension's TS directly. Locate jiti via
- * PI_JITI env var, or auto-derive from `which pi`.
+ * PI_JITI env var, or auto-derive from `which pi` (shared harness:
+ * test/helpers/harness.mjs — jiti locator, watchdog, check counter).
  */
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCheck, createWatchdog, importCreateJiti } from "./helpers/harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // ---------------------------------------------------------------- watchdog
-// Hard per-suite wall-clock cap + section tracking. Catches async hangs
-// (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
-// and turns uncaught exceptions into a labeled, non-stack-only failure.
-const WATCHDOG_CAP_MS = 180000;
-let wdSection = "(startup)";
-let wdLastCheck = "(none)";
-let wdChecks = 0;
-let wdFailed = 0;
-const section = (name) => { wdSection = name; };
-const _watchdogTimer = setTimeout(() => {
-	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed}`);
-	process.exit(1);
-}, WATCHDOG_CAP_MS);
-process.on("uncaughtException", (e) => {
-	const msg = e && e.message ? e.message : String(e);
-	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed} :: ${msg}`);
-	process.exit(1);
-});
+// Hard per-suite wall-clock cap + section tracking (see helpers/harness.mjs).
+const wd = createWatchdog({ capMs: 180000 });
+const section = wd.section;
 
-function findJiti() {
-	const candidates = [];
-	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
-	try {
-		const piBin = execFileSync("which", ["pi"], { encoding: "utf8" }).trim();
-		const real = fs.realpathSync(piBin); // → …/node_modules/@earendil-works/pi-coding-agent/dist/cli.js
-		candidates.push(
-			path.join(path.dirname(real), "..", "node_modules", "jiti", "lib", "jiti.mjs"),
-		);
-	} catch {
-		/* no pi on PATH */
-	}
-	candidates.push(
-		path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "jiti", "lib", "jiti.mjs"),
-	);
-	for (const c of candidates) {
-		if (c && fs.existsSync(c)) return c;
-	}
-	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
-}
-
-function pathToFileSafe(p) {
-	return new URL(`file://${p}`).href;
-}
-
-const { createJiti } = await import(pathToFileSafe(findJiti()));
+const { createJiti } = await importCreateJiti();
 const jiti = createJiti(import.meta.url);
 const { transcriptLines } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/transcript.ts"));
 
-let failures = 0;
-const check = (name, cond, extra = "") => {
-	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`);
-	if (!cond) failures++;
-	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
-};
+const check = createCheck(wd);
 
 // ---------------------------------------------------------------- fixture
 section("fixture");
@@ -174,5 +130,6 @@ check("empty-file-empty-array", JSON.stringify(transcriptLines(emptyPath)) === "
 
 fs.rmSync(dir, { recursive: true, force: true });
 
+const failures = check.failures;
 console.log(failures === 0 ? "ALL TRANSCRIPT TESTS PASSED" : `${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

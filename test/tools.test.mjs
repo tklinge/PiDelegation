@@ -17,52 +17,24 @@
  * NOTE: dispatch_task is NOT run end-to-end here (it spawns a real worker);
  * its live behavior is covered by the integration drills under test/scripts
  * + guards.test.mjs.
+ *
+ * Jiti locator, watchdog, and check-counter come from the shared harness
+ * (test/helpers/harness.mjs); the pi locator below (version report +
+ * spawn-smoke) is suite-local.
  */
-import { createRequire } from "node:module";
 import { execSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCheck, createWatchdog, importCreateJiti } from "./helpers/harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // ---------------------------------------------------------------- watchdog
-// Hard per-suite wall-clock cap + section tracking. Catches async hangs
-// (spawn-smoke child that never exits, kill-ladder awaits, jiti-load stalls)
-// and turns uncaught exceptions into a labeled, non-stack-only failure.
-const WATCHDOG_CAP_MS = 180000;
-let wdSection = "(startup)";
-let wdLastCheck = "(none)";
-let wdChecks = 0;
-let wdFailed = 0;
-const section = (name) => { wdSection = name; };
-const _watchdogTimer = setTimeout(() => {
-	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed}`);
-	process.exit(1);
-}, WATCHDOG_CAP_MS);
-process.on("uncaughtException", (e) => {
-	const msg = e && e.message ? e.message : String(e);
-	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" checks=${wdChecks} failed=${wdFailed} :: ${msg}`);
-	process.exit(1);
-});
-
-function findJiti() {
-	const candidates = [];
-	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
-	try {
-		const piBin = execSync("which pi", { encoding: "utf8" }).trim();
-		const real = fs.realpathSync(piBin);
-		candidates.push(path.join(path.dirname(real), "..", "node_modules", "jiti", "lib", "jiti.mjs"));
-	} catch {
-		/* no pi on PATH */
-	}
-	candidates.push(
-		path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "jiti", "lib", "jiti.mjs"),
-	);
-	for (const c of candidates) if (c && fs.existsSync(c)) return c;
-	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
-}
+// Hard per-suite wall-clock cap + section tracking (see helpers/harness.mjs).
+const wd = createWatchdog({ capMs: 180000 });
+const section = wd.section;
 
 // pi locator: resolve the pi CLI entry + its package root (drives the
 // version report and the spawn-smoke). `which pi` first, then the known ~/.local/bin/pi
@@ -109,7 +81,7 @@ function locatePi() {
 	return null;
 }
 
-const { createJiti } = await import(new URL(`file://${findJiti()}`).href);
+const { createJiti } = await importCreateJiti();
 
 // Real home first (for locating pi's packages), then fake HOME so plans +
 // agent config never touch the real ~/.pi
@@ -189,6 +161,10 @@ const commands = {};
 const eventHandlers = {};
 const sentMessages = [];
 const sentUserMessages = [];
+// review-evidence sink: the evidence store persists every lifecycle entry through
+// pi's appendEntry, so capturing it here is the only observation channel for the
+// gate's evidence log (and how the two approval channels are compared, F8)
+const evidenceEntries = [];
 // pi makes freshly registered tools active by default and the extension
 // never trims them — all five delegation tools stay active for the session
 // (KV-stable: setActiveTools must never be called)
@@ -200,7 +176,9 @@ const notifications = [];
 const piEventListeners = {};
 const fakePi = {
 	on: (name, handler) => {
-		(eventHandlers[name] ??= []).push(handler);
+		const list = eventHandlers[name] ?? [];
+		list.push(handler);
+		eventHandlers[name] = list;
 	},
 	registerTool: (def) => {
 		tools[def.name] = def;
@@ -208,7 +186,7 @@ const fakePi = {
 	registerCommand: (name, def) => {
 		commands[name] = def;
 	},
-	events: { on: (channel, cb) => { (piEventListeners[channel] ??= []).push(cb); } }, // pi event-bus listeners
+	events: { on: (channel, cb) => { const l = piEventListeners[channel] ?? []; l.push(cb); piEventListeners[channel] = l; } }, // pi event-bus listeners
 	getActiveTools: () => [...activeTools],
 	setActiveTools: (names) => {
 		setActiveCalls.push([...names]);
@@ -220,6 +198,9 @@ const fakePi = {
 	sendUserMessage: (content, options) => {
 		sentUserMessages.push({ content, options });
 		return Promise.resolve();
+	},
+	appendEntry: (customType, data) => {
+		evidenceEntries.push({ type: customType, data });
 	},
 };
 
@@ -247,12 +228,7 @@ for (const h of eventHandlers.session_start ?? []) await h({}, fakeCtx);
 // ---------------------------------------------------------------- checks
 section("checks (lifecycle)");
 
-let failures = 0;
-const check = (name, cond, extra = "") => {
-	console.log(`${cond ? "PASS" : "FAIL"} ${name}${extra ? ` — ${extra}` : ""}`);
-	if (!cond) failures++;
-	wdLastCheck = name; wdChecks++; if (!cond) wdFailed++;
-};
+const check = createCheck(wd, { dashExtra: true });
 
 // ---------------------------------------------------------------- installed-pi version (informational)
 section("p2-pi-version");
@@ -272,7 +248,7 @@ section("p9-spawn-smoke");
 {
 	const P9_TIMEOUT_MS = 30000; // hard cap; bogus-model pi exits in <1s, this is belt-and-braces
 	const pi = locatePi();
-	if (!pi || !pi.cli) {
+	if (!pi?.cli) {
 		console.log("SKIP p9-spawn-smoke — pi CLI could not be located on this machine");
 	} else {
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-p9-"));
@@ -391,6 +367,10 @@ let planId;
 }
 
 // set_outlook replaces the outlook
+// one block per section is this file's layout (a section's consts stay out of
+// module scope and out of the neighbours' reach); this one declares none today
+// so the finding is style-only — the block is kept for that uniform shape
+// biome-ignore lint/complexity/noUselessLoneBlockStatements: deliberate per-section scope block, house test layout
 {
 	await tools.set_outlook.execute("tc4", { titles: ["A2", "B2", "C2"] }, new AbortController().signal, () => {}, fakeCtx);
 	check("set-outlook", readPlan(planId).outlook.join(",") === "A2,B2,C2", readPlan(planId).outlook.join(","));
@@ -675,15 +655,15 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 			{ id: "t2", title: "Fix typos in ch05", status: "failed", failureReason: "max_turns", turns: 60 },
 		],
 	};
-	let closed = false;
 	let renders = 0;
 	const tui = { requestRender: () => renders++, terminal: { columns: 160, rows: 40 } };
 	const comp = new ui.PlanOverlayComponent({
 		tui,
 		theme: fakeTheme,
-		done: () => {
-			closed = true;
-		},
+		// this component is never closed in this section (esc leaves a pager, not
+		// the overlay), so the sink is a no-op; overlay close itself is asserted
+		// for comp2 below ("overlay-close")
+		done: () => {},
 		getSnapshot: () => ({ plan: fakePlan, recoverable: [], running: null, liveLines: ["→ bash ls", "… thinking", "hello world"] }),
 	});
 	const out = comp.render(160).join("\n");
@@ -1042,7 +1022,6 @@ section("graceful-finish-turns");
 {
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 	const realRunWorker = workerMod.runWorker;
-	let lastCfg = null;
 	const usage = { input: 200, output: 80, cacheRead: 10, cacheWrite: 5 };
 	const turnResult = (finalText) => ({
 		exitCode: 0,
@@ -1053,8 +1032,7 @@ section("graceful-finish-turns");
 		failureReason: "max_turns",
 		stderrTail: "",
 	});
-	workerMod.runWorker = async (opts) => {
-		lastCfg = opts.config;
+	workerMod.runWorker = async (_opts) => {
 		return turnResult(
 			"### Digest\n- over turns but done\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
 		);
@@ -1096,11 +1074,11 @@ section("graceful-finish-turns");
 	);
 
 	// (b) EMPTY finalText at the turn cap → unchanged failed path
-	workerMod.runWorker = async (opts) => {
-		lastCfg = opts.config;
+	workerMod.runWorker = async (_opts) => {
 		return turnResult("");
 	};
-	const resTF = await tools.dispatch_task.execute("tt2", { mission: "turn cap t2", title: "Turn cap t2" }, new AbortController().signal, () => {}, fakeCtx);
+	// the dispatch's on-disk effect is what the checks below read back
+	await tools.dispatch_task.execute("tt2", { mission: "turn cap t2", title: "Turn cap t2" }, new AbortController().signal, () => {}, fakeCtx);
 	const tftask = readPlan(secondPlanId).tasks.at(-1);
 	check(
 		"turn-cap-empty-report-failed",
@@ -1117,8 +1095,7 @@ section("graceful-finish-turns");
 	}
 
 	// (c) a done+overTurns task is resumable via resumeTaskId
-	workerMod.runWorker = async (opts) => {
-		lastCfg = opts.config;
+	workerMod.runWorker = async (_opts) => {
 		return { exitCode: 0, finalText: "### Digest\n- resumed ok after turn cap", turns: 2, usage, peakContextTokens: 1000, failureReason: null, stderrTail: "" };
 	};
 	await tools.dispatch_task.execute("tt3", { mission: "turn cap t3 resume", title: "Turn cap t3", resumeTaskId: ttask.id }, new AbortController().signal, () => {}, fakeCtx);
@@ -1721,7 +1698,13 @@ section("interruption resilience");
 	check("r1-orphan-interrupted", killPlan.tasks[0].status === "interrupted" && !!killPlan.tasks[0].endedAt, killPlan.tasks[0].status);
 	// the SIGTERM'd child may linger as a zombie until libuv reaps it — poll briefly
 	let aliveAfter = true;
-	for (let i = 0; i < 40 && (aliveAfter = isPidAlive(sleepPid)); i++) await new Promise((r) => setTimeout(r, 250));
+	// poll first, sleep only while the child lives: same poll/sleep counts and
+	// same final aliveAfter as the old assign-in-loop-condition form
+	for (let i = 0; i < 40; i++) {
+		aliveAfter = isPidAlive(sleepPid);
+		if (!aliveAfter) break;
+		await new Promise((r) => setTimeout(r, 250));
+	}
 	check("r1-orphan-killed", !aliveAfter, `pid ${sleepPid} still alive=${aliveAfter}`);
 	check(
 		"r1-orphan-kill-callback",
@@ -2710,6 +2693,10 @@ section("plan-state integrity");
 	// (d) PERMS: plan dir 0700; plan.json / report / session 0600 (umask-
 	// independent — the stubbed worker creates session.jsonl under the ambient
 	// umask, the executor tightens it)
+	// sub-case block, the layout every (a)-(d) sub-case in this section uses: the
+	// consts here already live in the nested try, so the finding is style-only
+	// and the autofix would dedent ~24 lines of integration checks for nothing
+	// biome-ignore lint/complexity/noUselessLoneBlockStatements: deliberate sub-case grouping block, house test layout
 	{
 		workerModI.runWorker = doneWorker(true);
 		try {
@@ -2820,7 +2807,7 @@ section("plan-state integrity");
 		let c4err;
 		try { loadConfig(scratchRepo); } catch (e) { c4err = e; }
 		check("c4-bad-defaultprofile-throws", c4err !== undefined && /defaultProfile 'nope'/.test(c4err.message), c4err?.message ?? "no throw");
-		check("c4-bad-defaultprofile-lists-available", c4err !== undefined && c4err.message.includes("alpha") && c4err.message.includes("beta"), c4err?.message ?? "");
+		check("c4-bad-defaultprofile-lists-available", c4err?.message.includes("alpha") && c4err.message.includes("beta"), c4err?.message ?? "");
 
 		// back-compat: no defaultProfile → loads fine
 		fs.writeFileSync(cfgFileC4, JSON.stringify({
@@ -3278,6 +3265,229 @@ section("t2-review-gate");
 	fs.rmSync(gateCfgFile, { force: true });
 }
 
+// ---------------------------------------------------------------- F8: approval binds the doc as it stands
+//
+// The one intentional behavior change of this plan (DESIGN.md §5.5, Decisions §6):
+// approval re-reads and re-hashes the doc of record, so a gate re-armed by drift
+// is closable by approving — while dispatch still compares the doc against the
+// APPROVED-AT hash, so a later edit re-arms again (both directions asserted here).
+// Evidence entries are observed through pi's appendEntry sink (the store's only
+// persistence channel), which is also what makes the two approval channels
+// comparable.
+section("t8-f8-approval-binds-doc");
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realRunWorker = workerMod.runWorker;
+	const reviewMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/review.ts"));
+	const sha = (s) => reviewMod.sha256Hex(s);
+	const f8Cfg = path.join(scratchRepo, ".pi", "delegation.json");
+	fs.writeFileSync(f8Cfg, JSON.stringify({ reviewGate: "hard" }));
+
+	workerMod.runWorker = async () => ({
+		exitCode: 0,
+		finalText: "### Digest\n- f8 ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+		turns: 1,
+		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+		peakContextTokens: 100,
+		failureReason: null,
+		stderrTail: "",
+	});
+
+	let f8Seq = 0;
+	const startF8 = async (goal) => {
+		const res = await tools.start_plan.execute(`tf8a${f8Seq++}`, { goal, outlook: ["F8 step"] }, new AbortController().signal, () => {}, fakeCtx);
+		return res.details.planId;
+	};
+	const f8DocPath = (id) => path.join(scratchRepo, readPlan(id).review.file);
+	const f8DiskHash = (id) => sha(fs.readFileSync(f8DocPath(id), "utf8"));
+	const f8Dispatch = async (mission) => {
+		try {
+			await tools.dispatch_task.execute(`tf8b${f8Seq++}`, { mission }, new AbortController().signal, () => {}, fakeCtx);
+			return null;
+		} catch (e) {
+			return e.message;
+		}
+	};
+	const f8Done = async () => {
+		await tools.complete_plan.execute(`tf8c${f8Seq++}`, { summary: "F8 drill complete." }, new AbortController().signal, () => {}, fakeCtx);
+	};
+	const approvals = () => evidenceEntries.filter((e) => e.data.event === "approved");
+
+	try {
+		// ---- direction 1: approval closes the gate; an edit AFTER approval re-arms it
+		const id1 = await startF8("F8 approval binds doc");
+		await commands.planreview.handler("approve", fakeCtx);
+		const p1 = readPlan(id1);
+		check(
+			"f8-approve-hashes-current-doc",
+			p1.review.status === "approved" && p1.review.contentHash === f8DiskHash(id1),
+			`${String(p1.review.contentHash).slice(0, 12)} vs disk ${f8DiskHash(id1).slice(0, 12)}`,
+		);
+		check(
+			"f8-approve-evidence-binds-doc-hash",
+			approvals().at(-1)?.data.contentHash === f8DiskHash(id1) && approvals().at(-1)?.data.source === "manual",
+			JSON.stringify(approvals().at(-1)?.data ?? null),
+		);
+		check("f8-dispatch-after-approve", (await f8Dispatch("unchanged doc")) === null, "guard: unchanged doc dispatches");
+
+		// an edit AFTER approval: the drift check keeps its teeth
+		const evidBefore = evidenceEntries.length;
+		fs.appendFileSync(f8DocPath(id1), "\nLate human edit.\n");
+		const driftedHash = f8DiskHash(id1);
+		const driftErr = await f8Dispatch("edited doc");
+		const p2 = readPlan(id1);
+		const pendingEvidence = evidenceEntries.slice(evidBefore).map((e) => e.data).filter((d) => d.event === "pending");
+		check(
+			"f8-edit-after-approval-blocks",
+			/dispatch_task blocked.*changed after approval/.test(driftErr ?? "") && p2.review.status === "pending" && p2.review.approvedAt === undefined,
+			driftErr ?? JSON.stringify(p2.review),
+		);
+		check(
+			"f8-drift-rearm-records-pending-evidence",
+			pendingEvidence.length === 1 && pendingEvidence[0].contentHash === driftedHash,
+			JSON.stringify(pendingEvidence),
+		);
+		check(
+			"f8-drift-message-says-approve-the-changed-doc",
+			/read it first/.test(driftErr ?? "") && /re-approve the changed doc/.test(driftErr ?? "") && /\/planreview approve/.test(driftErr ?? ""),
+			driftErr ?? "no throw",
+		);
+		// the direction that was broken: approving now closes the drift-re-armed gate
+		await commands.planreview.handler("approve", fakeCtx);
+		const p3 = readPlan(id1);
+		check(
+			"f8-approve-after-drift-unblocks",
+			p3.review.status === "approved" && p3.review.contentHash === driftedHash && (await f8Dispatch("re-approved")) === null,
+			JSON.stringify(readPlan(id1).review),
+		);
+		check(
+			"f8-approve-after-drift-evidence",
+			approvals().at(-1)?.data.contentHash === driftedHash && approvals().at(-1)?.data.source === "manual",
+			JSON.stringify(approvals().at(-1)?.data ?? null),
+		);
+
+		// re-approving an unchanged approved doc = no-op (no new evidence, approvedAt kept)
+		const approvedAt1 = readPlan(id1).review.approvedAt;
+		const approvalsBefore = approvals().length;
+		const notesBefore = notifications.length;
+		await commands.planreview.handler("approve", fakeCtx);
+		check(
+			"f8-reapprove-unchanged-noop",
+			readPlan(id1).review.approvedAt === approvedAt1 && approvals().length === approvalsBefore,
+			`approvedAt ${readPlan(id1).review.approvedAt} vs ${approvedAt1}, evidence ${approvals().length} vs ${approvalsBefore}`,
+		);
+		check(
+			"f8-reapprove-unchanged-notifies",
+			notifications.length > notesBefore && /already approved/.test(notifications.at(-1)[0]),
+			JSON.stringify(notifications.at(-1) ?? null),
+		);
+		await f8Done();
+
+		// ---- a conductor edit BEFORE any approval: the approval must bind it
+		const id2 = await startF8("F8 edit before approval");
+		fs.appendFileSync(f8DocPath(id2), "\nConductor edit while pending.\n");
+		const editedHash = f8DiskHash(id2);
+		await commands.planreview.handler("approve", fakeCtx);
+		check("f8-approve-binds-pre-approval-edit", readPlan(id2).review.contentHash === editedHash, JSON.stringify(readPlan(id2).review.contentHash));
+		check("f8-first-dispatch-after-pre-approval-edit", (await f8Dispatch("first task")) === null, "approval must bind the edited doc");
+		await f8Done();
+
+		// ---- an absent doc must never satisfy the gate
+		const id3 = await startF8("F8 missing doc");
+		fs.rmSync(f8DocPath(id3));
+		fs.rmSync(path.join(tmpHome, ".pi", "plans", id3, "plan.md"), { force: true });
+		const missingNotes = notifications.length;
+		await commands.planreview.handler("approve", fakeCtx);
+		check(
+			"f8-missing-doc-refuses-approval",
+			readPlan(id3).review.status === "pending" && readPlan(id3).review.approvedAt === undefined,
+			JSON.stringify(readPlan(id3).review),
+		);
+		check(
+			"f8-missing-doc-names-the-path",
+			notifications.length > missingNotes && /not readable on disk/.test(notifications.at(-1)[0]) && notifications.at(-1)[0].includes(readPlan(id3).review.file),
+			JSON.stringify(notifications.at(-1) ?? null),
+		);
+		await f8Done();
+
+		// ---- the /plan overlay `a` path produces the SAME evidence shape
+		const id4 = await startF8("F8 overlay approval");
+		fs.appendFileSync(f8DocPath(id4), "\nEdit before overlay approval.\n");
+		const overlayHash = f8DiskHash(id4);
+		let overlayComp = null;
+		const overlayCtx = {
+			...fakeCtx,
+			mode: "tui",
+			ui: {
+				...fakeCtx.ui,
+				custom: async (factory) => {
+					overlayComp = factory(
+						{ requestRender: () => {}, terminal: { columns: 120, rows: 40 } },
+						{ fg: (_c, t) => t, bold: (t) => t },
+						undefined,
+						() => {},
+					);
+					return undefined;
+				},
+			},
+		};
+		await commands.plan.handler("", overlayCtx);
+		const approvalsBeforeOverlay = approvals().length;
+		check("f8-overlay-opened", overlayComp != null, String(overlayComp));
+		if (overlayComp) {
+			try {
+				overlayComp.handleInput("a"); // arms the double-press confirm
+				overlayComp.handleInput("a"); // approves (manual evidence)
+			} finally {
+				overlayComp.dispose?.();
+			}
+		}
+		const overlayEntry = approvals().at(-1)?.data;
+		const cmdEntry = approvals()[approvalsBeforeOverlay - 1]?.data;
+		check(
+			"f8-overlay-approve-records-evidence",
+			approvals().length === approvalsBeforeOverlay + 1 && overlayEntry?.source === "manual" && overlayEntry?.contentHash === overlayHash,
+			JSON.stringify(overlayEntry ?? null),
+		);
+		check(
+			"f8-approval-paths-identical-shape",
+			JSON.stringify(Object.keys(overlayEntry ?? {}).sort()) === JSON.stringify(Object.keys(cmdEntry ?? {}).sort()) &&
+				cmdEntry?.source === overlayEntry?.source &&
+				cmdEntry?.event === overlayEntry?.event &&
+				typeof overlayEntry?.contentHash === "string" && /^[0-9a-f]{64}$/.test(String(overlayEntry?.contentHash)),
+			`overlay=${JSON.stringify(overlayEntry ?? null)} cmd=${JSON.stringify(cmdEntry ?? null)}`,
+		);
+		check("f8-overlay-approve-unblocks", (await f8Dispatch("approved via key a")) === null, "key-a approval must close the gate");
+		await f8Done();
+
+		// ---- advisory is unchanged: drift warns and dispatches
+		fs.writeFileSync(f8Cfg, JSON.stringify({ reviewGate: "advisory" }));
+		const id5 = await startF8("F8 advisory drift");
+		await commands.planreview.handler("approve", fakeCtx);
+		fs.appendFileSync(f8DocPath(id5), "\nAdvisory drift edit.\n");
+		const advisoryNotes = notifications.length;
+		check("f8-advisory-drift-dispatches", (await f8Dispatch("advisory drifted")) === null, "advisory must still dispatch");
+		check(
+			"f8-advisory-drift-warns",
+			notifications.length > advisoryNotes && notifications.slice(advisoryNotes).some(([t]) => /changed after approval/.test(t)),
+			JSON.stringify(notifications.slice(advisoryNotes).map(([t]) => t.slice(0, 60))),
+		);
+		// advisory re-arms on drift too (status back to pending), and a re-approval there
+		// binds the doc exactly as in hard mode
+		check("f8-advisory-drift-rearms", readPlan(id5).review.status === "pending", JSON.stringify(readPlan(id5).review));
+		await commands.planreview.handler("approve", fakeCtx);
+		check(
+			"f8-advisory-reapprove-binds-doc",
+			readPlan(id5).review.status === "approved" && readPlan(id5).review.contentHash === f8DiskHash(id5) && (await f8Dispatch("advisory re-approved")) === null,
+			JSON.stringify(readPlan(id5).review),
+		);
+		await f8Done();
+		fs.rmSync(f8Cfg, { force: true });
+	} finally {
+		workerMod.runWorker = realRunWorker;
+	}
+}
+
 // ---------------------------------------------------------------- T3 dispatch_scout
 section("t3-dispatch-scout");
 {
@@ -3386,6 +3596,7 @@ section("t4-agile-review");
 // ---------------------------------------------------------------- cleanup
 section("cleanup");
 
+const failures = check.failures;
 console.log(failures === 0 ? "ALL TOOLS TESTS PASSED" : `${failures} FAILURES`);
 fs.rmSync(tmpHome, { recursive: true, force: true });
 process.exit(failures === 0 ? 0 : 1);

@@ -5,62 +5,27 @@
  *
  * Uses pi's bundled jiti to load the extension's TS directly. Locate jiti via
  * PI_JITI env var, or auto-derive from `which pi`. Follows the guards/tools
- * suite pattern: fake HOME set BEFORE import, stub alias for
- * @earendil-works/pi-coding-agent, check() counter, watchdog.
+ * suite pattern (shared harness: test/helpers/harness.mjs — jiti locator,
+ * watchdog, check() counter): fake HOME set BEFORE import, stub alias for
+ * @earendil-works/pi-coding-agent.
  */
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { createCheck, createWatchdog, importCreateJiti } from "./helpers/harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // ---------------------------------------------------------------- watchdog
-// Hard per-suite wall-clock cap + section tracking (see guards.test.mjs).
-const WATCHDOG_CAP_MS = 120000;
-let wdSection = "(startup)";
-let wdLastCheck = "(none)";
-const section = (name) => { wdSection = name; };
-setTimeout(() => {
-	console.error(`[watchdog] TIMEOUT after ${WATCHDOG_CAP_MS}ms — section="${wdSection}" lastCheck="${wdLastCheck}"`);
-	process.exit(1);
-}, WATCHDOG_CAP_MS);
-process.on("uncaughtException", (e) => {
-	const msg = e && e.message ? e.message : String(e);
-	console.error(`[watchdog] UNCAUGHT EXCEPTION — section="${wdSection}" lastCheck="${wdLastCheck}" :: ${msg}`);
-	process.exit(1);
-});
+// Hard per-suite wall-clock cap + section tracking (see helpers/harness.mjs;
+// counters:false keeps this suite's leaner watchdog message + check tracking).
+const wd = createWatchdog({ capMs: 120000, counters: false });
+const section = wd.section;
 
-let failures = 0;
-const check = (name, cond, extra = "") => {
-	console.log(`${cond ? "PASS" : "FAIL"} ${name} ${extra}`.trimEnd());
-	if (!cond) failures++;
-	wdLastCheck = name;
-};
+const check = createCheck(wd, { trimEnd: true });
 
-function findJiti() {
-	const candidates = [];
-	if (process.env.PI_JITI) candidates.push(process.env.PI_JITI);
-	try {
-		const piBin = execFileSync("which", ["pi"], { encoding: "utf8" }).trim();
-		const real = fs.realpathSync(piBin); // → …/node_modules/@earendil-works/pi-coding-agent/dist/cli.js
-		candidates.push(
-			path.join(path.dirname(real), "..", "node_modules", "jiti", "lib", "jiti.mjs"),
-		);
-	} catch {
-		/* no pi on PATH */
-	}
-	candidates.push(
-		path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "jiti", "lib", "jiti.mjs"),
-	);
-	for (const c of candidates) {
-		if (c && fs.existsSync(c)) return c;
-	}
-	throw new Error("cannot locate pi's bundled jiti (set PI_JITI)");
-}
-
-const { createJiti } = await import(pathToFileURL(findJiti()).href);
+const { createJiti } = await importCreateJiti();
 
 // Fake HOME BEFORE importing any module that touches ~/.pi (isolation).
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pi-delegation-review-"));
@@ -223,8 +188,8 @@ section("6. plan-store review round-trip");
 	let re = store.loadPlan(p.id);
 	check(
 		"store-pending-roundtrip",
-		re && re.review && re.review.status === "pending" && re.review.file === ".pi/plan-review/x.md" && re.review.reviewedVersion === 1,
-		JSON.stringify(re && re.review),
+		re?.review && re.review.status === "pending" && re.review.file === ".pi/plan-review/x.md" && re.review.reviewedVersion === 1,
+		JSON.stringify(re?.review),
 	);
 	re.review = {
 		status: "approved", source: "manual", file: ".pi/plan-review/x.md",
@@ -234,13 +199,13 @@ section("6. plan-store review round-trip");
 	re = store.loadPlan(p.id);
 	check(
 		"store-approved-roundtrip",
-		re && re.review && re.review.status === "approved" && re.review.source === "manual" &&
+		re?.review && re.review.status === "approved" && re.review.source === "manual" &&
 			re.review.contentHash === "ab".repeat(32) && re.review.reviewedVersion === 2,
-		JSON.stringify(re && re.review),
+		JSON.stringify(re?.review),
 	);
 	store.updatePlan(re, { status: "superseded" });
 	re = store.loadPlan(p.id);
-	check("store-superseded-roundtrip", re && re.status === "superseded", re && re.status);
+	check("store-superseded-roundtrip", re && re.status === "superseded", re?.status);
 	check("store-terminal-superseded", re ? types.IS_TERMINAL_PLAN(re) === true : false);
 	// Malformed review → dropped entirely (defensive)
 	const jsonPath = store.planJsonPath(re.id);
@@ -248,15 +213,15 @@ section("6. plan-store review round-trip");
 	raw.review = { status: "weird", file: "x" };
 	fs.writeFileSync(jsonPath, JSON.stringify(raw));
 	const bad = store.loadPlan(re.id);
-	check("store-malformed-review-dropped", bad && bad.review === undefined, JSON.stringify(bad && bad.review));
+	check("store-malformed-review-dropped", bad && bad.review === undefined, JSON.stringify(bad?.review));
 	// Valid minimal review → kept, unknown fields ignored
 	raw.review = { status: "approved", file: "f.md", reviewedVersion: 1, extra: "ignored" };
 	fs.writeFileSync(jsonPath, JSON.stringify(raw));
 	const ok = store.loadPlan(re.id);
 	check(
 		"store-valid-review-keeps-known",
-		ok && ok.review && ok.review.file === "f.md" && ok.review.reviewedVersion === 1 && ok.review.extra === undefined,
-		JSON.stringify(ok && ok.review),
+		ok?.review && ok.review.file === "f.md" && ok.review.reviewedVersion === 1 && ok.review.extra === undefined,
+		JSON.stringify(ok?.review),
 	);
 }
 
@@ -281,5 +246,77 @@ section("7. buildMissionPrompt planContext");
 	check("mission-pc-empty-omitted", !prompts.buildMissionPrompt({ ...base, planContext: {} }).includes("PLAN OF RECORD"));
 }
 
+// ---------------------------------------------------------------- 8. approval policy (F8)
+section("8. applyApprovalEvidence (approval binds the doc as it stands)");
+{
+	const doc = "# Gate\n\n## Steps\n\n- [ ] A\n";
+	const hash = (s) => review.sha256Hex(s);
+	const mkPlan = (reviewBlock) => ({
+		id: "p-approval", version: 3, goal: "Gate", repo: "/r", createdAt: "", updatedAt: "", status: "active",
+		outlook: [], tasks: [], review: reviewBlock,
+	});
+	const pending = { status: "pending", file: ".pi/plan-review/p.md", contentHash: hash("# OLD\n"), reviewedVersion: 1 };
+
+	// a plain approval binds the bytes handed in, not the stored hash
+	{
+		const plan = mkPlan({ ...pending });
+		const out = review.applyApprovalEvidence(plan, doc, "2026-09-07T12:00:00.000Z");
+		check("approve-kind-approved", out.kind === "approved", out.kind);
+		check("approve-binds-doc-hash", out.review?.contentHash === hash(doc), String(out.review?.contentHash).slice(0, 12));
+		check("approve-not-stored-hash", out.review?.contentHash !== pending.contentHash);
+		check("approve-fields", out.review?.status === "approved" && out.review?.source === "manual" && out.review?.approvedAt === "2026-09-07T12:00:00.000Z");
+		check("approve-syncs-reviewed-version", out.review?.reviewedVersion === 3, String(out.review?.reviewedVersion));
+		check("approve-keeps-file", out.review?.file === ".pi/plan-review/p.md");
+		check("approve-evidence-hash-is-doc", out.evidence?.contentHash === hash(doc) && out.evidence?.event === "approved" && out.evidence?.source === "manual");
+		check("approve-evidence-at", out.evidence?.at === "2026-09-07T12:00:00.000Z" && out.evidence?.planId === "p-approval");
+		check("approve-pure-input", plan.review.status === "pending" && plan.review.contentHash === pending.contentHash, JSON.stringify(plan.review));
+		check("approve-carried-hash-flag", out.rehashed === true, String(out.rehashed)); // stored hash was the pre-edit one
+		// the ordinary case: the gate was armed against these very bytes
+		const inSync = review.applyApprovalEvidence(mkPlan({ ...pending, contentHash: hash(doc) }), doc, "t7");
+		check("approve-in-sync-not-rehashed", inSync.kind === "approved" && inSync.rehashed === false, `kind=${inSync.kind} rehashed=${inSync.rehashed}`);
+	}
+
+	// drift-re-armed / edited-while-approved: re-approving closes on the NEW bytes
+	{
+		const approvedStale = { status: "approved", source: "manual", file: "f.md", contentHash: hash("# OLD\n"), approvedAt: "earlier", reviewedVersion: 2 };
+		const out = review.applyApprovalEvidence(mkPlan(approvedStale), doc, "t2");
+		check("approve-after-edit-is-fresh", out.kind === "approved" && out.rehashed === true, `${out.kind} rehashed=${out.rehashed}`);
+		check("approve-after-edit-new-at", out.review?.approvedAt === "t2" && out.review?.contentHash === hash(doc));
+		check("approve-after-edit-evidence", out.evidence?.event === "approved" && out.evidence?.contentHash === hash(doc));
+	}
+
+	// re-approving the SAME bytes = no-op (no new evidence, original approvedAt)
+	{
+		const approvedFresh = { status: "approved", source: "manual", file: "f.md", contentHash: hash(doc), approvedAt: "first", reviewedVersion: 2 };
+		const out = review.applyApprovalEvidence(mkPlan(approvedFresh), doc, "t3");
+		check("approve-unchanged-noop", out.kind === "unchanged" && out.evidence === null && out.rehashed === false, out.kind);
+		check("approve-unchanged-keeps-approvedAt", out.review?.approvedAt === "first", String(out.review?.approvedAt));
+	}
+
+	// an absent doc never satisfies the gate
+	{
+		const armedStates = [
+			["pending", pending],
+			["approved", { status: "approved", file: "f.md", contentHash: hash(doc), reviewedVersion: 1 }],
+		];
+		for (const [label, block] of armedStates) {
+			const out = review.applyApprovalEvidence(mkPlan(block), null, "t4");
+			check(`approve-missing-doc-refused-${label}`, out.kind === "refused" && out.review === null && out.evidence === null, out.kind);
+		}
+		// a plan with no review block is refused for the same reason (nothing to bind);
+		// index.ts has its own "no review state" message and never reaches this branch
+		check("approve-no-review-state-refused", review.applyApprovalEvidence(mkPlan(undefined), doc, "t5").kind === "refused");
+	}
+
+	// the gate's own comparison: doc-of-record vs the APPROVED-AT hash still bites
+	{
+		const out = review.applyApprovalEvidence(mkPlan({ ...pending }), doc, "t6");
+		const approvedHash = out.review?.contentHash;
+		check("teeth-edit-after-approval-drifts", hash(doc + "\nlate edit\n") !== approvedHash);
+		check("teeth-unchanged-doc-matches", hash(doc) === approvedHash);
+	}
+}
+
+const failures = check.failures;
 console.log(failures === 0 ? "ALL REVIEW FOUNDATION TESTS PASSED" : `${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);
