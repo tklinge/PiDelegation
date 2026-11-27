@@ -30,6 +30,7 @@ const KNOWN_KEYS: (keyof DelegationConfig)[] = [
 	"digestCapBytes",
 	"maxAttachedReportBytes",
 	"maxTurns",
+	"handoffGraceMs",
 	"loopThresholdWarn",
 	"loopThresholdAbort",
 	"model",
@@ -57,6 +58,7 @@ type NumericConfigKey =
 	| "digestCapBytes"
 	| "maxAttachedReportBytes"
 	| "maxTurns"
+	| "handoffGraceMs"
 	| "loopThresholdWarn"
 	| "loopThresholdAbort";
 
@@ -66,6 +68,7 @@ const NUMERIC_CONFIG_KEYS = new Set<string>([
 	"digestCapBytes",
 	"maxAttachedReportBytes",
 	"maxTurns",
+	"handoffGraceMs",
 	"loopThresholdWarn",
 	"loopThresholdAbort",
 ]);

@@ -347,6 +347,8 @@ export interface DispatchResultDetails {
 	overBudget?: boolean;
 	/** graceful-finish: done at/over the turn cap with a valid handoff report. */
 	overTurns?: boolean;
+	/** Cap stop with no report at all — the digest is the interruption record. */
+	reportMissing?: boolean;
 }
 
 export function dispatchRenderResult(result: unknown, options: { expanded?: boolean; isPartial?: boolean }, theme: Theme) {
@@ -401,6 +403,9 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 	}
 	if (options.expanded && d.overTurns) {
 		text += "\n" + paint(theme, "warning", `  ⚠ over turns: reached the turn cap with a valid handoff report — accept it or resume`);
+	}
+	if (d.reportMissing) {
+		text += "\n" + paint(theme, "error", `  ⚠ NO REPORT: cut off at the cap without a report — the digest is the interruption record, verify with git`);
 	}
 	// resolved model info appended when a profile was in play
 	const modelInfo = d.profile

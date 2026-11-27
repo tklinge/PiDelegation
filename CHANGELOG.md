@@ -58,6 +58,21 @@ that report a bounded structured digest instead of a transcript.
 
 Found by running the extension against this repo with itself in charge.
 
+- **A cut-off task could report success with a mid-sentence "digest"** (and the turn
+  cap made that routine). The default `maxTurns` was 60 — sized for toy tasks, while
+  three of ten real tasks needed ~90–130 and were cut at 62; and the turn-cap stop
+  asked for a handoff report and sent the rpc `abort` in the same breath, which
+  cancels the very turn the handoff would be written in, so the report almost never
+  arrived. The result was a `✓ done (over turns)` header over a digest of *"Now I'll
+  make the edits. Batch 1: …"*. Now: default `maxTurns` **120**; a turn-cap stop
+  steers for the handoff and then leaves the worker alone for `handoffGraceMs`
+  (default 45s, kill-laddered) instead of aborting the turn; and a cap stop with no
+  report format becomes `done` + `overTurns` + **`reportMissing`**, with the digest
+  replaced by an explicit `no report: interrupted at turn N of M …` record, a
+  `# ⚠ No worker report` header on the on-disk report, `⚠ NO REPORT (cut off)` in the
+  result header, `⚠ no-report` in the plan doc/overlay, and a resume preamble that
+  tells the next worker no handoff exists (DESIGN.md §5.2, §6.2).
+
 - **Report truncation deleted the most actionable part.** Reports were capped
   head-only at `reportCapBytes`, so the sections a conductor and a human reviewer
   act on — `## Open Issues / Needs Decision`, hand-off notes for the next task —

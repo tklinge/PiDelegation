@@ -131,7 +131,9 @@ user: "Let's do a polish pass over this book repo"
   **partial report** (last assistant text + git state) so the conductor can split the task
   or continue it with a follow-up mission referencing the partial report.
 - `max_turns` → graceful checkpoint: with a valid report → `done` + `overTurns` (resumable
-  via `resumeTaskId` with a fresh turn budget); without a report → `failed` with that reason.
+  via `resumeTaskId` with a fresh turn budget); text but no report format → `done` +
+  `overTurns` + `reportMissing` (the digest is the executor's interruption record, not a
+  conclusion); no text at all → `failed` with that reason.
 - No automatic retries — retry policy is the conductor's (it has the context to judge).
 
 ### 5.3 Task continuation
@@ -139,7 +141,9 @@ user: "Let's do a polish pass over this book repo"
 `dispatch_task(resumeTaskId="t7")` spawns a new worker with `--session <t7 session file>`
 and a WORKING STATE continuation block on top of the resume's **new** mission (not the
 original one): a per-status line (previous status: interrupted / done+overBudget /
-done+overTurns — the last with a fresh turn budget), the task's last output before
+done+overTurns — the last with a fresh turn budget; and when the resumed task has
+`reportMissing`, a variant that states no report exists and re-establishing state from the
+repo comes first), the task's last output before
 stopping, a session-restored (or fresh-re-run) note, and any uncommitted git changes
 (prompts.ts `resumePreambleLine` + working-state assembly). The worker remembers its own prior work. Default for failed tasks is **fresh
 re-run**; resume is available for tasks that made substantial progress, including
@@ -343,7 +347,10 @@ Cuts are line-wise; the documented exception is when the region before the tail 
 than the head budget, where a partial leading stretch is kept rather than losing the tail.
 If the worker omits `### Digest`, the executor falls back to the capped final text and
 flags `digest: derived` in the tool result (same middle-out capping, so a capped derived
-digest keeps its last line too).
+digest keeps its last line too). **Exception:** at a hard-cap stop, a missing `### Digest`
+is not a formatting slip, it is an interruption — the digest becomes the executor's
+`no report: interrupted at turn N of M …` record, the task gains `reportMissing: true`, and
+the on-disk report opens with `# ⚠ No worker report` above the raw output (§5.2).
 
 ### 6.3 Session files
 
@@ -410,14 +417,31 @@ Guards (all configurable):
     **Graceful-finish rule:** if the worker delivered a valid final report, the task is recorded
     `done` + `overBudget: true` (report gains an `<!-- over-budget: … -->` marker and stays
     resumable); empty report → `failed`.
-- **Turn cap (graceful checkpoint):** `turns > maxTurns` (default 60) → one-shot
-  nudge at `floor(maxTurns × 0.75)` (steering message: start converging, write your
-  final report); at the cap, a graceful handoff checkpoint — steer requests a final
-  report, then RPC abort with `max_turns`. **Graceful-finish rule:** a stop with a
-  valid report is recorded `done` + `overTurns: true` (report gains an
-  `<!-- over-turns: … -->` marker) and is resumable via `resumeTaskId` with a
-  **fresh** turn budget (turns are counted per dispatch); a stop without a report is a
-  plain `failed` task.
+- **Turn cap (graceful checkpoint):** `turns > maxTurns` (default **120** — sized for a
+  multi-step task that also verifies its own work; ~90–130 turns were observed in this
+  repo's dogfood plan, where the old default of 60 cut three tasks off mid-work) →
+  one-shot nudge at `floor(maxTurns × 0.75)` (start converging, prepare a handoff); at the
+  cap, a graceful handoff: a steer asks for the report **and the worker is then left alone
+  for `handoffGraceMs` (default 45s) to write it** — the RPC `abort` command is deliberately
+  NOT sent on this path, because it cancels the very turn the handoff would be written in
+  (the old shape steered and aborted in the same breath, so the "graceful handoff" almost
+  never arrived); the kill ladder (SIGTERM at the grace, SIGKILL +5s) is the deadline, and
+  `agent_settled` resolves the run as soon as the report lands. **Graceful-finish rule:** a
+  stop **with** a report is recorded `done` + `overTurns: true` (report gains an
+  `<!-- over-turns: … -->` marker) and is resumable via `resumeTaskId` with a **fresh** turn
+  budget (turns are counted per dispatch); a stop with **no report at all** (no final text)
+  is `failed` + `max_turns`; a stop with text but **no report format** is `done` +
+  `overTurns` + **`reportMissing: true`** — see §6.2.
+- **`reportMissing` — the "done but interrupted" case:** cut off at a cap with no report
+  format, the worker's last words (e.g. "Now I'll make the edits. Batch 1: …") used to
+  travel as the digest under a `✓ done` header, which is how a conductor came to believe
+  unfinished work was finished. Now the digest is replaced by the executor's own record
+  (`no report: interrupted at turn N of M — the worker never wrote the report format … Its
+  last words (evidence, NOT a conclusion): "…"`, `worker.ts noReportDigest`), the on-disk
+  report opens with a `# ⚠ No worker report` header over the raw output, the dispatch result
+  header carries `⚠ NO REPORT (cut off)`, the overlay/plan-doc mark it, and resuming it gets
+  a preamble that says plainly that no handoff exists and the first job is re-establishing
+  state from the repo.
 - **Loop detector:** identical (toolName + normalized args) called ≥3× consecutively →
   warn (log + continue); ≥5× → abort, `loop_detected`. (Mid-task injection is available
   via the RPC transport — used by the context-watchdog nudge and the turn nudge.)
@@ -668,7 +692,10 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   "digestCapBytes": 1536,         // conductor digest cap
   "maxAttachedReportBytes": 32768,// total attached context per dispatch (4× report cap) — beyond a couple of
                                   // reports, pass report PATHS in the mission instead (workers can read the plan dir)
-  "maxTurns": 60,                 // per-worker turn cap; nudge at 75%, graceful handoff checkpoint at the cap
+  "maxTurns": 120,                // per-worker turn cap; nudge at 75%, graceful handoff checkpoint at the cap
+                                  // (sized for a multi-step task that also verifies its work; ~90-130 observed)
+  "handoffGraceMs": 45000,        // extra runtime allowed after a turn-cap stop, to write the handoff report
+                                  // (SIGTERM here, SIGKILL +5s; the rpc abort command is NOT sent on that path)
   "loopThresholdWarn": 3,         // identical consecutive tool calls
   "loopThresholdAbort": 5,
   "model": null,                  // optional worker model override "provider/id"

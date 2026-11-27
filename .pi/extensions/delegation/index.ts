@@ -54,7 +54,7 @@ import {
 } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
-import { capDiffstat, changedFilesSummary, extractReport, gitStatusBlock, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
+import { capDiffstat, changedFilesSummary, extractReport, gitStatusBlock, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
 import type { WorkerResult } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
 import {
@@ -646,6 +646,23 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		// never returns empty; worker.ts:530-532).
 		const overBudgetStop = result.failureReason === "context_budget_exceeded";
 		const overTurnsStop = result.failureReason === "max_turns";
+		// A hard-cap stop whose worker never wrote the report format: the last
+		// assistant sentence is NOT a conclusion and must not travel as one
+		// (dogfood item 1 — three tasks arrived as `✓ done (over turns)` with a
+		// digest of "Now I'll make the edits. Batch 1: …"). Replace the derived
+		// digest with an explicit "no report" record and flag the task.
+		const noReport = (overBudgetStop || overTurnsStop) && extracted.digestDerived;
+		if (noReport) {
+			extracted.digest = noReportDigest({
+				reason: overTurnsStop ? "max_turns" : "context_budget_exceeded",
+				turns: result.turns,
+				maxTurns: cfg.maxTurns,
+				contextBudgetTokens: cfg.contextBudgetTokens,
+				peakContextTokens: result.peakContextTokens,
+				lastText: result.finalText === "(no final text)" ? "" : result.finalText,
+			});
+			extracted.digestDerived = false; // the digest is now ours, not an excerpt
+		}
 		const gracefulFinish = (overBudgetStop || overTurnsStop) && result.finalText.trim() !== "";
 		const failed = result.failureReason !== null && !gracefulFinish;
 		const status = !failed ? "done" : result.failureReason === "aborted" ? "cancelled" : "failed";
@@ -657,6 +674,12 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			preGit?.isGit && postGit?.isGit ? taskFileDelta(preGit, postGit, plan.repo) : null;
 
 		let reportText = extracted.report;
+		if (noReport) {
+			// loud, first thing in the on-disk report too: whoever opens the file must
+			// not read a cut-off transcript as a finished report
+			reportText =
+				`<!-- no report: interrupted, report format never written -->\n\n# ⚠ No worker report\n\n${extracted.digest}\n\n---\n\n# Worker's raw final output\n\n` + reportText;
+		}
 		if (failed) {
 			// partial report: last assistant text + git state (DESIGN.md §5.2)
 			const extra: string[] = [`\n\n<!-- failure: ${result.failureReason} -->`];
@@ -706,6 +729,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			overTurns: gracefulFinish && result.failureReason === "max_turns" || undefined,
 			digest: extracted.digest,
 			digestDerived: extracted.digestDerived || undefined,
+			// a cap stop with no report at all: `digest` is the executor's record of
+			// the interruption, not a summary of completed work
+			reportMissing: noReport || undefined,
 			reportPath: reportFile,
 			sessionPath: sessionFile,
 			dirtyAfter: postGit?.dirty,
@@ -767,7 +793,10 @@ function profileEchoBlock(plan: Plan): string {
 function formatDispatchResult(plan: Plan, t: Task): string {
 	const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
 	const lines: string[] = [];
-	lines.push(`${icon} ${t.id} "${t.title}" — ${t.status}${t.overBudget ? " (over budget)" : t.overTurns ? " (over turns)" : t.failureReason ? ` (${t.failureReason})` : ""}`);
+	const interrupted = t.reportMissing ? " — ⚠ NO REPORT (cut off)" : "";
+	lines.push(
+		`${icon} ${t.id} "${t.title}" — ${t.status}${t.overBudget ? " (over budget)" : t.overTurns ? " (over turns)" : t.failureReason ? ` (${t.failureReason})` : ""}${interrupted}`,
+	);
 	if (t.digest) lines.push(`Digest${t.digestDerived ? " (derived — worker omitted `### Digest`)" : ""}:\n${t.digest}`);
 	lines.push(`changed files: ${changedFilesSummary(t)}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
@@ -778,6 +807,10 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	if (t.overBudget) {
 		lines.push(
 			`Over budget: peak ${t.peakContextTokens} exceeded the ceiling — the report may be incomplete: accept it, or resume via resumeTaskId="${t.id}".`,
+		);
+	} else if (t.reportMissing) {
+		lines.push(
+			`NO REPORT: the worker was cut off (${t.turns ?? 0} turns) without writing the report format and no handoff arrived. The digest above is the executor's record of the interruption, NOT a summary of completed work — verify with git, then resume via resumeTaskId="${t.id}" or re-dispatch with a narrower mission and a larger maxTurns.`,
 		);
 	} else if (t.overTurns) {
 		lines.push(
@@ -1331,6 +1364,7 @@ function registerTools(pi: ExtensionAPI): void {
 						sessionRestored: fs.existsSync(eff),
 						gitState,
 						resumedTaskOverTurns: t.overTurns || undefined,
+						resumedTaskReportMissing: t.reportMissing || undefined,
 					};
 				}
 				return gitState ? { gitState } : undefined;
@@ -1506,6 +1540,7 @@ function registerTools(pi: ExtensionAPI): void {
 					openIssues,
 					overBudget: doneTask.overBudget, // graceful-finish: done at the hard ceiling with a valid report
 					overTurns: doneTask.overTurns, // graceful-finish: done at the turn cap with a valid handoff report
+					reportMissing: doneTask.reportMissing, // cap stop with no report at all
 					profile: doneTask.profile, // resolved model info surfaced in the result row
 					thinking: doneTask.thinking,
 				};

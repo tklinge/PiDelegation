@@ -23,7 +23,8 @@ const section = wd.section;
 
 const { createJiti } = await importCreateJiti();
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, taskFileDelta, changedFilesSummary, hashWorkingTreePaths, getPiInvocation } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, taskFileDelta, changedFilesSummary, hashWorkingTreePaths, getPiInvocation, noReportDigest } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { DEFAULT_CONFIG } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/types.ts"));
 
 const CFG = {
 	contextBudgetTokens: 128000,
@@ -704,12 +705,14 @@ section("12. two-tier-context-watchdog");
 		nm.includes("45 of 60 turns") && nm.includes("75%") && nm.includes("handoff report"),
 		nm.slice(0, 60),
 	);
+	// The default cap changed 60 → 120 (dogfood item 1a), so this asserts the
+	// RELATIONSHIP (the exported constant is the 75% nudge of the default cap) plus
+	// the current default's literal shape, instead of pinning 45/60.
 	check(
 		"turn-nudge-message-default",
 		typeof TURN_NUDGE_MESSAGE === "string" &&
-			TURN_NUDGE_MESSAGE.includes("45") &&
-			TURN_NUDGE_MESSAGE.includes("60") &&
-			TURN_NUDGE_MESSAGE === turnNudgeMessage(Math.floor(60 * 0.75), 60),
+			TURN_NUDGE_MESSAGE === turnNudgeMessage(Math.floor(DEFAULT_CONFIG.maxTurns * 0.75), DEFAULT_CONFIG.maxTurns) &&
+			TURN_NUDGE_MESSAGE.includes("90 of 120 turns (75%)"),
 		TURN_NUDGE_MESSAGE.slice(0, 60),
 	);
 	check(
@@ -1025,6 +1028,144 @@ section("15. invocation");
 		process.argv[1] = origArgv1;
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
+}
+
+// --------------------------------------------------- 16. turn-cap handoff window + no-report digest
+// The turn cap used to steer for a handoff report and abort in the same breath —
+// and the rpc `abort` command cancels the very turn the report would be written
+// in, so the "graceful handoff" almost never arrived (dogfood item 1: three tasks
+// ended `done (over turns)` with a mid-sentence digest). Now: steer, wait
+// handoffGraceMs (no abort command), and if nothing report-shaped arrives, say
+// so in the log AND make the digest declare itself a non-conclusion.
+section("16. turn-handoff-window");
+{
+	const { noReportDigest: _unused } = { noReportDigest }; // (imported at top of file)
+	// sizing: the 60-turn default was sized for toy tasks; three dogfood tasks
+	// needed ~90-130 and all three were cut at 62
+	check(
+		"defaults-turns-and-grace",
+		DEFAULT_CONFIG.maxTurns === 120 && DEFAULT_CONFIG.handoffGraceMs === 45_000,
+		`maxTurns=${DEFAULT_CONFIG.maxTurns} handoffGraceMs=${DEFAULT_CONFIG.handoffGraceMs}`,
+	);
+
+	class GraceTransport {
+		constructor(reportText, finishAfterMs) {
+			this.reportText = reportText;
+			this.finishAfterMs = finishAfterMs;
+			this.steered = [];
+			this.abortOpts = null;
+			this.aborted = false;
+			this.running = true;
+		}
+		start(onEvent, onExit) {
+			this.onEvent = onEvent;
+			this.onExit = onExit;
+			// three turns, cap is 2 → guard fires while the worker is mid-work
+			this.onEvent({ type: "turn", turns: 1, finalText: "Now I'll make the edits. Batch 1:", usage: usage(1000) });
+			this.onEvent({ type: "turn", turns: 1, finalText: "Now I'll make the edits. Batch 1: more work", usage: usage(1000) });
+			this.onEvent({ type: "turn", turns: 1, finalText: "Now I'll make the edits. Batch 1: still working", usage: usage(1000) });
+		}
+		steer(m) {
+			this.steered.push(m);
+			if (this.reportText) {
+				setTimeout(() => {
+					if (!this.running) return;
+					this.onEvent({ type: "turn", turns: 1, finalText: this.reportText, usage: usage(1000) });
+					this.finish(0);
+				}, this.finishAfterMs);
+			}
+			return this.running;
+		}
+		abort(opts) {
+			this.aborted = true;
+			this.abortOpts = opts ?? {};
+			setTimeout(() => this.finish(null), this.finishAfterMs); // the ladder firing
+		}
+		finish(code) {
+			if (!this.running) return;
+			this.running = false;
+			this.onExit({ code, stderr: "" });
+		}
+	}
+
+	const reportBody = "### Digest\n- done: half the migration\n- remaining: the call sites\n";
+
+	// (a) handoff arrives → the run waits for it (no abort command), settles clean
+	{
+		const lines = [];
+		const t = new GraceTransport(reportBody, 40);
+		const r = await runWorker({
+			...base,
+			config: { ...CFG, maxTurns: 2, handoffGraceMs: 45_000 },
+			transport: t,
+			onUpdate: (l) => lines.push(l),
+		});
+		check(
+			"handoff-waits-no-abort-command",
+			t.aborted && t.abortOpts?.sendAbortCommand === false && t.abortOpts?.graceMs === 45_000,
+			JSON.stringify(t.abortOpts),
+		);
+		check("handoff-requests-report-format", t.steered.some((s) => /ONLY your handoff report/.test(s) && /Needs Decision/.test(s)), t.steered.join("|").slice(0, 90));
+		check("handoff-log-says-waiting", lines.some((l) => /handoff requested; waiting up to 45s/.test(l)), lines.join("|"));
+		check("handoff-report-arrived", r.failureReason === "max_turns" && r.finalText.includes("### Digest"), r.finalText.slice(0, 60));
+	}
+
+	// (b) no report arrives, the window expires → an explicit warning, and the
+	// mid-sentence text is NOT presented as a conclusion
+	{
+		const lines = [];
+		const t = new GraceTransport(null, 700); // nothing after the steer; ladder fires at 700ms
+		const r = await runWorker({
+			...base,
+			config: { ...CFG, maxTurns: 2, handoffGraceMs: 3500 }, // expiry warning fires at 500ms, while the run lives
+			transport: t,
+			onUpdate: (l) => lines.push(l),
+		});
+		check(
+			"handoff-window-expiry-warns",
+			lines.some((l) => /handoff window expired/.test(l)),
+			lines.join(" | ").slice(-120),
+		);
+		check("handoff-timeout-still-max-turns", r.failureReason === "max_turns" && r.turns >= 3, `reason=${r.failureReason} turns=${r.turns}`);
+		check("handoff-no-phantom-report", !r.finalText.includes("### Digest"), r.finalText.slice(0, 40));
+	}
+
+	// (c) report arrives BEFORE the window closes → no expiry warning
+	{
+		const lines = [];
+		const t = new GraceTransport(reportBody, 40);
+		await runWorker({ ...base, config: { ...CFG, maxTurns: 2, handoffGraceMs: 3500 }, transport: t, onUpdate: (l) => lines.push(l) });
+		check("handoff-report-arrives-no-expiry-warning", !lines.some((l) => /handoff window expired/.test(l)), lines.join(" | ").slice(-120));
+	}
+
+	// (d) no steer channel at all → immediate hard abort (no waiting)
+	{
+		const t = new GraceTransport(null, 5000);
+		t.steer = () => false; // channel dead
+		const r = await runWorker({ ...base, config: { ...CFG, maxTurns: 2, handoffGraceMs: 45_000 }, transport: t });
+		check("handoff-no-channel-hard-abort", t.aborted && t.abortOpts?.graceMs === undefined && !t.running && r.failureReason === "max_turns", JSON.stringify(t.abortOpts));
+	}
+
+	// (e) the digest text itself
+	const dr = noReportDigest({ reason: "max_turns", turns: 62, maxTurns: 60, lastText: "Now I'll make the edits. Batch 1: biome.json + index.ts:" });
+	check(
+		"noreport-digest-shape",
+		dr.startsWith("no report: interrupted at turn 62 of 60") && dr.includes("never wrote the report format") && dr.includes('"Now I\'ll make the edits.') && dr.includes("NOT a conclusion"),
+		dr.replace(/\n/g, " | ").slice(0, 150),
+	);
+	check(
+		"noreport-digest-silence",
+		noReportDigest({ reason: "max_turns", turns: 3, maxTurns: 2, lastText: "" }).includes("It produced no output at all."),
+		noReportDigest({ reason: "max_turns", turns: 3, maxTurns: 2, lastText: "" }),
+	);
+	const dBudget = noReportDigest({ reason: "context_budget_exceeded", turns: 9, maxTurns: 2, peakContextTokens: 130000, contextBudgetTokens: 128000, lastText: "x".repeat(500), excerptBytes: 40 });
+	check(
+		"noreport-digest-budget-shape",
+		dBudget.startsWith("no report: interrupted over the context budget (130000 > 128000 tokens)") &&
+			dBudget.trimEnd().endsWith("x…\"") && // excerpt cut to its byte budget, marked
+			Buffer.byteLength(dBudget, "utf8") < 320,
+		`${Buffer.byteLength(dBudget, "utf8")} bytes: ${dBudget.slice(0, 60)}`,
+	);
 }
 
 const failures = check.failures;

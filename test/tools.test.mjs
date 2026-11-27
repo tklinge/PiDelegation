@@ -1014,6 +1014,10 @@ section("graceful-finish-turns");
 {
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 	const realRunWorker = workerMod.runWorker;
+	// Pin the cap this section asserts against (it used to be the built-in default,
+	// which is now 120 — the section must mean "cap 60" whatever the default is).
+	const turnCfgFile = path.join(scratchRepo, ".pi", "delegation.json");
+	fs.writeFileSync(turnCfgFile, JSON.stringify({ reviewGate: "off", maxTurns: 60 }));
 	const usage = { input: 200, output: 80, cacheRead: 10, cacheWrite: 5 };
 	const turnResult = (finalText) => ({
 		exitCode: 0,
@@ -1094,7 +1098,56 @@ section("graceful-finish-turns");
 	const trtask = readPlan(secondPlanId).tasks.at(-1);
 	check("turn-cap-resume-overturns-ok", trtask.status === "done", JSON.stringify({ id: trtask.id, status: trtask.status }));
 
+	// (d) the REAL failure mode (dogfood item 1): cut off at the cap with NO report
+	// format — mid-sentence text must never travel as a conclusion
+	workerMod.runWorker = async (_opts) => {
+		return turnResult("Now I'll make the edits. Batch 1: `biome.json` (useTemplate exception) + `index.ts`:");
+	};
+	const resNR = await tools.dispatch_task.execute("tt4", { mission: "turn cap t4 no report", title: "Turn cap t4" }, new AbortController().signal, () => {}, fakeCtx);
+	const tntask = readPlan(secondPlanId).tasks.at(-1);
+	check(
+		"turn-cap-no-report-flagged",
+		tntask.reportMissing === true && tntask.overTurns === true && tntask.digestDerived !== true,
+		JSON.stringify({ reportMissing: tntask.reportMissing, overTurns: tntask.overTurns, digestDerived: tntask.digestDerived }),
+	);
+	check(
+		"turn-cap-no-report-digest-is-interruption-record",
+		tntask.digest.startsWith("no report: interrupted at turn 61 of 60") && tntask.digest.includes("NOT a conclusion") && tntask.digest.includes("Batch 1"),
+		tntask.digest.replace(/\n/g, " | ").slice(0, 130),
+	);
+	check(
+		"turn-cap-no-report-header-warns",
+		resNR.content[0].text.includes("⚠ NO REPORT (cut off)") && resNR.content[0].text.includes("NO REPORT:") && !resNR.content[0].text.includes("Digest (derived"),
+		resNR.content[0].text.split("\n").slice(0, 2).join(" | "),
+	);
+	{
+		const nrep = fs.readFileSync(tntask.reportPath, "utf8");
+		check(
+			"turn-cap-no-report-file-honest",
+			nrep.startsWith("<!-- no report: interrupted, report format never written -->") &&
+				nrep.includes("# ⚠ No worker report") &&
+				nrep.includes("# Worker's raw final output") &&
+				nrep.includes("Batch 1"),
+			nrep.split("\n").slice(0, 3).join(" | "),
+		);
+	}
+	check("turn-cap-no-report-details-flag", resNR.details.reportMissing === true, JSON.stringify(resNR.details.reportMissing));
+
+	// (e) resuming it must NOT claim a handoff report exists
+	let resumePrompt = "";
+	workerMod.runWorker = async (o) => {
+		resumePrompt = o.missionPrompt;
+		return { exitCode: 0, finalText: "### Digest\n- resumed after cut-off", turns: 2, usage, peakContextTokens: 1000, failureReason: null, stderrTail: "" };
+	};
+	await tools.dispatch_task.execute("tt5", { mission: "resume the cut-off task", title: "Resume cut-off", resumeTaskId: tntask.id }, new AbortController().signal, () => {}, fakeCtx);
+	check(
+		"turn-cap-no-report-resume-preamble-honest",
+		resumePrompt.includes("wrote NO report") && resumePrompt.includes("re-establish state"),
+		resumePrompt.split("\n").find((l) => l.includes("continues task")) ?? "(no resume line)",
+	);
+
 	workerMod.runWorker = realRunWorker;
+	fs.rmSync(turnCfgFile, { force: true });
 }
 
 // ---------------------------------------------------------------- effective profile echo + booked budget

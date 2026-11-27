@@ -567,6 +567,7 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 			t.profile ? (t.thinking != null ? `thinking ${t.thinking}` : "no-thinking") : null,
 			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
 			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
+			t.reportMissing ? "⚠ no-report (cut off)" : null, // cap stop with no report at all
 			// content-based delta, qualified when the baseline was already dirty
 			changedFilesSummary(t) !== "none" ? `files: ${changedFilesSummary(t)}` : null,
 			durationLabel(t),

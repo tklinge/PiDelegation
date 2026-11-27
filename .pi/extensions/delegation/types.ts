@@ -67,6 +67,12 @@ export interface Task {
 	overBudget?: boolean;
 	/** graceful-finish: done at/over the turn cap but with a valid handoff report. */
 	overTurns?: boolean;
+	/**
+	 * A hard-cap stop (turns or context) where the worker never wrote the report
+	 * format and no handoff arrived: `digest` is the executor's "no report"
+	 * record, not a summary of completed work (DESIGN.md §6.2).
+	 */
+	reportMissing?: boolean;
 	/** ≤ digestCapBytes, plus a short "[truncated: N bytes removed]" marker when capped. From report `### Digest` (or derived — see digestDerived). */
 	digest?: string;
 	/** True when the executor had to fall back (worker omitted `### Digest`). */
@@ -162,8 +168,21 @@ export interface DelegationConfig {
 	digestCapBytes: number;
 	/** Total attached report content per dispatch (default 4× report cap). */
 	maxAttachedReportBytes: number;
-	/** Per-worker turn cap. */
+	/**
+	 * Per-worker turn cap (assistant turns). Sized for a multi-step task that also
+	 * verifies its own work (~90–130 turns observed in this repo's dogfood plan);
+	 * the context budget, not this cap, is what bounds a runaway task's cost, and a
+	 * cap hit is no longer fatal — the worker gets `handoffGraceMs` to write a
+	 * handoff report first.
+	 */
 	maxTurns: number;
+	/**
+	 * How long a worker may keep running after a turn-cap stop, to write its
+	 * handoff report (SIGTERM at this delay, SIGKILL +5s). The RPC abort command is
+	 * deliberately NOT sent on that path — it would cancel the very turn the report
+	 * is written in — so this grace window is the whole deadline.
+	 */
+	handoffGraceMs: number;
 	/** Identical consecutive (toolName+args) calls → warn at this count. */
 	loopThresholdWarn: number;
 	/** Identical consecutive (toolName+args) calls → abort at this count. */
@@ -193,7 +212,8 @@ export const DEFAULT_CONFIG: DelegationConfig = {
 	reportCapBytes: 8_192,
 	digestCapBytes: 1_536,
 	maxAttachedReportBytes: 32_768,
-	maxTurns: 60,
+	maxTurns: 120,
+	handoffGraceMs: 45_000,
 	loopThresholdWarn: 3,
 	loopThresholdAbort: 5,
 	model: null,

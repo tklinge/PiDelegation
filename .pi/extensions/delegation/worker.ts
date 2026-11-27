@@ -77,7 +77,7 @@ export interface WorkerEvent {
  */
 export interface WorkerTransport {
 	start(onEvent: (ev: WorkerEvent) => void, onExit: (info: { code: number | null; stderr: string }) => void): void;
-	abort(): void;
+	abort(opts?: { graceMs?: number; sendAbortCommand?: boolean }): void;
 	/**
 	 * Optional: queue a mid-task steering message (rpc.md `steer`). Returns
 	 * true when the message was written to a live worker; false when there is
@@ -119,9 +119,12 @@ export const TURN_NUDGE_MESSAGE = turnNudgeMessage(
 export const BUDGET_STOP_MESSAGE =
 	"Stop working now. Write your final report immediately in the mandated report format: status, what is done, what remains. Do not start any new reads, edits, or tool calls.";
 
-/** Final instruction at the turn cap, sent just before the graceful abort (handoff). */
+/** Final instruction at the turn cap, sent just before the graceful stop (handoff). */
 export const TURN_STOP_MESSAGE =
-	"Stop working now. You have reached your turn budget. Write your handoff report immediately in the mandated report format: status, what you completed, what remains, state of any in-flight files. Do not start any new reads, edits, or tool calls.";
+	"Stop working now. You have reached your turn budget. Reply with ONLY your handoff report in the mandated report format " +
+	"(### Digest / ## Summary / ## Files Changed / ## Verification / ## Open Issues / Needs Decision): status, what you completed, " +
+	"what remains, the exact next step, and the state of any half-finished file. Do not start any new reads, edits, or tool calls, " +
+	"and do not summarize anything you have not done.";
 
 /** Fallback kill-ladder delays used by `abort()` when the graceful RPC-abort
  * does not settle the worker in time. SIGTERM at termMs, SIGKILL at killMs. */
@@ -340,19 +343,22 @@ class RpcTransport implements WorkerTransport {
 		return this.send({ type: "steer", message });
 	}
 
-	abort(): void {
+	abort(opts: { graceMs?: number; sendAbortCommand?: boolean } = {}): void {
 		const proc = this.proc;
 		// killTimer set ⇒ a ladder is already armed: a second abort adds nothing
 		// (and must not schedule a second ladder); if the run has since settled,
 		// the armed ladder's own `kill if alive` checks make it a no-op.
 		if (!proc || this.killTimer) return;
-		if (this.running) {
-			// 1) graceful: rpc.md "abort" — let the worker finish its final
-			// output and emit agent_settled (settle() resolves the run)
+		// 1) graceful: rpc.md "abort" — let the worker finish its final output and
+		// emit agent_settled (settle() resolves the run). OPT OUT for a handoff
+		// request: the abort command cancels the turn the report would be written in.
+		if (this.running && opts.sendAbortCommand !== false) {
 			this.send({ type: "abort" });
 		}
-		// 2) fallback: SIGTERM at +10s, SIGKILL at +15s (only if still alive)
-		this.killTimer = scheduleKillLadder(proc.kill.bind(proc));
+		// 2) fallback ladder: SIGTERM at termMs, SIGKILL +5s (only if still alive).
+		// The grace window IS the deadline when no abort command was sent.
+		const termMs = opts.graceMs ?? ABORT_KILL_DELAYS.termMs;
+		this.killTimer = scheduleKillLadder(proc.kill.bind(proc), { termMs, killMs: termMs + 5_000 });
 	}
 }
 
@@ -612,6 +618,9 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	let loopWarned = false;
 	let lastUpdate = 0;
 	let lastStats = 0;
+	// set once the worker's final text contains the report format's digest heading —
+	// used only to decide whether to warn about an expired handoff window
+	const guardEmittedRef = { reportSeen: false };
 
 	const emit = (line: string) => {
 		const now = Date.now();
@@ -663,14 +672,28 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 		transport.abort();
 	};
 
-	// Turn-cap stop: steer for the handoff report first, then abort (same ladder).
+	// Turn-cap stop: ask for the handoff report, then give the worker a real
+	// window to write one. The old shape steered and aborted in the same breath —
+	// and the RPC abort cancels the very turn the report would be written in, so
+	// the "graceful handoff" almost never arrived (3 of 10 tasks in the dogfood
+	// plan ended `done (over turns)` with a mid-sentence digest). Here: no abort
+	// command, and the kill ladder is armed at handoffGraceMs; agent_settled
+	// resolves the run as soon as the report lands.
 	const abortForTurns = () => {
 		if (guardReason) return;
 		guardReason = "max_turns";
-		emit(`✗ turn budget ${cfg.maxTurns} reached — graceful handoff: final report requested`);
+		const grace = cfg.handoffGraceMs > 0 ? cfg.handoffGraceMs : 45_000;
 		const steered = safeSteer(TURN_STOP_MESSAGE);
-		if (!steered) emit(`⚠ steering unavailable — hard abort fallback`);
-		transport.abort();
+		if (!steered) {
+			emit(`✗ turn budget ${cfg.maxTurns} reached — hard abort (no steer channel)`);
+			transport.abort();
+			return;
+		}
+		emit(`✗ turn budget ${cfg.maxTurns} reached — handoff requested; waiting up to ${Math.round(grace / 1000)}s for the report`);
+		transport.abort({ graceMs: grace, sendAbortCommand: false });
+		setTimeout(() => {
+			if (!guardEmittedRef.reportSeen) emit(`⚠ handoff window expired (${Math.round(grace / 1000)}s) — no report from the worker; using the interrupted-run record`);
+		}, Math.max(0, grace - 3_000)).unref?.();
 	};
 
 	const onSignal = () => {
@@ -743,7 +766,10 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				break;
 			case "turn": {
 				if (ev.turns) result.turns++;
-				if (ev.finalText?.trim()) lastAssistantText = ev.finalText;
+				if (ev.finalText?.trim()) {
+					lastAssistantText = ev.finalText;
+					if (/^###[ \t]+Digest[ \t]*(\r?\n|$)/m.test(ev.finalText)) guardEmittedRef.reportSeen = true;
+				}
 				if (ev.usage) {
 					result.usage.input += ev.usage.input;
 					result.usage.output += ev.usage.output;
@@ -808,6 +834,37 @@ export interface ExtractedReport {
 	digest: string;
 	/** True when the worker omitted `### Digest` and we fell back (DESIGN.md §6.2). */
 	digestDerived: boolean;
+}
+
+/**
+ * Digest for a run stopped at a hard cap that never wrote `### Digest`.
+ *
+ * The old behavior derived the digest from the last assistant text, so a task cut
+ * off mid-thought arrived looking like a conclusion — e.g. a dispatch digest of
+ * "Now I'll make the edits. Batch 1: `biome.json` (useTemplate exception) +
+ * `index.ts`:" under a `✓ done (over turns)` header. This makes the absence of a
+ * report the first fact the conductor reads, keeps a short excerpt as evidence
+ * (explicitly labelled as not a conclusion), and never invents a status.
+ */
+export function noReportDigest(o: {
+	reason: "max_turns" | "context_budget_exceeded";
+	turns: number;
+	maxTurns: number;
+	contextBudgetTokens?: number;
+	peakContextTokens?: number;
+	lastText: string;
+	excerptBytes?: number;
+}): string {
+	const why =
+		o.reason === "max_turns"
+			? `interrupted at turn ${o.turns} of ${o.maxTurns}`
+			: `interrupted over the context budget (${o.peakContextTokens ?? "?"} > ${o.contextBudgetTokens ?? "?"} tokens)`;
+	const text = (o.lastText || "").trim().replace(/\s+/g, " ");
+	const budget = o.excerptBytes ?? 200;
+	let excerpt = text;
+	while (Buffer.byteLength(excerpt, "utf8") > budget) excerpt = excerpt.slice(0, -1);
+	const quoted = excerpt ? `\nIts last words (evidence, NOT a conclusion): "${excerpt}${excerpt !== text ? "…" : ""}"` : "\nIt produced no output at all.";
+	return `no report: ${why} — the worker never wrote the report format (no handoff arrived before the stop).${quoted}`;
 }
 
 export function extractReport(finalText: string, cfg: DelegationConfig): ExtractedReport {

@@ -48,7 +48,12 @@ ${REPORT_FORMAT}`;
  * interrupted/cancelled" read fine as adjectives, but "done" (over-budget
  * resume) does not, so each resumable status gets its own sentence.
  */
-export function resumePreambleLine(id: string, status: string, overTurns = false): string {
+export function resumePreambleLine(id: string, status: string, overTurns = false, reportMissing = false): string {
+	if (reportMissing) {
+		// the honest variant: this resume has NO report to pick up, so the first job
+		// is re-establishing state — never imply a handoff exists
+		return `- This continues task ${id} (previous status: ${status}). It was CUT OFF at its budget and wrote NO report — assume nothing about what it finished: first re-establish state from the repo (git status/diff, the files named in the mission), then continue where the work actually stopped. You get a fresh budget.`;
+	}
 	switch (status) {
 		case "failed":
 			return `- This continues task ${id} (previous status: failed). It stopped before finishing — continue where it left off.`;
@@ -86,6 +91,8 @@ export interface WorkingState {
 	gitState?: string;
 	/** Present when the resumed task is done + overTurns (turn cap hit with valid handoff report). */
 	resumedTaskOverTurns?: boolean;
+	/** True when the resumed task ended with NO report at all (cut off at a cap). */
+	resumedTaskReportMissing?: boolean;
 }
 
 /** Assemble the worker's user message (DESIGN.md §7.3). */
@@ -115,7 +122,7 @@ export function buildMissionPrompt(opts: {
 	if (ws && (ws.resumedTaskId || ws.gitState)) {
 		const lines: string[] = [];
 		if (ws.resumedTaskId) {
-			lines.push(resumePreambleLine(ws.resumedTaskId, ws.resumedTaskStatus ?? "interrupted", ws.resumedTaskOverTurns === true));
+			lines.push(resumePreambleLine(ws.resumedTaskId, ws.resumedTaskStatus ?? "interrupted", ws.resumedTaskOverTurns === true, ws.resumedTaskReportMissing === true));
 			if (ws.partialReport?.trim()) {
 				lines.push(`- Its last output before stopping:\n${ws.partialReport.trim()}`);
 			}
