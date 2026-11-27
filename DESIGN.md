@@ -204,11 +204,21 @@ plan (goal, outlook, ground rules) — or supplied by the user via
 shortcut (`/plan` key `a`, headless `/planreview approve`, and prior-evidence replay
 when a doc hash was already approved this session):
 
-- **Approval is a hash.** `plan.review = { status, file, contentHash, reviewedVersion }`;
-  `dispatch_task` throws while `status === "pending"`. An edited doc is a different doc,
-  so a drifted plan cannot inherit an older approval — the doc of record's hash is
-  re-verified **on every `dispatch_task`**: drift re-arms the gate (hard mode blocks
-  with a clear error; advisory warns and proceeds). `/planreview show|resubmit` hash the
+- **Approval binds bytes; dispatch re-checks them.** `plan.review = { status, file,
+  contentHash, approvedAt, reviewedVersion }`; `dispatch_task` throws while
+  `status === "pending"`. Approval **re-reads the doc of record and records its
+  sha256** (`applyApprovalEvidence` in `review.ts` — pure, hashing only; the caller
+  does the I/O), so what the human approved is what was on disk at approval time and
+  one approval closes the gate whatever re-armed it. Inheriting the stored hash — the
+  earlier behavior — made the human approve bytes the gate had never seen: the next
+  dispatch drifted again, and the block message's own instruction could not be
+  followed. There are no bytes to approve when the doc is unreadable, so that
+  approval is **refused** (gate stays pending, the notification names the path);
+  re-approving unchanged bytes is a no-op that keeps the original `approvedAt`.
+  The teeth are at dispatch: the doc of record is re-verified **on every
+  `dispatch_task`** against that *approved-at* hash, so an edit made after approval
+  re-arms the gate (hard mode blocks with a clear error; advisory warns and
+  proceeds). `/planreview show|resubmit` hash the
   repo doc of record (`plan.review.file`; the plan-dir `plan.md` is the worker-facing
   mirror and only a fallback when the repo doc is gone) and `resubmit` re-syncs that
   mirror from the doc of record.
@@ -711,7 +721,8 @@ end-to-end.
    pin to be informative). Worker stream parsing is written defensively —
    unknown events ignored — but a pi release can still change the JSON event
    stream or session format in ways the no-LLM suites won't see. After a pi
-   upgrade, run the five suites + the load check, and ideally one crash drill;
+   upgrade, run `npm run check` (typecheck + lint + the five suites + the load
+   check), and ideally one crash drill;
    the tools suite prints the pi version it ran against.
 2. **Local servers underreport `usage.totalTokens`.** The reference local
    server reports `totalTokens` far below the real context size (a worker
@@ -756,33 +767,26 @@ end-to-end.
 
 ## 14. Future Direction
 
-- **Packaging / sharing (publish-ready; npm publish pending):** the repo
-  carries publish metadata (`package.json` v0.1.0, `files` allowlist,
-  `.pi/delegation.example.json` included, `local/` excluded) but nothing is
-  published — the extension is used by path (`pi -e …` or project discovery)
-  or a global install **symlink** into `~/.pi/agent/extensions/` (the repo-safe
-  shape: pi dedupes auto-discovered extensions by realpath, so the symlink and
-  this checkout's project copy load once; see AGENTS.md "Install"). TODO
-  checklist for the actual publish:
-  1. Decide the public package name (current placeholder `pi-delegation`) —
-     verify it's free on the registry; if taken, rename in `package.json`
-     only (no code references the name).
-  2. `npm publish --dry-run` and audit the packed file list (must contain
-     `.pi/extensions/delegation/` + example config + README + LICENSE; must
-     NOT contain `local/`, `test/`, `DESIGN.md` internals if undesired).
-  3. Re-run the five no-LLM suites + load check against the current pi; fix
-     any drift first (they are the compat test, §13.1).
-  4. `git tag v0.1.0` (signed if possible) before publishing, so the
-     published artifact maps to a commit.
-  5. `npm publish`; smoke-test from a clean HOME: install from the registry,
-     confirm auto-discovery works without `-e`, then run a
-     start_plan→dispatch→complete plan end-to-end.
-  6. Post-publish doc updates: README Quickstart "install from npm" line, and
-     note that an installed *package* is a copy — a different realpath, so it
-     genuinely conflicts with this checkout's project copy (`Tool "start_plan"
-     conflicts with …`) and project settings cannot disable a user-scope
-     extension; maintainers keep the symlink (or test packages from a clean
-     HOME, per step 5). Mark this bullet done.
+- **Packaging / sharing (packaged; `npm publish` pending):** the extension is
+  used by path (`pi -e …` or project discovery) or a global install **symlink**
+  into `~/.pi/agent/extensions/` (the repo-safe shape: pi dedupes
+  auto-discovered extensions by realpath, so the symlink and this checkout's
+  project copy load once; see AGENTS.md "Install"). That remains the developer
+  shape after a publish: an installed *package* is a copy — a second realpath —
+  so inside this checkout it genuinely conflicts with the project copy
+  (`Tool "start_plan" conflicts with …`) and project settings cannot disable a
+  user-scope extension, which is why install smokes run from a clean `HOME`.
+  The publish mechanics are no longer a checklist in this document:
+  **`RELEASING.md` is the runbook of record** (battery §2, crash drills §3, pack
+  audit §4, version+changelog §5, name check §6, tag-then-publish §7, clean-`HOME`
+  smoke §8, doc flip §9, rollback §10, next-release hygiene §11). Since this bullet
+  was written, the name `pi-delegation` was verified free on the registry, the
+  `pi` manifest key points at the extension entry (plus the `pi-package` gallery
+  keyword), host packages are declared as `peerDependencies`, `engines` mirrors
+  pi's own, repository metadata and docs are in the tarball, and the pack audit +
+  extracted-tarball install/load proof were run in an isolated `HOME`. What is
+  left is the release itself: tag, publish, smoke, and the doc flip §9 of the
+  runbook lists.
 - **v1.1 — worker interactivity:** interactive mid-task steering of workers
   from the overlay/user (the RPC transport is delivered and in use by the
   context-watchdog nudge; user-driven steering is the open part); in-flight
@@ -818,9 +822,16 @@ end-to-end.
 PiDelegation/
 ├── README.md                  entry point: what/why, requirements, tests, links
 ├── DESIGN.md                  this document
-├── AGENTS.md                  dev guidance: layout, test suites, conventions, gotchas
+├── AGENTS.md                  dev guidance: layout, tooling, test suites, conventions, gotchas
+├── CHANGELOG.md               per-version notes (pi's changelog convention; shipped)
+├── RELEASING.md               publish/rollback runbook (the release procedure of record)
 ├── LICENSE                    MIT
-├── package.json               publish metadata only (v0.1.0; no deps, no build, no scripts)
+├── package.json               npm + pi package manifest (v0.1.0; `pi` manifest, files allowlist, check-only scripts, pinned devDeps)
+├── package-lock.json          `npm ci` reproducibility for the two dev tools (never packed)
+├── tsconfig.json              typecheck settings (strict, noEmit, nodenext) — no build
+├── biome.json                 lint scope + rules (formatter off, by decision)
+├── scripts/
+│   └── typecheck.mjs          # links the installed pi's types into ./node_modules, runs tsc --noEmit
 ├── local/                     maintainer-only (audits, eval, research); gitignored
 ├── .pi/
 │   ├── delegation.example.json # annotated example config (published sample)
@@ -830,13 +841,14 @@ PiDelegation/
 │           ├── types.ts       # Plan, Task, TaskStatus, FailureReason, Config
 │           ├── config.ts      # defaults, global/repo loading, effective-budget resolver, profile table
 │           ├── plan-store.ts  # ~/.pi/plans IO, atomic writes, recovery scan
-│           ├── review.ts      # review gate: plan-doc rendering, hashing, approval evidence store
+│           ├── review.ts      # review gate: plan-doc rendering, hashing, approval-evidence policy
 │           ├── worker.ts      # spawn, RPC stream parse, guards, abort, report extract
 │           ├── prompts.ts     # worker protocol (system append), mission assembly, report format
 │           ├── conductor.ts   # protocol message text + (re)injection logic
 │           ├── transcript.ts  # worker session.jsonl → display lines (live view)
 │           └── ui.ts          # widget, /plan overlay, tool renderers, notifications
 └── test/
+    ├── helpers/harness.mjs    # shared jiti/pi locator, watchdog, check counter (helper, not a suite)
     ├── guards.test.mjs        # worker guard/abort unit tests (no LLM)
     ├── tools.test.mjs         # conductor plan-lifecycle tool tests (no LLM)
     ├── review.test.mjs        # review gate: doc/hash/evidence/approval-path tests (no LLM)
@@ -845,5 +857,14 @@ PiDelegation/
     └── scripts/               # LLM crash-drill scripts (m4, m6 — need a live model server)
 ```
 
-No build step (jiti loads TS directly). No runtime npm deps expected (node built-ins +
-pi packages only); `package.json` is publish metadata (v0.1.0, npm publish pending).
+No build step (jiti loads TS directly) and **no runtime npm dependencies** —
+node built-ins plus pi's own packages, which is what the `peerDependencies`
+entry declares (users install pi; nothing of ours gets vendored at runtime).
+`package.json` is a real package manifest, not just metadata: the `pi` key
+tells pi's loader which file to load, `files` is the tarball allowlist, and the
+scripts are **checks only** (`typecheck`, `lint`, `test`, `test:load`, and
+`check` chaining them) backed by two exact-pinned devDependencies
+(`typescript`, `@biomejs/biome`). Those tools live in this repo: `scripts/`,
+`test/`, `tsconfig.json`, `biome.json` and `package-lock.json` stay out of the
+published tarball, which carries the extension, the example config and the
+docs (README/DESIGN/AGENTS/CHANGELOG/RELEASING/LICENSE).

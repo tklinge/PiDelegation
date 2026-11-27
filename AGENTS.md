@@ -7,10 +7,18 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
 
 - `.pi/extensions/delegation/` — the extension (10 TS modules; see
   `DESIGN.md` §16 for per-file notes).
-- `test/` — 5 no-LLM node test suites + `test/scripts/` with 2 LLM
+- `test/` — 5 no-LLM node test suites, `test/helpers/harness.mjs` (shared
+  locator/watchdog/check counter), and `test/scripts/` with 2 LLM
   crash-drill scripts.
-- `DESIGN.md`, `README.md` — docs. `package.json` is publish metadata
-  only (v0.1.0, npm publish pending) — there is still no build step.
+- `scripts/typecheck.mjs` — links the installed pi's types into
+  `node_modules/` for `npm run typecheck` (repo-only, like `test/`).
+- `tsconfig.json`, `biome.json` — the two check configs (no build step).
+- `README.md`, `DESIGN.md`, `AGENTS.md`, `CHANGELOG.md`, `RELEASING.md` —
+  docs (all five ship in the tarball). `package.json` is the npm/pi package
+  manifest: `pi` manifest key, `files` allowlist, scripts (checks only —
+  there is still no build step) and pinned devDependencies.
+  `package-lock.json` is committed for `npm ci` and excluded from the
+  tarball.
 - `local/` — maintainer-only (audits, eval, research); gitignored.
 
 ## Install (global, repo-safe)
@@ -34,21 +42,28 @@ work around it. Uninstall: `rm ~/.pi/agent/extensions/delegation`.
 
 - **TypeScript, loaded directly by pi (jiti).** No build step, no
   runtime npm deps (node built-ins + pi's own packages only). The
-  packaging decision was taken: `package.json` exists as publish
-  metadata (no `dependencies`, no scripts, no build) — do not add a
-  bundler or lint config without one.
+  packaging decision was taken: `package.json` carries the publish
+  metadata plus a `pi` manifest and check-only scripts (`test`,
+  `test:load`, `typecheck`, `lint`, `check`) — still no `dependencies`,
+  still no build, and devDependencies are the two check tools only. Do
+  not add a bundler or a build step; a new devDependency is a packaging
+  decision, not a convenience.
 - Run the extension for development: auto-discovery inside this repo (project
   trust required), or `pi -e .pi/extensions/delegation/index.ts` — prefer the
   `index.ts` file form over `-e <dir>`, which only loads cleanly alongside the
   global symlink when paired with `--no-extensions` (gotcha 12). The global
   install symlink (above) needs no special handling in-repo.
 - **Tests** are plain `.mjs` files that import the extension TS through pi's
-  bundled jiti. The locator tries `PI_JITI`, then `which pi`, then a standard
-  global install path. Modules that import
+  bundled jiti. The locator lives in `test/helpers/harness.mjs` (it tries
+  `PI_JITI`, then `which pi`, then a standard global install path); suites
+  import `findJiti` / `importCreateJiti`, `createWatchdog` and `createCheck`
+  from it rather than carrying their own copies. Modules that import
   `@earendil-works/pi-coding-agent` (plan-store) get a jiti `alias` to
   `…/pi-coding-agent/dist/index.js` (or a small stub); `typebox` and
-  `@earendil-works/pi-tui` are aliased into pi's own `node_modules`; tests set
-  a fake `process.env.HOME` *before* importing to isolate `~/.pi/plans`.
+  `@earendil-works/pi-tui` are aliased into pi's own `node_modules` — the
+  alias maps stay **suite-local**, because they are load-order-coupled to each
+  suite's fake-`HOME`/stub setup. Tests set a fake `process.env.HOME` *before*
+  importing to isolate `~/.pi/plans`.
   Follow these patterns when adding tests (see `test/guards.test.mjs` header).
 - **Workers never commit.** The conductor commits standalone work as
   `plan <id> t<n>: <title>`.
@@ -65,9 +80,82 @@ work around it. Uninstall: `rm ~/.pi/agent/extensions/delegation`.
 - Commit nothing from worker/dev runs unless explicitly told to; end work with
   a report including a "Needs Decision" section.
 
+## Tooling
+
+Pinned devDependencies, **exact** (no `^`): `typescript` 5.9.3,
+`@biomejs/biome` 2.6.9. Both tools report findings that depend on their
+version, so a silent minor bump must not appear as new errors in someone
+else's diff; bump them deliberately, in their own commit, with the resulting
+finding deltas in the message. There is no build step — these are check-only
+tools, and everything in this section is **repo-only**: `scripts/`, `test/`,
+`tsconfig.json`, `biome.json` and `package-lock.json` stay out of the published
+tarball (`package.json` `files`), so an installed package has no tests and no
+checks — an npm user installs pi plus the extension, nothing else.
+
+- `npm run check` — the whole battery in one command: typecheck → lint → the
+  five suites → load check. This is the gate; run it after every change and
+  after every pi upgrade.
+- `npm test` — the five no-LLM suites in order (guards, tools, review,
+  transcript, overlay), each still runnable standalone as
+  `node test/<suite>.test.mjs`. This + the load check is the pi-compatibility
+  test (no pi pin — DESIGN.md §13.1).
+- `npm run test:load` — `pi -p --no-extensions -e .pi/extensions/delegation
+  --thinking off "/delegation-test"`; loads the extension and prints its usage
+  line (gotcha 1/12: the `--no-extensions` form is the safe one).
+- `npm run typecheck` — `node scripts/typecheck.mjs`: locates the **installed**
+  pi the same way the suites find jiti (`PI_JITI` → `which pi` → standard global
+  path), symlinks *that* install's `@earendil-works/pi-coding-agent`,
+  `@earendil-works/pi-tui`, `typebox` and `@types/node` into the gitignored
+  `./node_modules`, then runs `tsc --noEmit -p tsconfig.json`. Linking pi's own
+  copies instead of installing our own is deliberate: the checked types are then
+  identical to the types the running pi ships, which is how the no-pin policy
+  (§13.1) stays honest. A missing package prints
+  `[typecheck] note: missing … — skipped …` and is not fatal in itself, but the
+  run then dies in `tsc` on the unresolved import — loud by consequence, never a
+  silent green (same "verify against reality" posture as §13.1). Not finding pi
+  at all is a hard error. `tsconfig.json` keeps `strict`, `noEmit`,
+  `allowImportingTsExtensions`, `module`/`moduleResolution: nodenext`.
+- `npm run lint` — bare `biome lint`; the **scope lives in `biome.json`**
+  (`files.includes`: the extension's `.ts` files plus `test/`'s `.mjs`; `local/`
+  and `node_modules/` drop out via `vcs.useIgnoreFile`). Rules stay at biome's
+  `recommended` preset with exactly one exception, `style/useTemplate: "off"`:
+  its 57 findings sat on model-facing strings (the worker protocol text and the
+  tool descriptions), where "fixing" the style means re-flowing prompt content
+  nobody asked to change. Any further `off`/override needs a finding it
+  silences, cited in the commit message — `noConsole` fires zero times under
+  2.6.9 recommended, so it gets no override. Findings that must stay as written
+  carry a `biome-ignore` with its reason; four sites today: the empty-mission
+  guard in `index.ts` (pi does not schema-validate tool args, so `?.` would
+  raise a TypeError on a non-string `mission` where the current form produces
+  the intended tool error), the two deliberate grouping blocks in
+  `test/tools.test.mjs`, and the two-space marker regex in
+  `test/guards.test.mjs`.
+- **The formatter is off, permanently** (`biome.json` `formatter.enabled: false`,
+  and no `javascript.formatter` options — a formatter that runs nowhere needs no
+  style settings). Adopting one churns ~8.3k of the repo's ~6.5k lines (measured
+  with house-style settings: tabs, double quotes, 180 cols) — an unreviewable
+  diff, blame destroyed. House style: tabs, double quotes, long lines fine; keep
+  diffs minimal and reviewable. If a formatter is ever adopted it is its own
+  isolated commit, and no other diff rides along with it.
+- **Dev installs must not fetch a copy of pi.** `package.json` declares the three
+  host-provided packages as `peerDependencies` (what pi's packaging docs require
+  of a published extension), so `.npmrc` sets `legacy-peer-deps=true`: without
+  it, `npm ci` in this checkout resolves and installs a **second** full copy of
+  pi with its entire dependency tree (lockfile 218 → 1549 lines, 136 packages).
+  `omit=peer` does not help — npm still resolves the peer tree into the lockfile.
+  Same boundary as `scripts/typecheck.mjs` enforces from the other side: one pi,
+  the installed one.
+- **No CI, deliberately** (owner decision, 2026-11-27): the battery is
+  front-loaded into `npm run check` and run by hand, because the drills that
+  would catch the drift CI exists to catch need a live local model server and
+  cannot run hosted. If CI ever lands it should be a thin wrapper over that one
+  command; `RELEASING.md` §2/§11 state the manual duty out loud instead of
+  pretending a bot covers it.
+
 ## Running the tests
 
-No-LLM (fast, run on every change — ~17s total):
+No-LLM (fast, run on every change; `npm test` chains these five, and
+`npm run check` adds typecheck, lint and the load check):
 
 ```bash
 node test/guards.test.mjs && node test/tools.test.mjs \
@@ -109,8 +197,15 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
    `cancelled` (`failureReason: aborted`) + partial report. Esc while the
    `/plan` overlay is open is consumed by the overlay (never cancels a
    worker); Esc during a *command* is a no-op by design.
-4. **jiti test loading:** see Conventions — locator, aliases, stub, fake
-   HOME. Don't guess; read the test headers.
+4. **jiti test loading:** see Conventions — the jiti `alias` maps, the stub,
+   the fake-HOME ordering (all deliberately per-suite: they are load-order
+   coupled). The **locator**, the per-suite **watchdog** and the PASS/FAIL
+   counter live in ONE place, `test/helpers/harness.mjs` — a locator fix (new
+   pi install layout, new jiti path) lands there and all five suites get it at
+   once; `findJiti({wantPiPkgRoot})` is the only variant. The harness is never
+   run directly (`npm test` names the five files, so a file under `helpers/`
+   cannot become a suite), and each suite still runs standalone from any cwd.
+   Don't guess; read the test headers.
 5. **TUI vs print:** `ctx.model` / `ctx.thinkingLevel` exist in both;
    `ctx.hasUI` is false in print/json; `ctx.ui.setStatus/notify/setWidget`
    work in TUI (and RPC) — guard them behind `ctx.hasUI`.
@@ -120,7 +215,8 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
    `sendMessage`/`sendUserMessage`, `before_agent_start` injection, widgets)
    and the bundled `examples/extensions/subagent/index.ts` (the worker-spawn
    pattern this extension is built on).
-7. **pi internals (verified on the pinned version):** `setActiveTools`
+7. **pi internals (observed on the pi in use — currently 1.6.1; re-check after
+   an upgrade, there is no pin):** `setActiveTools`
    updates `agent.state.tools`, re-sliced for every LLM call (tools enabled
    mid-run are callable in the same agent run), but the system prompt's
    "Available tools" text is NOT re-rendered mid-run.
@@ -191,19 +287,31 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
     `wait_for`.
 19. **The review gate is first-party — do not re-externalise it.** `start_plan`
     writes the plan-of-record doc and `sha256`-hashes it; `dispatch_task` throws
-    while `plan.review.status === "pending"`; approval is `/plan` key `a` (double
-    press → `manualApproveReview`) or `/planreview approve`, and both record the
-    same evidence, so keep them equivalent. Approval calls `injectReviewMessage`
-    — without that the conductor sits idle after a human approves, because nothing
-    else tells it the gate opened. Doc drift is detected by hash: `dispatch_task`
-    re-verifies the doc of record (`plan.review.file`, repo-relative — NOT the
-    plan-dir mirror) against the approval evidence on every dispatch and re-arms
-    the gate on drift (hard blocks, advisory warns); `/planreview resubmit`
-    re-hashes the repo doc and re-syncs the plan-dir mirror; `set_outlook(reReview:
-    true)` is the conductor-facing re-arm path. `set_outlook` bumps `plan.version`
-    so the `reviewed@vN, now vM` indicator is real (approval re-syncs
-    `reviewedVersion`). An earlier revision bridged a third-party browser review
-    UI over pi's event bus; that was removed because the oversight path must not
+    while `plan.review.status === "pending"`. Three mechanisms, one gate:
+    **approve** (`/plan` key `a`, double press, or `/planreview approve`) —
+    `manualApproveReview` **re-reads the doc of record and records its hash**, so
+    approval binds the bytes that exist *at approval time* and can close a gate
+    whatever re-armed it (the old behavior — inheriting the stored hash — made
+    the human approve bytes the gate had never seen, and the block message's own
+    instruction could not be followed); an unreadable doc is **refused**, the gate
+    stays pending and the notify names the path, and re-approving unchanged bytes
+    is a no-op. The pure policy is `applyApprovalEvidence` (`review.ts`), the I/O
+    is `manualApproveReview` (`index.ts`). **`/planreview resubmit`** is the
+    conductor-facing re-arm: re-hash the repo doc, flip to `pending`, clear the
+    stale approval evidence, re-sync the plan-dir mirror. **`set_outlook(reReview:
+    true)`** is the Tier-1 re-arm after an outlook change — bumps `plan.version`
+    (so the `reviewed@vN, now vM` indicator is real) and delegates to
+    `resubmitReview`. **The teeth stay at dispatch:** `dispatch_task` re-verifies
+    the doc of record (`plan.review.file`, repo-relative — NOT the plan-dir
+    mirror) against the **approved-at** hash on every dispatch and re-arms on
+    drift (hard blocks, advisory warns), so an edit made after approval still
+    blocks. Keep the two approval channels equivalent — they are one code path by
+    construction, and `tools.test.mjs` asserts the evidence they record has the
+    same shape (`f8-approval-paths-identical-shape`), so a forked channel fails a
+    test rather than surprising a human. Approval calls `injectReviewMessage` —
+    without that the conductor sits idle after a human approves, because nothing
+    else tells it the gate opened. An earlier revision bridged a third-party browser
+    review UI over pi's event bus; that was removed because the oversight path must not
     depend on a package whose event contract we do not control — don't reintroduce
     that shape (no `pi.events.emit` round-trips for the gate).
 

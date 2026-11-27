@@ -61,8 +61,12 @@ nothing from PiDelegation but an editor:
 
 - **What you approve is a hash.** The gate records `sha256` of the doc, so an
   edited doc is a different doc and a drifted plan cannot inherit an older
-  approval. Approving a doc whose hash was already approved this session
-  re-satisfies the gate immediately (evidence, not clicks).
+  approval. Approval binds the doc *as it stands when you approve it* (it is
+  re-read and re-hashed at that moment), so after a drift re-arm you are
+  approving the changed text — re-read the doc before approving, that is the
+  whole point of the gate. Approving a doc whose hash was already approved this
+  session re-satisfies the gate immediately (evidence, not clicks), and an
+  approval with no readable doc is refused rather than recorded.
 - **Approve two ways.** `/plan` then key `a` (press twice — it is manual
   evidence, recorded as such), or headless `/planreview approve`. The
   headless path is why a session with no TUI and no browser UI can never
@@ -91,9 +95,13 @@ worker tail · `p` plan · `g` goal · `a` approve (while pending).
 ## Quickstart
 
 The extension is used in-place from this repo (TypeScript, no build step — pi
-loads it via jiti). The repo is publish-ready (`package.json` v0.1.0) but the
-npm package is not published yet; the publish checklist lives in `DESIGN.md`
-§14.
+loads it via jiti). The package is publish-ready (`package.json` v0.1.0, with
+a `pi` manifest pointing at the extension and the `pi-package` keyword pi's
+package gallery looks for) but **not published yet**; the publish/rollback
+procedure is [`RELEASING.md`](./RELEASING.md). Once published, the user-side
+install is `pi install npm:pi-delegation` (persistent) or
+`pi -e npm:pi-delegation` (try it once, no install) — until then both 404,
+so use the in-repo forms below.
 
 ```
 .pi/extensions/delegation/          # the extension (TypeScript, no build step)
@@ -130,11 +138,15 @@ Configuration: `~/.pi/agent/delegation.json` (global) overlaid key-by-key by
 > to work around it. With the symlink in place, the one form to avoid is
 > `pi -e <dir>` **without** `--no-extensions` (that entry keys on the directory,
 > so both copies load); `pi -e …/index.ts` and the `--no-extensions` load check
-> are both fine.
+> are both fine. Consequence for the published package: an npm install is a
+> copy, so install smokes belong in a **scratch `HOME`** (and a scratch repo),
+> never in this checkout — `RELEASING.md` §4 and §8 are the scripted versions.
 
 ## Security and trust
 
-Read this before pointing a worker at a repository:
+Read this before pointing a worker at a repository (reporting a vulnerability,
+and what we deliberately do *not* treat as one, is in
+[SECURITY.md](./SECURITY.md)):
 
 - **A worker is a full pi agent.** Each task spawns a child
   `pi --mode rpc --no-extensions` process (`.pi/extensions/delegation/worker.ts`)
@@ -182,16 +194,30 @@ Read this before pointing a worker at a repository:
 - [`DESIGN.md`](./DESIGN.md) — the full specification: concepts, lifecycle,
   state format, worker runner, conductor protocol, UI, git policy,
   configuration, known issues, future direction. Read this first.
-- [`AGENTS.md`](./AGENTS.md) — developer guidance: repo layout, how to run the
-  test suites, code conventions, operational gotchas.
+- [`AGENTS.md`](./AGENTS.md) — developer guidance: repo layout, tooling, how
+  to run the test suites, code conventions, operational gotchas.
+- [`CHANGELOG.md`](./CHANGELOG.md) — what changed in each packaged version
+  (`## <version> - <date>` headings, which pi's package-update viewer parses).
+- [`RELEASING.md`](./RELEASING.md) — the publish/rollback runbook: the battery,
+  the crash drills, the pack audit, the clean-`HOME` install smoke, the
+  post-publish doc flip.
+- [`SECURITY.md`](./SECURITY.md) — the oversight-vs-containment distinction, what
+  is not treated as a vulnerability, how to report one, and the pre-1.0 support
+  policy.
 - Maintainer checkouts also carry a research archive
-  (`local/RESEARCH.md`) — gitignored, not shipped in a public clone.
+  (`local/RESEARCH.md`) — gitignored, not shipped in a public clone, and
+  therefore never cited from shipped code or docs.
 
 ## Requirements
 
-- pi (`@earendil-works/pi-coding-agent`) — **no version pin**; developed on
-  the 0.85.x series and re-verified against newer releases by running the
-  suites (the tools suite prints the version). The features this extension
+- **pi** (`@earendil-works/pi-coding-agent`) — **no version pin**; pi releases
+  too often for a pin to be anything but a recurring false alarm. What has
+  actually been run: the battery below (typecheck, lint, the five suites, the
+  load check) is green against **pi 1.6.1** — the install whose types
+  `npm run typecheck` links. The crash drills need a live model server and are
+  the part to re-run by hand after an upgrade. The suites plus the load check
+  *are* the compatibility test — the tools suite prints the pi version it ran
+  against. The features this extension
   relies on: `pi -p --mode json --session <absolute-path>` creating the
   session file on first run and resuming it (stable session id, entries
   appended); the JSON event stream emitting `session` / `agent_start` /
@@ -205,31 +231,79 @@ Read this before pointing a worker at a repository:
 
 ## Tests
 
-Five no-LLM unit suites (plain node, load the extension TS via pi's bundled
-jiti):
+Two commands cover everything: `npm test` runs the five no-LLM suites in
+order, and `npm run check` is the full battery — typecheck → lint → the five
+suites → the load check. That one command is what you run after a pi upgrade.
+
+```bash
+npm test        # guards, tools, review, transcript, overlay (~20s)
+npm run check   # typecheck + lint + the five suites + the load check
+```
+
+The suites are plain node scripts that load the extension TS via pi's bundled
+jiti (no LLM, no network, no model server). They share one helper —
+`test/helpers/harness.mjs`: the pi/jiti locator, the per-suite watchdog, and
+the PASS/FAIL counter — and each still runs standalone from any cwd:
 
 ```bash
 node test/guards.test.mjs      # worker guards: budget nudge/abort, turns, loops, resume
 node test/tools.test.mjs       # conductor plan-lifecycle tools, review gate, rendering
+node test/review.test.mjs      # review foundation: renderer, plan-file parser, evidence, approval paths
 node test/transcript.test.mjs  # worker session.jsonl → display lines
 node test/overlay.test.mjs     # /plan overlay pagers (wrapping, live-view stick-to-tail)
-node test/review.test.mjs      # review foundation: renderer, plan-file parser, evidence, mission pointer
 ```
 
-Plus a quick extension load check (no LLM call):
+The load check (also no LLM call) is part of `npm run check` and can be run
+alone:
 
 ```bash
 pi -p --no-extensions -e .pi/extensions/delegation --thinking off "/delegation-test"
 ```
 
 Two crash-drill scripts exercise crash recovery end-to-end and **require a
-live local model server** (they dispatch a real paced worker, then `kill -9`):
+live local model server** (they dispatch a real paced worker, then `kill -9`).
+Both self-preflight in ≤30s when the server is down and are single-instance:
 
 - `test/scripts/m4-crash-drill.sh` — kills the whole process group mid-task;
   verifies recovery-scan + resume with no redo.
 - `test/scripts/m6-crash-drill.sh` — kills the conductor *only*; verifies the
   orphaned worker is killed by the recovery scan and the task resumes
   cleanly.
+
+### Tooling (repo-only)
+
+- `npm run typecheck` (`scripts/typecheck.mjs`) locates the **installed** pi —
+  the same way the suites find its jiti — links *that* install's own
+  `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, `typebox` and
+  `@types/node` into the gitignored `node_modules/`, and runs `tsc --noEmit`
+  over the extension. Linking pi's
+  copies instead of installing our own is the point: the types being checked
+  are the ones the running pi ships, which is what keeps the no-pin policy
+  honest.
+- `npm run lint` is Biome in **lint-only** mode; the formatter is off by
+  decision, because adopting one churns ~8.3k of the repo's ~6.5k lines and
+  would turn every later diff into a style diff. House style (tabs, double
+  quotes, long lines) is enforced in review, not by a tool.
+- DevDependencies are pinned **exact** (`typescript` 5.9.3,
+  `@biomejs/biome` 2.6.9) so a silent minor bump cannot show up as someone
+  else's new findings; `package-lock.json` is committed for `npm ci`.
+- **None of this ships.** `test/`, `scripts/`, `tsconfig.json`, `biome.json`
+  and `package-lock.json` are excluded from the published tarball, so
+  `npm test` / `npm run check` / `npm run typecheck` / `npm run lint` are
+  repo commands: they do not work from an installed package, and an installed
+  package has no tests to run.
+
+## Contributing
+
+Run `npm run check` before sending anything; it is the whole gate and it is
+fast. There is no formatter — match the surrounding file (tabs, double
+quotes, wrapped markdown prose) rather than re-flowing it. Test conventions
+and the operational gotchas live in [`AGENTS.md`](./AGENTS.md); the suites are
+the compatibility harness, so a change to worker/transport behavior is only
+done when they are green, and behavior that cannot be covered without a model
+server gets a note in the manual procedure instead. Make normal commits: the
+`plan <id> t<n>: <title>` convention is how the *conductor* of a delegation
+run labels its work, not a rule for contributors.
 
 ## License
 
