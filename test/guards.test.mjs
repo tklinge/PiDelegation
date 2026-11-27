@@ -23,7 +23,7 @@ const section = wd.section;
 
 const { createJiti } = await importCreateJiti();
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, getPiInvocation } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 
 const CFG = {
 	contextBudgetTokens: 128000,
@@ -852,6 +852,68 @@ section("14. rpc-wire");
 			evs.length === 1 && evs[0].type === "session" && evs[0].sessionId === "sess-blank",
 			JSON.stringify(evs),
 		);
+	}
+}
+
+// ------------------------------------------------------------------ 15. invocation
+// getPiInvocation() decides what the worker child actually runs. Its first
+// branch used to trust process.argv[1] as "the pi CLI", which is only true when
+// the extension is loaded BY pi. Under a test harness (or an SDK embedder)
+// argv[1] is an unrelated script, and spawning it as the worker re-runs THAT
+// script — which, in test/tools.test.mjs, dispatches a worker, which re-runs the
+// suite: a fork bomb (one generation per ~14s, each orphaned when the parent
+// suite's watchdog kills it). Hence: only an argv[1] identifiable as pi's own
+// entry may be spawned; everything else falls back to `pi` on PATH.
+section("15. invocation");
+{
+	const origArgv1 = process.argv[1];
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-inv-"));
+	try {
+		// a) host script that is NOT pi (this suite's own file): never spawned
+		process.argv[1] = path.join(repoRoot, "test", "tools.test.mjs");
+		let inv = getPiInvocation(["--mode", "rpc", "--session", "s"]);
+		check(
+			"invocation-host-script-not-spawned",
+			!(inv.command === process.execPath && inv.args.includes(process.argv[1])),
+			JSON.stringify(inv),
+		);
+		check(
+			"invocation-host-script-falls-back-to-pi",
+			inv.command === "pi" && inv.args.join(" ") === "--mode rpc --session s",
+			JSON.stringify(inv),
+		);
+
+		// b) a test file that happens to exist relative to cwd — the exact shape
+		//    that recursed (`node test/tools.test.mjs --mode rpc …`)
+		process.argv[1] = "test/guards.test.mjs";
+		inv = getPiInvocation(["--mode", "rpc"]);
+		check("invocation-relative-test-file-not-spawned", inv.command === "pi", JSON.stringify(inv));
+
+		// c) argv[1] that IS a pi package entry (fake file, real path shape): the
+		//    documented fast path still applies — run pi's own script directly
+		const piEntry = path.join(tmp, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
+		fs.mkdirSync(path.dirname(piEntry), { recursive: true });
+		fs.writeFileSync(piEntry, "// fake pi entry\n");
+		process.argv[1] = piEntry;
+		inv = getPiInvocation(["--mode", "rpc"]);
+		check(
+			"invocation-pi-entry-still-used",
+			inv.command === process.execPath && inv.args[0] === piEntry && inv.args[1] === "--mode",
+			JSON.stringify(inv),
+		);
+
+		// d) a pi-shaped path that does not exist on disk → PATH fallback
+		process.argv[1] = path.join(tmp, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "missing.js");
+		inv = getPiInvocation(["--mode", "rpc"]);
+		check("invocation-missing-pi-entry-falls-back", inv.command === "pi", JSON.stringify(inv));
+
+		// e) bun virtual script path → PATH fallback (unchanged behavior)
+		process.argv[1] = "/$bunfs/root/index.js";
+		inv = getPiInvocation(["--mode", "rpc"]);
+		check("invocation-bun-virtual-falls-back", inv.command === "pi", JSON.stringify(inv));
+	} finally {
+		process.argv[1] = origArgv1;
+		fs.rmSync(tmp, { recursive: true, force: true });
 	}
 }
 

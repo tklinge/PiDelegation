@@ -20,11 +20,32 @@ import { capToBytes } from "./prompts.ts";
 
 // ---------------------------------------------------------------- invocation
 
-/** Same technique as the bundled subagent example: works for global npm installs, bun, etc. */
+/**
+ * True when `script` is recognizably pi's own entry point (a path inside the
+ * @earendil-works/pi-coding-agent package). Deliberately narrow: a false
+ * negative only costs the PATH lookup, a false positive spawns a foreign script
+ * as if it were pi.
+ */
+function isPiEntryScript(script: string): boolean {
+	return /(^|[/\\])@earendil-works[/\\]pi-coding-agent([/\\]|$)/.test(script);
+}
+
+/**
+ * Decide what the worker child process actually runs.
+ *
+ * Same technique as the bundled subagent example (run pi's own entry script with
+ * the current interpreter, so global npm installs, bun, etc. all work) — but the
+ * `process.argv[1]` fast path is gated on that script actually being a pi entry:
+ * argv[1] is only pi's CLI when this module is loaded *by* pi. Under a test
+ * harness or an SDK embedder it is some unrelated script, and spawning it as the
+ * worker re-runs that script instead of pi — `test/tools.test.mjs` fork-bombed
+ * itself exactly that way (worker → test suite → worker → …). Anything not
+ * identifiable as pi falls back to `pi` on PATH.
+ */
 export function getPiInvocation(args: string[]): { command: string; args: string[] } {
 	const currentScript = process.argv[1];
 	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
-	if (currentScript && !isBunVirtualScript && fs.existsSync(currentScript)) {
+	if (currentScript && !isBunVirtualScript && isPiEntryScript(currentScript) && fs.existsSync(currentScript)) {
 		return { command: process.execPath, args: [currentScript, ...args] };
 	}
 	const execName = path.basename(process.execPath).toLowerCase();

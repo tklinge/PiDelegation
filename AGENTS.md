@@ -54,10 +54,16 @@ work around it. Uninstall: `rm ~/.pi/agent/extensions/delegation`.
   global symlink when paired with `--no-extensions` (gotcha 12). The global
   install symlink (above) needs no special handling in-repo.
 - **Tests** are plain `.mjs` files that import the extension TS through pi's
-  bundled jiti. The locator lives in `test/helpers/harness.mjs` (it tries
-  `PI_JITI`, then `which pi`, then a standard global install path); suites
-  import `findJiti` / `importCreateJiti`, `createWatchdog` and `createCheck`
-  from it rather than carrying their own copies. Modules that import
+  bundled jiti. The locator lives in `test/helpers/harness.mjs` — one
+  `findPiInstalls()` walks `PI_JITI` → `which pi` (both the npm shim and the
+  managed installer's `<agentDir>/bin/pi` → `install/current-version` →
+  `install/releases/<ver>/` layout, where deps are hoisted) → a standard global
+  install path, and yields `{ nodeModulesDir, pkgDir }` pairs; suites import
+  `findJiti` / `importCreateJiti` (or `findPiInstalls` directly, as
+  `tools.test.mjs` does for pi's own `node_modules`), `createWatchdog` and
+  `createCheck` from it rather than carrying their own copies — and
+  `scripts/typecheck.mjs` imports the same function instead of mirroring it, so
+  an install-layout fix lands once. Modules that import
   `@earendil-works/pi-coding-agent` (plan-store) get a jiti `alias` to
   `…/pi-coding-agent/dist/index.js` (or a small stub); `typebox` and
   `@earendil-works/pi-tui` are aliased into pi's own `node_modules` — the
@@ -103,8 +109,10 @@ checks — an npm user installs pi plus the extension, nothing else.
   --thinking off "/delegation-test"`; loads the extension and prints its usage
   line (gotcha 1/12: the `--no-extensions` form is the safe one).
 - `npm run typecheck` — `node scripts/typecheck.mjs`: locates the **installed**
-  pi the same way the suites find jiti (`PI_JITI` → `which pi` → standard global
-  path), symlinks *that* install's `@earendil-works/pi-coding-agent`,
+  pi through the one shared locator (`findPiInstalls()` in
+  `test/helpers/harness.mjs`: `PI_JITI` → `which pi` (npm shim **or** the managed
+  installer's `install/releases/<ver>/` layout) → standard global path), symlinks
+  *that* install's `@earendil-works/pi-coding-agent`,
   `@earendil-works/pi-tui`, `typebox` and `@types/node` into the gitignored
   `./node_modules`, then runs `tsc --noEmit -p tsconfig.json`. Linking pi's own
   copies instead of installing our own is deliberate: the checked types are then
@@ -272,7 +280,11 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
     (process exit is only the crash/kill fallback); mid-task `steer` and graceful
     `abort` ride the same stdin channel. The `--no-extensions` flag is deliberate (in
     the transport): no recursion into the delegation extension, no project-trust prompt
-    hangs. Don't "fix" this.
+    hangs. Don't "fix" this. `getPiInvocation()` runs pi's own entry script when
+    `process.argv[1]` is recognizably inside `@earendil-works/pi-coding-agent`, and
+    falls back to `pi` on PATH otherwise — that gate is load-bearing: trusting
+    argv[1] outright makes any non-pi host (test harness, SDK embedder) spawn *itself*
+    as the worker, which is how `test/tools.test.mjs` once recursed into a fork bomb.
 16. **Local-model serving efficiency:** switching to a conductor session with
     a large context re-prefills its KV cache — size the llama.cpp KV cache
     large enough to hold your biggest conductor context, or expect full

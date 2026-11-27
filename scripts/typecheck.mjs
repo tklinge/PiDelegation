@@ -4,8 +4,9 @@
  * There is no build step and no runtime dependency: the three packages the
  * extension imports (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`,
  * `typebox`) plus `@types/node` are provided by the pi install, so we link them
- * into the gitignored ./node_modules as symlinks (same locator the test suites
- * use: PI_JITI → `which pi` → standard global install path) and then run
+ * into the gitignored ./node_modules as symlinks using the ONE repo locator
+ * (`findPiInstalls()` in test/helpers/harness.mjs — PI_JITI → `which pi` →
+ * managed install → standard global path) and then run
  * `tsc --noEmit -p tsconfig.json`. Linking pi's own copies — rather than
  * installing our own — is what keeps the checked types identical to the types
  * pi ships.
@@ -37,38 +38,28 @@
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findPiInstalls } from "../test/helpers/harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const nm = path.join(repoRoot, "node_modules");
 
 // ---------------------------------------------------------------- pi locator
-// Mirrors findJiti() in test/*.test.mjs: PI_JITI env var, `which pi`, then the
-// standard global install path.
-function findPiPackageDir() {
-	const candidates = [];
-	if (process.env.PI_JITI) {
-		// …/pi-coding-agent/node_modules/jiti/lib/jiti.mjs → package root
-		candidates.push(path.resolve(path.dirname(process.env.PI_JITI), "..", ".."));
-	}
-	try {
-		const piBin = execFileSync("which", ["pi"], { encoding: "utf8" }).trim();
-		// …/pi-coding-agent/dist/bundle/cli.js → package root
-		candidates.push(path.resolve(path.dirname(fs.realpathSync(piBin)), "..", ".."));
-	} catch {
-		/* no pi on PATH */
-	}
-	candidates.push(path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent"));
-	for (const c of candidates) {
-		if (c && fs.existsSync(path.join(c, "package.json")) && fs.existsSync(path.join(c, "dist", "index.d.ts"))) return c;
-	}
-	throw new Error("cannot locate the pi install (set PI_JITI to pi's bundled jiti, e.g. …/pi-coding-agent/node_modules/jiti/lib/jiti.mjs)");
+// ONE locator for the whole repo: the shared test harness walks both install
+// layouts (plain global npm install, and the managed installer's
+// ~/.pi/agent/install/releases/<version>/ layout with hoisted deps) and returns
+// candidate { nodeModulesDir, pkgDir } pairs. We need the package dir for its
+// .d.ts files and its node_modules for the dependency links.
+const piInstall = findPiInstalls().find(
+	(i) => i.pkgDir && fs.existsSync(path.join(i.pkgDir, "package.json")) && fs.existsSync(path.join(i.pkgDir, "dist", "index.d.ts")),
+);
+if (!piInstall) {
+	console.error("[typecheck] cannot locate the pi install (set PI_JITI to pi's bundled jiti, e.g. …/node_modules/jiti/lib/jiti.mjs)");
+	process.exit(1);
 }
-
-const piPkg = findPiPackageDir();
-const piNm = path.join(piPkg, "node_modules");
+const piPkg = piInstall.pkgDir;
+const piNm = piInstall.nodeModulesDir;
 
 // ------------------------------------------------------------- node_modules
 function linkAbs(target, relLinkPath) {

@@ -364,7 +364,8 @@ command on stdin; `agent_settled` on stdout is the completion signal)
 - cwd = `plan.repo`. Model/thinking inherited from the conductor session unless config or
   (later) agent definitions override.
 - Spawned via the same `getPiInvocation()` technique as the bundled subagent example
-  (works for global installs, bun, etc.).
+  (works for global installs, bun, etc.) — with the pi-entry check on `process.argv[1]`
+  that keeps a non-pi host from spawning itself as its own worker.
 - **Transport is RPC mode** (`RpcTransport`, `--mode rpc`, stdin pipe): JSONL commands
   (`prompt` / `steer` / `abort`) on stdin, events on stdout; the mission is delivered as
   a `prompt` command. `agent_settled` ends the run (process exit remains the fallback for

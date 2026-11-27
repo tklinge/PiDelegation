@@ -27,7 +27,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCheck, createWatchdog, importCreateJiti } from "./helpers/harness.mjs";
+import { createCheck, createWatchdog, findPiInstalls, importCreateJiti } from "./helpers/harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -36,10 +36,11 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const wd = createWatchdog({ capMs: 180000 });
 const section = wd.section;
 
-// pi locator: resolve the pi CLI entry + its package root (drives the
-// version report and the spawn-smoke). `which pi` first, then the known ~/.local/bin/pi
-// symlink, then the known package dir; each is walked up to its package.json.
-// Returns { pkgRoot, version, cli } or null when pi cannot be located at all.
+// pi locator: the shared harness locator (helpers/harness.mjs) resolves the pi
+// install (plain global npm install OR the managed ~/.pi/agent installer
+// layout); this suite only needs the package dir, for the version report and
+// the spawn-smoke. Returns { pkgRoot, version, cli } or null when pi cannot be
+// located at all.
 function fromPiPkgRoot(pkgRoot) {
 	const pj = path.join(pkgRoot, "package.json");
 	let version = null;
@@ -55,37 +56,25 @@ function fromPiPkgRoot(pkgRoot) {
 	}
 	return { pkgRoot, version, cli };
 }
+// Evaluated while the REAL HOME is still in effect (the locator's last
+// candidate is a path under os.homedir()); the suite fakes HOME below.
+const piInstalls = findPiInstalls();
 function locatePi() {
-	const candidates = [];
-	try {
-		const piBin = execSync("which pi", { encoding: "utf8" }).trim();
-		if (piBin) candidates.push(piBin);
-	} catch {
-		/* no pi on PATH */
-	}
-	candidates.push(path.join(os.homedir(), ".local", "bin", "pi"));
-	candidates.push(path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent"));
-	for (const c of candidates) {
-		if (!c) continue;
-		let real = c;
-		try {
-			real = fs.realpathSync(c);
-		} catch {
-			/* not resolvable; keep c */
-		}
-		if (fs.existsSync(path.join(real, "package.json"))) return fromPiPkgRoot(real);
-		for (let d = path.dirname(real); d !== path.dirname(d); d = path.dirname(d)) {
-			if (fs.existsSync(path.join(d, "package.json"))) return fromPiPkgRoot(d);
-		}
+	for (const { pkgDir } of piInstalls) {
+		if (pkgDir && fs.existsSync(path.join(pkgDir, "package.json"))) return fromPiPkgRoot(pkgDir);
 	}
 	return null;
 }
+
+// pi's own node_modules: where its bundled typebox / pi-tui live (aliased into
+// the jiti load below instead of installing our own copies).
+const piBase = (piInstalls.find((i) => fs.existsSync(path.join(i.nodeModulesDir, "typebox"))) ?? piInstalls[0])?.nodeModulesDir
+	?? path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules");
 
 const { createJiti } = await importCreateJiti();
 
 // Real home first (for locating pi's packages), then fake HOME so plans +
 // agent config never touch the real ~/.pi
-const realHome = os.homedir();
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-tools-"));
 process.env.HOME = tmpHome;
 
@@ -119,10 +108,6 @@ export const getAgentDir = () => path.join(os.homedir(), CONFIG_DIR_NAME, "agent
 	);
 }
 
-const piBase = path.join(
-	realHome,
-	".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules",
-);
 const jiti = createJiti(import.meta.url, {
 	// interopDefault: false → require() returns the raw module.exports object
 	// (no read-caching interop proxy), so the runWorker swaps below stay visible
@@ -3087,6 +3072,28 @@ section("t2-review-gate");
 	}
 	// default hard — dispatch is blocked until a human approves the review
 	fs.writeFileSync(gateCfgFile, JSON.stringify({ reviewGate: "hard" }));
+	// Every other dispatch in this suite stubs runWorker; this section dispatched
+	// REAL ones — an unbounded real spawn: `pi --mode rpc` under the fake HOME has
+	// no model, never settles, and the section sat there until the suite watchdog
+	// killed it (and before the getPiInvocation fix, the "worker" was THIS VERY
+	// SUITE re-spawned, recursing). Stub it like the neighbors do and use the call
+	// record to assert what the gate actually controls: blocked ⇒ no worker
+	// spawned, approved ⇒ exactly one.
+	const workerModGate = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const realRunWorkerGate = workerModGate.runWorker;
+	const gateWorkerCalls = [];
+	workerModGate.runWorker = async (opts) => {
+		gateWorkerCalls.push(opts?.mission ?? "");
+		return {
+			exitCode: 0,
+			finalText: "### Digest\n- gate drill ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+			turns: 1,
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+			peakContextTokens: 100,
+			failureReason: null,
+			stderrTail: "",
+		};
+	};
 	let gateErr = null;
 	let gatePlanId;
 	try {
@@ -3108,7 +3115,7 @@ section("t2-review-gate");
 	} catch (e) {
 		gateErr = e.message;
 	}
-	check("gate-dispatch-blocked", /awaiting human review/.test(gateErr ?? ""), gateErr ?? "no throw");
+	check("gate-dispatch-blocked", /awaiting human review/.test(gateErr ?? "") && gateWorkerCalls.length === 0, gateErr ?? "no throw");
 
 	// manual approval via the /planreview command (the headless approval channel)
 	const beforeApprove = sentUserMessages.length;
@@ -3137,6 +3144,7 @@ section("t2-review-gate");
 		gateErr = e.message;
 	}
 	check("gate-dispatch-after-approve", gateErr === null, gateErr ?? "");
+	check("gate-dispatch-after-approve-spawned-worker", gateWorkerCalls.length === 1, JSON.stringify(gateWorkerCalls));
 
 	// /planreview resubmit re-arms the gate; the pending review must not keep
 	// printing stale approval evidence (approvedAt/source/feedback cleared)
@@ -3194,8 +3202,9 @@ section("t2-review-gate");
 		/dispatch_task blocked.*changed after approval/.test(gateErr ?? "") &&
 			driftPlan.review.status === "pending" &&
 			driftPlan.review.approvedAt === undefined &&
-			driftPlan.tasks.length === tasksBeforeDrift,
-		gateErr ?? JSON.stringify(driftPlan.review),
+			driftPlan.tasks.length === tasksBeforeDrift &&
+			gateWorkerCalls.length === 1,
+		`${gateErr ?? "no throw"} workerCalls=${gateWorkerCalls.length}`,
 	);
 	// re-approving the drifted doc opens the gate again
 	await commands.planreview.handler("approve", fakeCtx);
@@ -3206,6 +3215,7 @@ section("t2-review-gate");
 		gateErr = e.message;
 	}
 	check("gate-dispatch-after-drift-reapprove", gateErr === null, gateErr ?? "");
+	check("gate-dispatch-after-drift-reapprove-spawned-worker", gateWorkerCalls.length === 2, JSON.stringify(gateWorkerCalls));
 
 	// F12: a SYNCHRONOUS sendUserMessage throw (pi-version-dependent) must not
 	// break manual approval — injectReviewMessage swallows it (notify already
@@ -3261,7 +3271,9 @@ section("t2-review-gate");
 		gateErr = e.message;
 	}
 	check("gate-advisory-not-blocked", gateErr === null, gateErr ?? "");
+	check("gate-advisory-still-spawned-worker", gateWorkerCalls.length === 3, JSON.stringify(gateWorkerCalls));
 	await tools.complete_plan.execute("tg7", { summary: "Advisory drill complete." }, new AbortController().signal, () => {}, fakeCtx);
+	workerModGate.runWorker = realRunWorkerGate;
 	fs.rmSync(gateCfgFile, { force: true });
 }
 
