@@ -4,6 +4,10 @@ node_modules/
 # Logs
 *.log
 
+# Release artifacts (npm pack output; publish uploads from the tree, never
+# from a committed tarball)
+*.tgz
+
 # OS cruft
 .DS_Store
 Thumbs.db

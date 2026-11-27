@@ -4,8 +4,10 @@
   "description": "Oversight-first subagent delegation for the pi coding agent: a conductor session plans one narrow mission at a time and dispatches serial worker subagents that report a bounded structured digest instead of a transcript, under enforced context/turn budgets, behind a human plan-review gate, with on-disk plan state and crash recovery.",
   "license": "MIT",
   "author": "Titus Klinge <titus@titusklinge.com>",
+  "homepage": "https://github.com/tklinge/PiDelegation",
   "keywords": [
     "pi",
+    "pi-package",
     "pi-coding-agent",
     "earendil-works",
     "extension",
@@ -14,10 +16,35 @@
     "multi-model",
     "planning"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/tklinge/PiDelegation.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tklinge/PiDelegation/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": [
+      "./.pi/extensions/delegation/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
   "files": [
     ".pi/extensions/delegation",
     ".pi/delegation.example.json",
     "README.md",
+    "DESIGN.md",
+    "AGENTS.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "RELEASING.md",
     "LICENSE"
   ],
   "scripts": {
