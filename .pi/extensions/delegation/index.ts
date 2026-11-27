@@ -358,6 +358,11 @@ async function resubmitReview(ctx: UiCtx, plan: Plan): Promise<void> {
 	const hash = sha256Hex(content);
 	plan.review.status = "pending";
 	plan.review.contentHash = hash;
+	// A re-armed gate must not keep printing stale approval evidence (status/overlay
+	// show `approved: <ISO> [manual]` from these fields regardless of status).
+	delete plan.review.source;
+	delete plan.review.approvedAt;
+	delete plan.review.feedback;
 	savePlan(plan);
 	evidenceStore.record({ planId: plan.id, event: "pending", contentHash: hash, at: new Date().toISOString() });
 	notifyUser(ctx, `Review re-armed for ${plan.review.file} (doc re-hashed) — the human approves with /plan (key a) or /planreview approve.`, "info");

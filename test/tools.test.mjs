@@ -3150,6 +3150,27 @@ section("t2-review-gate");
 		gateErr = e.message;
 	}
 	check("gate-dispatch-after-approve", gateErr === null, gateErr ?? "");
+
+	// /planreview resubmit re-arms the gate; the pending review must not keep
+	// printing stale approval evidence (approvedAt/source/feedback cleared)
+	await commands.planreview.handler("resubmit", fakeCtx);
+	const rearmedPlan = readPlan(gatePlanId);
+	check(
+		"gate-resubmit-clears-evidence",
+		rearmedPlan.review.status === "pending" &&
+			rearmedPlan.review.approvedAt === undefined &&
+			rearmedPlan.review.source === undefined &&
+			rearmedPlan.review.feedback === undefined &&
+			(rearmedPlan.review.contentHash?.length ?? 0) >= 16,
+		JSON.stringify(rearmedPlan.review),
+	);
+	// re-approve so the rest of the lifecycle sees the expected approved state
+	await commands.planreview.handler("approve", fakeCtx);
+	check(
+		"gate-reapprove-after-resubmit",
+		readPlan(gatePlanId).review.status === "approved" && readPlan(gatePlanId).review.source === "manual",
+		JSON.stringify(readPlan(gatePlanId).review),
+	);
 	await tools.complete_plan.execute("tg6", { summary: "Gate drill complete." }, new AbortController().signal, () => {}, fakeCtx);
 
 	// advisory: dispatch proceeds, the human is only notified
