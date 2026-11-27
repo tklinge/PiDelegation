@@ -3,6 +3,7 @@
   "reportCapBytes": 8192,
   "digestCapBytes": 1536,
   "maxAttachedReportBytes": 32768,
+  "cumulativeDiffCapBytes": 262144,
   "maxTurns": 120,
   "handoffGraceMs": 45000,
   "loopThresholdWarn": 3,

@@ -93,6 +93,15 @@ export interface Task {
 	preDirtyCount?: number;
 	/** True when part of the delta could not be content-compared (hashes unavailable). */
 	changedFilesUnverified?: boolean;
+	/**
+	 * Task id this task VERIFYs (e.g. "t7" → shown as "t7 verified by t9"). A convention,
+	 * not an engine mode (dogfood item 4): the verifier is an ordinary dispatched worker
+	 * whose mission is "verify, do not fix", armed with the plan's `cumulative.diff` and
+	 * the repo's own gate commands; the conductor owns the acceptance criteria because it
+	 * is the only place that context exists. Set by `dispatch_task(verifies=…)`, shown in
+	 * `/plan`, `plan_status` and `final-report.md`.
+	 */
+	verifies?: string;
 	// telemetry
 	peakContextTokens?: number;
 	turns?: number;
@@ -169,6 +178,13 @@ export interface DelegationConfig {
 	/** Total attached report content per dispatch (default 4× report cap). */
 	maxAttachedReportBytes: number;
 	/**
+	 * Byte cap for the per-plan `cumulative.diff` artifact (working tree vs the plan's
+	 * baseline), capped middle-out like reports. Generous on purpose: it exists so a
+	 * verification worker can read the whole plan's delta in one file instead of
+	 * re-deriving it from git; the stat sidecar records when a cut happened.
+	 */
+	cumulativeDiffCapBytes: number;
+	/**
 	 * Per-worker turn cap (assistant turns). Sized for a multi-step task that also
 	 * verifies its own work (~90–130 turns observed in this repo's dogfood plan);
 	 * the context budget, not this cap, is what bounds a runaway task's cost, and a
@@ -212,6 +228,7 @@ export const DEFAULT_CONFIG: DelegationConfig = {
 	reportCapBytes: 8_192,
 	digestCapBytes: 1_536,
 	maxAttachedReportBytes: 32_768,
+	cumulativeDiffCapBytes: 262_144,
 	maxTurns: 120,
 	handoffGraceMs: 45_000,
 	loopThresholdWarn: 3,

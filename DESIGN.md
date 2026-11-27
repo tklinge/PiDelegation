@@ -484,6 +484,39 @@ REQUIREMENTS
 ("you are a focused worker with one narrow mission"), scope discipline, verification
 expectation (run the repo's own checklist on touched files where feasible), report format.
 
+### 7.4 Cumulative diff artifact & the verify convention
+
+Two cheap affordances for independent verification (dogfood item 4; the owner's steer was
+that criteria must stay the conductor's, so this is *unassisted verification made cheap*,
+not a verification engine).
+
+**`cumulative.diff` / `cumulative.stat.txt` (per plan).** After every task settles, the
+executor writes `~/.pi/plans/<id>/cumulative.diff` — the working tree vs the plan's
+baseline sha (the first task's recorded `preSha`) — and a stat sidecar with the diffstat,
+the baseline sha, the generation time/task, the truncation note, and **untracked paths by
+name** (`git diff` cannot carry them, so they are named rather than silently missing).
+Gitignored paths appear nowhere (porcelain/diff both honor `.gitignore`). The diff is
+capped middle-out at `cumulativeDiffCapBytes` with the report capping policy, and the
+sidecar says when that happened. Computation is read-only (`rev-parse` / `cat-file -e` /
+`diff` / `status --porcelain -uall` — no stash, no index writes, per AGENTS.md), returns
+null (nothing written) when the repo is not git or the baseline sha is not a commit, and
+a write failure can never fail a dispatch. Purpose: a verifier (or a human, or a
+successor plan after a supersede) reads one file instead of re-deriving which change
+belongs to which task.
+
+**`verifies: "tN"` (per task).** `dispatch_task` takes an optional `verifies` naming a
+task in the same plan; it is validated before the task is created (unknown id → rejected,
+running target → rejected: verify finished work) and recorded on the task. It changes no
+engine behavior — the verifier is an ordinary worker whose mission says "verify, do not
+fix" and which is pointed at `cumulative.diff` plus the repo's own gate commands. Both
+directions render: `/plan` (summary list, task-row hint, Epic meta), `plan_status`, the
+dispatch result, and `final-report.md` (`t1 … verified by t3` / `t3 … verifies t1`), plus
+a pointer to the artifact in the final report. The conductor still owns the acceptance
+criteria, because the conductor is the only place that context exists.
+
+The operator-facing half of this (mission templates, sizing, the resume-vs-re-run rule)
+is in **`CONDUCTING.md`**.
+
 ## 8. Conductor interface
 
 ### 8.1 Tools (all extension-registered; v1 set)
@@ -502,7 +535,7 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
 | `start_plan` | `goal?: string` (or `planFile` with a `# <goal>` heading), `repo?: string` (default cwd), `outlook?: Array<{title, profile?, detail?, mission?}>`, `planFile?: string` (repo-relative plan doc; `# <goal>` + `## Steps` checkboxes parse into goal/outlook — a `- profile:` sub-line sets the profile, a `- mission:` sub-line sets a single-line mission, other `- ` sub-lines accumulate as `detail`) | Creates `~/.pi/plans/<id>/plan.json`, writes the review doc of record and arms the review gate when `reviewGate ≠ off` (§5.5), injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. The description/guidelines scope plans to work that genuinely spans 2+ tasks or would bloat the session's context (trivial one-shot edits are done directly, not planned); a 0-1-item outlook triggers a note in the result suggesting direct handling plus a one-line `complete_plan` to clear the vestigial plan. |
-| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
+| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `verifies?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path, and a pointer to the plan's `cumulative.diff`. `verifies` (a task id in this plan) records the verify convention of §7.4 — validated before creation (unknown id or a running target rejects), no engine behavior attached. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
 | `set_outlook` | `titles: Array<{title, profile?, detail?, mission?}>`, `reReview?: boolean` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). Input is normalized (`plan-store.normalizeOutlook`): a bare title string is accepted and stored as `{ title }`, blank items/fields are dropped, so stored outlook is always objects. `reReview` (or config `reviewReReview: always`) re-hashes the plan doc and re-opens the human review gate (Tier 1, §5.5). |
 | `complete_plan` | `summary: string`, `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). |
 | `dispatch_scout` | `mission: string`, `title?`, `profile?`, `model?`, `thinking?`, `contextBudgetTokens?`, `maxTurns?` | One-off research worker in a scratch plan — **no plan required**, distinct from `dispatch_task` (plan-bound, review-gated). Returns status + digest + report path; the scratch plan is marked `complete` immediately (terminal, invisible to the recovery scan). Works during the planning phase (workers are separate processes, outside the conductor's write-gate). |
@@ -693,6 +726,8 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   "digestCapBytes": 1536,         // conductor digest cap
   "maxAttachedReportBytes": 32768,// total attached context per dispatch (4× report cap) — beyond a couple of
                                   // reports, pass report PATHS in the mission instead (workers can read the plan dir)
+  "cumulativeDiffCapBytes": 262144,// cap for the per-plan cumulative.diff artifact (working tree vs baseline),
+                                  // capped middle-out; cumulative.stat.txt records when a cut happened
   "maxTurns": 120,                // per-worker turn cap; nudge at 75%, graceful handoff checkpoint at the cap
                                   // (sized for a multi-step task that also verifies its work; ~90-130 observed)
   "handoffGraceMs": 45000,        // extra runtime allowed after a turn-cap stop, to write the handoff report

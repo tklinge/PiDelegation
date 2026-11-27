@@ -23,7 +23,7 @@ const section = wd.section;
 
 const { createJiti } = await importCreateJiti();
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, taskFileDelta, changedFilesSummary, hashWorkingTreePaths, getPiInvocation, noReportDigest } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, taskFileDelta, changedFilesSummary, hashWorkingTreePaths, getPiInvocation, noReportDigest, cumulativeState } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 const { DEFAULT_CONFIG } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/types.ts"));
 
 const CFG = {
@@ -429,6 +429,57 @@ section("10. git-state-recording");
 
 		// (j) non-git snapshots degrade to an empty, non-crashing delta
 		check("filedelta-nongit-empty", taskFileDelta(nonGit, post, r.dir).touched.length === 0 && taskFileDelta(pre, nonGit, r.dir).touched.length === 0);
+	}
+
+	// (k) cumulative per-plan delta artifact (dogfood item 4): working tree vs the plan's
+	// baseline — read-only, gitignored paths out, untracked paths NAMED (a diff cannot
+	// carry them), and capped middle-out like reports.
+	{
+		const cr = makeRepo();
+		repos.push(cr.dir);
+		const base = recordGitState(cr.dir).preSha;
+		fs.writeFileSync(path.join(cr.dir, "a.txt"), "a by task one\n"); // tracked edit
+		fs.writeFileSync(path.join(cr.dir, "b.txt"), "b untracked new file\n"); // new file
+		fs.writeFileSync(path.join(cr.dir, ".gitignore"), "ignored-dir/\n");
+		fs.mkdirSync(path.join(cr.dir, "ignored-dir"));
+		fs.writeFileSync(path.join(cr.dir, "ignored-dir", "secret.log"), "noise\n");
+		const cs = cumulativeState(cr.dir, base, 4096);
+		check("cumulative-present", cs !== null && typeof cs.diff === "string", JSON.stringify(cs)?.slice(0, 60));
+		check(
+			"cumulative-diff-carries-tracked-edit",
+			cs.diff.includes("+a by task one") && cs.diff.includes("a.txt") && !cs.truncated && cs.removedBytes === 0,
+			cs.diff.replace(/\n/g, " | ").slice(0, 100),
+		);
+		check(
+			"cumulative-untracked-named-not-silently-missing",
+			cs.untracked.includes("b.txt") && !cs.diff.includes("b untracked new file") && cs.stat.includes("a.txt"),
+			`${JSON.stringify(cs.untracked)} stat:${cs.stat.slice(0, 40)}`,
+		);
+		check(
+			"cumulative-gitignored-excluded",
+			!cs.untracked.some((p) => p.includes("secret.log")) && !cs.diff.includes("noise"),
+			JSON.stringify(cs.untracked),
+		);
+		const csCap = cumulativeState(cr.dir, base, 60);
+		check(
+			"cumulative-capped-middle-out",
+			csCap.truncated === true && csCap.removedBytes > 0 && csCap.diff.includes("middle truncated") && Buffer.byteLength(csCap.diff, "utf8") < 300,
+			`removed=${csCap.removedBytes} bytes=${Buffer.byteLength(csCap.diff, "utf8")}`,
+		);
+		check(
+			"cumulative-refuses-bad-inputs",
+			cumulativeState(cr.dir, "", 4096) === null && cumulativeState(cr.dir, "deadbeefdeadbeef", 4096) === null && cumulativeState(nonGitDir, base ?? "x", 4096) === null,
+			JSON.stringify([cumulativeState(cr.dir, "", 4096), cumulativeState(nonGitDir, base ?? "x", 4096)]),
+		);
+		// unchanged tree vs its own HEAD: an empty, complete artifact (not null)
+		const rEmpty = makeRepo();
+		repos.push(rEmpty.dir);
+		const csEmpty = cumulativeState(rEmpty.dir, recordGitState(rEmpty.dir).preSha, 4096);
+		check(
+			"cumulative-clean-is-empty-not-null",
+			csEmpty !== null && csEmpty.diff === "" && csEmpty.stat === "" && csEmpty.untracked.length === 0,
+			JSON.stringify(csEmpty),
+		);
 	}
 
 	for (const dir of repos) fs.rmSync(dir, { recursive: true, force: true });

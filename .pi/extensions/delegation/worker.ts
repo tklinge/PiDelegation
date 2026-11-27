@@ -1296,3 +1296,42 @@ export function gitStatusBlock(repo: string): string {
 	}
 	return parts.join("\n");
 }
+
+/**
+ * The plan's cumulative working-tree delta vs its baseline sha, for the
+ * `cumulative.diff` / `cumulative.stat.txt` artifacts (dogfood item 4). An
+ * independent verifier otherwise has to re-derive which change belongs to which task
+ * from raw git — that re-derivation is what cost ~8 `npm run check` runs in the
+ * dogfood plan.
+ *
+ * Read-only (porcelain + diff, no stash, no index writes — AGENTS.md), and honest
+ * about its limits: `git diff <base>` covers tracked content only, so untracked
+ * paths are listed by name in the stat artifact and never silently absent.
+ * The diff is capped middle-out (`capToBytes`) so a huge plan cannot bloat a
+ * verifier's context past its ceiling; the stat file records whether that happened.
+ */
+export function cumulativeState(
+	repo: string,
+	baseSha: string,
+	capBytes: number,
+): { diff: string; stat: string; untracked: string[]; truncated: boolean; removedBytes: number } | null {
+	if (!baseSha) return null;
+	if (runGit(repo, ["rev-parse", "--is-inside-work-tree"]) !== "true\n") return null;
+	if (runGit(repo, ["cat-file", "-e", `${baseSha}^{commit}`]) === null) return null;
+	const rawDiff = runGit(repo, ["diff", "--no-ext-diff", baseSha]) ?? "";
+	const [diff, removedBytes] = capToBytes(rawDiff, capBytes);
+	const statRaw = runGit(repo, ["diff", "--stat", baseSha]) ?? "";
+	const porcelain = runGit(repo, ["status", "--porcelain", "-uall"]) ?? "";
+	const untracked = porcelain
+		.split("\n")
+		.filter((l) => l.startsWith("??"))
+		.map((l) => l.slice(3).trim())
+		.filter(Boolean);
+	return {
+		diff,
+		stat: statRaw.trim(),
+		untracked,
+		truncated: removedBytes > 0,
+		removedBytes,
+	};
+}

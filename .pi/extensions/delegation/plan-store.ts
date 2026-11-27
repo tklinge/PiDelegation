@@ -590,6 +590,15 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 	lines.push(summary.trim());
 	lines.push("");
 	lines.push("## Tasks");
+	// verify convention (dogfood item 4): show both directions — which task a task
+	// checked, and who checked each task — so the report answers "was this verified?"
+	const verifiedBy = new Map<string, string[]>();
+	for (const t of plan.tasks) {
+		if (!t.verifies) continue;
+		const arr = verifiedBy.get(t.verifies) ?? [];
+		arr.push(t.id);
+		verifiedBy.set(t.verifies, arr);
+	}
 	for (const t of plan.tasks) {
 		const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
 		lines.push(`### ${t.id} ${icon} ${t.title}`);
@@ -604,6 +613,8 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
 			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
 			t.reportMissing ? "⚠ no-report (cut off)" : null, // cap stop with no report at all
+			t.verifies ? `verifies ${t.verifies}` : null,
+			verifiedBy.get(t.id)?.length ? `verified by ${verifiedBy.get(t.id)?.join(", ")}` : null,
 			// content-based delta, qualified when the baseline was already dirty
 			changedFilesSummary(t) !== "none" ? `files: ${changedFilesSummary(t)}` : null,
 			durationLabel(t),
@@ -618,6 +629,14 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 	if (issues.length === 0) lines.push("None");
 	for (const issue of issues) {
 		for (const line of issue.lines) lines.push(`- [${issue.taskId}] ${line.replace(/^[-*][ \t]*/, "")}`);
+	}
+	lines.push("");
+	lines.push("## Cumulative diff artifact");
+	const cumulativeDiff = path.join(planDir(plan.id), "cumulative.diff");
+	if (fs.existsSync(cumulativeDiff)) {
+		lines.push(`\`${cumulativeDiff}\` — the whole plan's working-tree delta vs its baseline (\`cumulative.stat.txt\`: stat, baseline sha, untracked paths, truncation).`);
+	} else {
+		lines.push("Not written (no git baseline, or gitRecord off).");
 	}
 	lines.push("");
 	lines.push("## Plan commits (git log --stat)");

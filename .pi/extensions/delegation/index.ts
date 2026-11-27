@@ -55,7 +55,7 @@ import {
 } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
-import { capDiffstat, changedFilesSummary, extractReport, gitStatusBlock, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
+import { capDiffstat, changedFilesSummary, cumulativeState, extractReport, gitStatusBlock, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
 import type { WorkerResult } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
 import {
@@ -757,10 +757,55 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 
 		// `task` carries every patch applied above (saveTask keeps the in-memory
 		// record complete) — return it as the authoritative task record
+		try {
+			writeCumulativeArtifacts(plan, task, cfg);
+		} catch {
+			/* the artifact is a convenience; a failed write must not fail the task */
+		}
 		return { task, exitCode: result.exitCode };
 	} finally {
 		clearInterval(heartbeatTimer);
 	}
+}
+
+/**
+ * Write the plan's cumulative delta artifacts (dogfood item 4): after every task,
+ * `~/.pi/plans/<id>/cumulative.diff` (working tree vs the plan's baseline sha) plus
+ * `cumulative.stat.txt` (stat, baseline, untracked paths, truncation note). Purpose: an
+ * independent verifier — or a human, or a crashed run's successor — reads ONE file
+ * instead of re-deriving which change belongs to which task from raw git.
+ *
+ * Baseline = the first task that recorded a preSha (HEAD at the first task's start).
+ * Returns the diff path, or null when there is nothing to write (no baseline, repo is
+ * not git, or `gitRecord: false`). Callers wrap it in try/catch: an artifact is a
+ * convenience and must never fail a dispatch.
+ */
+export function writeCumulativeArtifacts(plan: Plan, task: Task, cfg: DelegationConfig): string | null {
+	if (!cfg.gitRecord) return null;
+	const base = plan.tasks.find((t) => t.preSha)?.preSha ?? task.preSha;
+	if (!base) return null;
+	const st = cumulativeState(plan.repo, base, cfg.cumulativeDiffCapBytes);
+	if (!st) return null;
+	const diffPath = path.join(planDir(plan.id), "cumulative.diff");
+	const statPath = path.join(planDir(plan.id), "cumulative.stat.txt");
+	const diffBytes = Buffer.byteLength(st.diff, "utf8");
+	const stat = [
+		"# cumulative working-tree state vs the plan's baseline",
+		`plan: ${plan.id}`,
+		`baseline: ${base} (HEAD at the first task's start)`,
+		`generated: ${new Date().toISOString()} after task: ${task.id}`,
+		`diff: cumulative.diff (${diffBytes} bytes${st.truncated ? ` — CAPPED middle-out at ${cfg.cumulativeDiffCapBytes}: ${st.removedBytes} bytes elided; read the files for the cut region` : ", complete"})`,
+		"",
+		`## git diff --stat ${base}`,
+		st.stat || "(no tracked changes)",
+		"",
+		"## untracked paths — NOT included in cumulative.diff (git diff cannot); read them if they matter",
+		st.untracked.length ? st.untracked.map((p) => `- ${p}`).join("\n") : "(none)",
+		"",
+	].join("\n");
+	writePrivateFile(diffPath, st.diff);
+	writePrivateFile(statPath, stat);
+	return diffPath;
 }
 
 // ---------------------------------------------------------------- conductor result text
@@ -801,6 +846,11 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	if (t.digest) lines.push(`Digest${t.digestDerived ? " (derived — worker omitted `### Digest`)" : ""}:\n${t.digest}`);
 	lines.push(`changed files: ${changedFilesSummary(t)}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
+	if (t.verifies) lines.push(`verifies: ${t.verifies} — this task's job was to check that task's work, not to fix it`);
+	// the plan-wide delta the next (verification) task should read instead of re-deriving it
+	if (fs.existsSync(path.join(planDir(plan.id), "cumulative.diff"))) {
+		lines.push(`cumulative diff of the plan so far: ${path.join(planDir(plan.id), "cumulative.diff")} (+ cumulative.stat.txt)`);
+	}
 	if (t.reportPath) lines.push(`report: ${t.reportPath}`);
 	// resume hint only when the resume guard (IS_RESUMABLE_TASK) will accept it —
 	// a plain done task's session is not resumable
@@ -1216,12 +1266,26 @@ function registerTools(pi: ExtensionAPI): void {
 				}),
 			),
 			resumeTaskId: Type.Optional(
-				Type.String({ description: 'Resume a failed/interrupted/cancelled task, or a done task that finished over budget (e.g. "t2"), with its worker session' }),
+				Type.String({
+					description:
+						'Resume a failed/interrupted/cancelled task, or a done task that finished over budget or with reportMissing (e.g. "t2"), with its worker session — the worker remembers its own prior work, so RESUME when that context is what you need; re-run fresh (no resumeTaskId) when the MISSION was wrong',
+				}),
+			),
+			verifies: Type.Optional(
+				Type.String({
+					description:
+						'Task id whose work this task independently verifies (e.g. "t7"). A convention, not an engine mode: the verifier does NOT fix — it reads the plan\'s cumulative.diff, runs the repo\'s own gate commands, and reports; the task is recorded with verifies: "t7" so /plan, plan_status and final-report show "t7 verified by <this id>".',
+				}),
 			),
 			contextBudgetTokens: Type.Optional(
 				Type.Number({ description: "Per-task context HARD-ceiling override (graceful-abort threshold; precedence: dispatch param > profile > global; the wrap-up nudge fires once at 75% of the effective budget)" }),
 			),
-			maxTurns: Type.Optional(Type.Number({ description: "Per-task turn cap override" })),
+			maxTurns: Type.Optional(
+				Type.Number({
+					description:
+						`Per-task turn cap override (default ${DEFAULT_CONFIG.maxTurns}). Size it: a mechanical edit needs ~15–25, code-with-tests ~40–60, code+tests+verification 90–130. At the cap the worker is asked for a handoff report and gets ${Math.round(DEFAULT_CONFIG.handoffGraceMs / 1000)}s to write it; a task cut off with no report is recorded reportMissing — NOT a conclusion (docs: CONDUCTING.md §Sizing).`,
+				}),
+			),
 			profile: Type.Optional(Type.String({ description: "Model profile name (see available profiles). Omit for the default." })),
 			model: Type.Optional(Type.String({ description: 'Explicit model override "provider/id" (wins over profile)' })),
 			thinking: Type.Optional(Type.String({ description: "Explicit thinking-level override: off|minimal|low|medium|high|xhigh (wins over profile)" })),
@@ -1284,6 +1348,18 @@ function registerTools(pi: ExtensionAPI): void {
 			const ALLOWED_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"];
 			if (params.thinking != null && !ALLOWED_THINKING.includes(params.thinking)) {
 				throw new Error(`dispatch_task: invalid thinking level '${params.thinking}' — allowed: ${ALLOWED_THINKING.join("|")}.`);
+			}
+
+			// verify convention (DESIGN.md §7.5, dogfood item 4): validate BEFORE creating the
+			// task so a typo cannot leave a bogus task record behind
+			if (params.verifies != null) {
+				const target = plan.tasks.find((x) => x.id === params.verifies);
+				if (!target) {
+					throw new Error(`dispatch_task: verifies="${params.verifies}" names no task in this plan (tasks: ${plan.tasks.map((x) => x.id).join(", ") || "none"}).`);
+				}
+				if (target.status === "running") {
+					throw new Error(`dispatch_task: verifies="${params.verifies}" is still running — verify finished work, not a task in flight.`);
+				}
 			}
 
 			// resolve model/thinking/profile BEFORE creating the task so a
@@ -1373,6 +1449,7 @@ function registerTools(pi: ExtensionAPI): void {
 				title: params.title ?? params.mission.split(/\s+/).slice(0, 8).join(" "),
 				mission: params.mission,
 				attachedReports: attached.map((a) => a.taskId),
+				verifies: params.verifies ?? undefined,
 				status: "running",
 				failureReason: null,
 				reportPath: reportPath(plan.id, taskId),
@@ -1730,7 +1807,7 @@ function registerTools(pi: ExtensionAPI): void {
 				if (git.isGit) lines.push(`git: HEAD ${git.preSha ?? "?"} · dirty: ${git.dirty ? "yes" : "no"}`);
 				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.profile ? ` · ${t.profile}` : ""}`);
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);
 					if (t.digest) {
 						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);

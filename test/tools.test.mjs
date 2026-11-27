@@ -3880,6 +3880,122 @@ section("outlook-intent-reaches-reviewer");
 	await tools.complete_plan.execute("tintentc", { summary: "intent check done" }, new AbortController().signal, () => {}, intentCtx);
 }
 
+// ------------------------------------------- cumulative artifact + verify convention (item 4)
+section("cumulative-and-verify");
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const planStore = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const { buildFinalReport, planDir } = planStore;
+	const realRunWorker = workerMod.runWorker;
+	const usage = { input: 200, output: 80, cacheRead: 10, cacheWrite: 5 };
+	const ok = (text) => ({
+		exitCode: 0,
+		finalText: `### Digest\n- ${text}\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone`,
+		turns: 3,
+		usage,
+		peakContextTokens: 5000,
+		failureReason: null,
+		stderrTail: "",
+	});
+	const cRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-cum-"));
+	const cgit = (args) => execSync(`git ${args}`, { cwd: cRepo, stdio: ["ignore", "pipe", "ignore"] });
+	cgit("init -q -b main");
+	cgit("config user.email t@t");
+	cgit("config user.name t");
+	fs.writeFileSync(path.join(cRepo, "tracked.txt"), "original\n");
+	fs.writeFileSync(path.join(cRepo, ".gitignore"), "ignored.log\n");
+	cgit("add -A");
+	cgit("commit -qm init");
+	// a DIRTY BASELINE before the first task — the normal state under "workers never commit"
+	fs.writeFileSync(path.join(cRepo, "tracked.txt"), "original\npre-existing dirt\n");
+
+	const cCtx = {
+		...fakeCtx,
+		cwd: cRepo,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", "cum-session.jsonl"),
+			buildContextEntries: () => [],
+		},
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, cCtx);
+	const cStart = await tools.start_plan.execute("tcum", { goal: "Cumulative artifact", outlook: [{ title: "One" }, { title: "Two" }] }, new AbortController().signal, () => {}, cCtx);
+	const cPlanId = cStart.details.planId;
+
+	// task 1: edits a tracked file
+	workerMod.runWorker = async () => {
+		fs.writeFileSync(path.join(cRepo, "tracked.txt"), "original\npre-existing dirt\nfrom task one\n");
+		return ok("touched tracked.txt");
+	};
+	await tools.dispatch_task.execute("tcum1", { mission: "edit tracked.txt", title: "One" }, new AbortController().signal, () => {}, cCtx);
+	const diff1 = fs.readFileSync(path.join(planDir(cPlanId), "cumulative.diff"), "utf8");
+	const stat1 = fs.readFileSync(path.join(planDir(cPlanId), "cumulative.stat.txt"), "utf8");
+	check(
+		"cumulative-written-after-first-task",
+		diff1.includes("from task one") && diff1.includes("pre-existing dirt") && stat1.includes("tracked.txt") && /^baseline: [0-9a-f]{40} /m.test(stat1),
+		`${diff1.replace(/\n/g, " | ").slice(0, 90)} :: ${stat1.split("\n")[1]}`,
+	);
+
+	// task 2: adds a new (untracked) file — the artifact is CUMULATIVE: both edits in one file
+	workerMod.runWorker = async () => {
+		fs.writeFileSync(path.join(cRepo, "new-from-two.txt"), "from task two\n");
+		fs.writeFileSync(path.join(cRepo, "ignored.log"), "must never appear\n");
+		return ok("added new-from-two.txt");
+	};
+	const cRes2 = await tools.dispatch_task.execute("tcum2", { mission: "add a new file", title: "Two" }, new AbortController().signal, () => {}, cCtx);
+	const diff2 = fs.readFileSync(path.join(planDir(cPlanId), "cumulative.diff"), "utf8");
+	const stat2 = fs.readFileSync(path.join(planDir(cPlanId), "cumulative.stat.txt"), "utf8");
+	check(
+		"cumulative-is-cumulative-across-tasks",
+		diff2.includes("from task one") && stat2.includes("new-from-two.txt") && stat2.includes("## untracked paths"),
+		`${diff2.includes("from task one")} / ${stat2.includes("new-from-two.txt")}`,
+	);
+	check(
+		"cumulative-gitignored-and-result-pointer",
+		!diff2.includes("must never appear") && !stat2.includes("must never appear") && cRes2.content[0].text.includes("cumulative.diff"),
+		cRes2.content[0].text.split("\n").find((l) => l.includes("cumulative")) ?? "(no pointer line)",
+	);
+
+	// verify convention: recorded, refused for unknown ids, and rendered everywhere
+	const cVer = await tools.dispatch_task.execute(
+		"tcum3",
+		{ mission: "verify task one: run the gate, do not fix", title: "Verify one", verifies: "t1" },
+		new AbortController().signal,
+		() => {},
+		cCtx,
+	);
+	const cTasks = planStore.loadPlan(cPlanId).tasks;
+	check("verify-records-field", cTasks[2].verifies === "t1" && cTasks[1].verifies === undefined, JSON.stringify(cTasks.map((t) => [t.id, t.verifies])));
+	check("verify-result-says-what-it-is", cVer.content[0].text.includes("verifies: t1"), cVer.content[0].text.split("\n").find((l) => l.includes("verifies")) ?? "(none)");
+	const cTasks2 = planStore.loadPlan(cPlanId).tasks.length;
+	let verifyErr = "";
+	try {
+		await tools.dispatch_task.execute("tcum4", { mission: "bogus verifies", verifies: "t99" }, new AbortController().signal, () => {}, cCtx);
+	} catch (e) {
+		verifyErr = e instanceof Error ? e.message : String(e);
+	}
+	check(
+		"verify-unknown-id-rejects-before-creating",
+		/no task in this plan/.test(verifyErr) && planStore.loadPlan(cPlanId).tasks.length === cTasks2,
+		`${verifyErr.slice(0, 70)} / tasks=${planStore.loadPlan(cPlanId).tasks.length}`,
+	);
+	const cPs = await tools.plan_status.execute("tcumps", {}, new AbortController().signal, () => {}, cCtx);
+	check(
+		"verify-renders-in-plan-status",
+		cPs.content[0].text.includes("verifies t1") && ui.planSummaryText(planStore.loadPlan(cPlanId)).includes("verified by t3"),
+		`${cPs.content[0].text.split("\n").find((l) => l.includes("t3"))} / ${ui.planSummaryText(planStore.loadPlan(cPlanId)).split("\n").find((l) => l.includes("verified by"))}`,
+	);
+	const cFinal = buildFinalReport(planStore.loadPlan(cPlanId), "cumulative + verify check");
+	check(
+		"verify-and-artifact-in-final-report",
+		cFinal.includes("t1 ✓") && cFinal.includes("verified by t3") && cFinal.includes("verifies t1") && cFinal.includes("cumulative.diff"),
+		cFinal.split("\n").filter((l) => l.includes("verified by") || l.includes("cumulative")).join(" | ").slice(0, 140),
+	);
+
+	await tools.complete_plan.execute("tcumc", { summary: "cumulative + verify" }, new AbortController().signal, () => {}, cCtx);
+	workerMod.runWorker = realRunWorker;
+	fs.rmSync(cRepo, { recursive: true, force: true });
+}
+
 // ---------------------------------------------------------------- cleanup
 section("cleanup");
 

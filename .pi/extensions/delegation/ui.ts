@@ -259,10 +259,21 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 		? `${run.id} running${run.peakContextTokens ? ` · ctx ${ctxPct(run.peakContextTokens, liveRunning?.budgetTokens)}` : ""}${run.turns != null ? ` · ${turnPct(run.turns, liveRunning?.turnsBudget)}` : ""}`
 		: "idle";
 	lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done) · ${runDesc}`);
+	// verify convention (item 4): show both directions so a scroller can see at a glance
+	// which work has been independently checked
+	const verifiedBy = new Map<string, string[]>();
+	for (const t of plan.tasks) {
+		if (!t.verifies) continue;
+		const arr = verifiedBy.get(t.verifies) ?? [];
+		arr.push(t.id);
+		verifiedBy.set(t.verifies, arr);
+	}
 	for (const t of plan.tasks) {
 		const extra = [
 			t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null,
 			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
+			t.verifies ? `verifies ${t.verifies}` : null,
+			verifiedBy.get(t.id)?.length ? `verified by ${verifiedBy.get(t.id)?.join(", ")}` : null,
 			taskDurationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,
 		]
@@ -914,6 +925,7 @@ export class PlanOverlayComponent {
 				const profileTag = t.profile ?? ""; // short profile tag in the meta
 				const hints: string[] = [];
 				if (t.reportPath) hints.push("r:report");
+				if (t.verifies) hints.push(`verifies ${t.verifies}`);
 				if (t.status === "running") hints.push("l:live");
 				if (t.failureReason) hints.push(t.failureReason);
 				const hintsStr = hints.join(" ");
@@ -1076,9 +1088,22 @@ export class PlanOverlayComponent {
 		});
 		lines.push("");
 		lines.push(`TASKS (${plan.tasks.length}):`);
+		const verifiedByEpic = new Map<string, string[]>();
+		for (const t of plan.tasks) {
+			if (!t.verifies) continue;
+			const arr = verifiedByEpic.get(t.verifies) ?? [];
+			arr.push(t.id);
+			verifiedByEpic.set(t.verifies, arr);
+		}
 		if (plan.tasks.length === 0) lines.push("  (none dispatched yet)");
 		for (const t of plan.tasks) {
-			const meta = [t.profile ? `profile ${t.profile}` : null, t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null, taskDurationLabel(t)].filter(Boolean).join(" · ");
+			const meta = [
+				t.profile ? `profile ${t.profile}` : null,
+				t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null,
+				t.verifies ? `verifies ${t.verifies}` : null,
+				verifiedByEpic.get(t.id)?.length ? `verified by ${verifiedByEpic.get(t.id)?.join(", ")}` : null,
+				taskDurationLabel(t),
+			].filter(Boolean).join(" · ");
 			lines.push(`  ${taskStatusIcon(t.status)} ${t.id} ${t.title}${meta ? ` · ${meta}` : ""}`);
 			const firstBullet = this.digestFirstBullet(t.digest);
 			if (firstBullet) lines.push(...wrap(`digest: ${firstBullet}`, "     ").slice(0, 2));

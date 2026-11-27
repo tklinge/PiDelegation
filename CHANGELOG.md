@@ -77,6 +77,19 @@ Found by running the extension against this repo with itself in charge.
   protect was thrown away, and its marker embedded a newline. Single-line text is now
   capped middle-out by code-point walk (never splits a surrogate pair); only a budget too
   small for any head+tail cut falls back to the head cut.
+- **Independent verification had no cheap entry point** (dogfood item 4, revised per the
+  owner's steer: criteria stay the conductor's). A verify worker had to re-derive the
+  plan's state from raw git, so the operator re-ran `npm run check` ~8 times instead.
+  Now: every task settle refreshes `~/.pi/plans/<id>/cumulative.diff` — working tree vs
+  the plan's baseline sha, gitignored paths out, **untracked paths named** in the
+  `cumulative.stat.txt` sidecar (which also carries the diffstat, baseline and any
+  truncation) — computed read-only (`worker.ts cumulativeState`: no stash, no index
+  writes) and capped middle-out by the new `cumulativeDiffCapBytes`. Plus the
+  **verify convention**: `dispatch_task(verifies="t7")` records that this task's job was
+  to check t7 (validated before creation: unknown id or a running target rejects), and
+  both directions render in `/plan`, `plan_status`, the dispatch result and
+  `final-report.md` ("t1 … verified by t3"). No engine behavior is attached — the
+  verifier is an ordinary worker with a "verify, do not fix" mission (§7.4).
 - **A cut-off task could report success with a mid-sentence "digest"** (and the turn cap
   made that routine). The default `maxTurns` was 60 — sized for toy tasks, while
   three of ten real tasks needed ~90–130 and were cut at 62; and the turn-cap stop
