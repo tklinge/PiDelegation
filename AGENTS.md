@@ -13,6 +13,23 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
   only (v0.1.0, npm publish pending) — there is still no build step.
 - `local/` — maintainer-only (audits, eval, research); gitignored.
 
+## Install (global, repo-safe)
+
+Install by **symlink, not copy**:
+
+```bash
+ln -s "$PWD/.pi/extensions/delegation" ~/.pi/agent/extensions/delegation
+```
+
+Every pi session then loads the working-tree code (no build step; `/reload`
+picks up edits — gotcha 13), and inside this repo the global symlink and the
+project-local copy **dedupe to a single load** because pi keys auto-discovered
+resources by realpath (gotcha 12). A copy — `rsync`, or `pi install npm:/git:`
+after publish — is *not* repo-safe: two realpaths → `Tool "start_plan"
+conflicts with …` in this checkout, and a project `.pi/settings.json`
+`"extensions": ["-<path>"]` entry cannot disable a user-scope extension to
+work around it. Uninstall: `rm ~/.pi/agent/extensions/delegation`.
+
 ## Code conventions
 
 - **TypeScript, loaded directly by pi (jiti).** No build step, no
@@ -20,8 +37,11 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
   packaging decision was taken: `package.json` exists as publish
   metadata (no `dependencies`, no scripts, no build) — do not add a
   bundler or lint config without one.
-- Run the extension for development: `pi -e .pi/extensions/delegation` (see
-  gotcha 12 about the global extension symlink).
+- Run the extension for development: auto-discovery inside this repo (project
+  trust required), or `pi -e .pi/extensions/delegation/index.ts` — prefer the
+  `index.ts` file form over `-e <dir>`, which only loads cleanly alongside the
+  global symlink when paired with `--no-extensions` (gotcha 12). The global
+  install symlink (above) needs no special handling in-repo.
 - **Tests** are plain `.mjs` files that import the extension TS through pi's
   bundled jiti. The locator tries `PI_JITI`, then `which pi`, then a standard
   global install path. Modules that import
@@ -128,11 +148,20 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
 11. **Provider `totalTokens` underreports** real context size on local
     servers (see DESIGN.md Known Issues) — budget metrics are trend data; do
     not calibrate anything against assumed context sizes.
-12. **`pi -e <path>` conflicts with a global extension symlink** (if the
-    extension is also linked into the global auto-discovery dir): tools get
-    registered twice → `Tool "start_plan" conflicts with …`. In-repo dev runs
-    must move the global symlink aside or rely on project discovery without
-    `-e`; the `--no-extensions` load check (above) is conflict-free.
+12. **Extension loading is realpath-deduped — `pi -e <dir>` is the one unsafe
+    form** (verified on pi 1.6.1). pi dedupes auto-discovered extensions by
+    **realpath** (`getResourcePathKey` → `realpathSync`, with project scope
+    winning the dedupe), so the global install symlink (see "Install") and this
+    repo's project-local copy collapse to **one** load — even when running pi
+    inside this repo. What still loads twice and errors with
+    `Tool "start_plan" conflicts with …`:
+    (a) `pi -e <dir>` **without** `--no-extensions` — the `-e` entry keys on the
+    directory, whose realpath ≠ `…/index.ts`, so dedupe misses it;
+    (b) any *copied* install (genuinely different realpath).
+    `pi -e <path>/index.ts` dedupes fine, and `--no-extensions` drops
+    auto-discovery entirely — which is why the load check (above) is safe.
+    Note a project `.pi/settings.json` `"extensions": ["-<path>"]` entry can
+    disable **project-scope** resources only, never user-scope ones.
 13. **Extension edits apply only to FRESH pi processes** — a running session
     keeps its in-memory copy. Restart pi to pick up changes (or `/reload` in a
     live TUI).
@@ -193,8 +222,10 @@ Rerun to regression-test the overlay (needs a live model server):
 rm -rf /tmp/m3-hand && mkdir -p /tmp/m3-hand && cd /tmp/m3-hand
 git init -q -b main && git config user.email t@t && git config user.name t
 echo hi > README.md && git add -A && git commit -qm init
-# from the scratch repo, load the extension by path (mind gotcha 12):
-cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation --thinking off
+# from the scratch repo, load the extension by path (mind gotcha 12 — with the
+# global install symlink present, `-e <dir>` needs --no-extensions, or point -e
+# at index.ts):
+cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation/index.ts --thinking off
 ```
 
 1. **Start a plan (review gate):** ask the conductor to call `start_plan`

@@ -102,13 +102,17 @@ npm package is not published yet; the publish checklist lives in `DESIGN.md`
 
 ```bash
 # 1. try the extension without installing (from this repo):
-pi -e .pi/extensions/delegation
+pi -e .pi/extensions/delegation/index.ts
+#    (point -e at index.ts, not the directory — see the note below)
 #    — or auto-discover by running pi inside this repo (project trust required)
 
-# 2. create a repo config from the example and set YOUR models:
+# 2. install for all pi sessions — symlink, don't copy (see the note below):
+ln -s "$PWD/.pi/extensions/delegation" ~/.pi/agent/extensions/delegation
+
+# 3. create a repo config from the example and set YOUR models:
 cp .pi/delegation.example.json .pi/delegation.json
 
-# 3. in a pi session: start a plan with `start_plan`, watch it in `/plan`
+# 4. in a pi session: start a plan with `start_plan`, watch it in `/plan`
 ```
 
 Configuration: `~/.pi/agent/delegation.json` (global) overlaid key-by-key by
@@ -116,12 +120,17 @@ Configuration: `~/.pi/agent/delegation.json` (global) overlaid key-by-key by
 [DESIGN.md §11](./DESIGN.md). Plan state is stored in
 `~/.pi/plans/<plan-id>/` (never inside the target repo).
 
-> **Gotcha (AGENTS.md, gotcha 12):** `pi -e <path>` conflicts with a *global*
-> extension symlink — if the extension is also linked into pi's global
-> auto-discovery dir, its tools get registered twice (`Tool "start_plan"
-> conflicts with …`). For in-repo dev runs, move the global symlink aside or
-> rely on project discovery without `-e` (the `--no-extensions` load check is
-> conflict-free).
+> **Install shape matters (AGENTS.md, gotcha 12; verified on pi 1.6.1):** pi
+> dedupes auto-discovered extensions by **realpath**, so a global **symlink**
+> into `~/.pi/agent/extensions/` loads exactly once — even when you run pi
+> inside this repo, where the project-local copy and the symlink collapse to a
+> single load. A *copy* (`rsync`, or `pi install npm:/git:` once published) does
+> not: two realpaths → `Tool "start_plan" conflicts with …` in this checkout,
+> and a project `.pi/settings.json` entry cannot disable a user-scope extension
+> to work around it. With the symlink in place, the one form to avoid is
+> `pi -e <dir>` **without** `--no-extensions` (that entry keys on the directory,
+> so both copies load); `pi -e …/index.ts` and the `--no-extensions` load check
+> are both fine.
 
 ## Security and trust
 

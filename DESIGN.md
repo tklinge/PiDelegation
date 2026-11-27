@@ -760,7 +760,10 @@ end-to-end.
   carries publish metadata (`package.json` v0.1.0, `files` allowlist,
   `.pi/delegation.example.json` included, `local/` excluded) but nothing is
   published — the extension is used by path (`pi -e …` or project discovery)
-  or a global extension symlink. TODO checklist for the actual publish:
+  or a global install **symlink** into `~/.pi/agent/extensions/` (the repo-safe
+  shape: pi dedupes auto-discovered extensions by realpath, so the symlink and
+  this checkout's project copy load once; see AGENTS.md "Install"). TODO
+  checklist for the actual publish:
   1. Decide the public package name (current placeholder `pi-delegation`) —
      verify it's free on the registry; if taken, rename in `package.json`
      only (no code references the name).
@@ -774,9 +777,12 @@ end-to-end.
   5. `npm publish`; smoke-test from a clean HOME: install from the registry,
      confirm auto-discovery works without `-e`, then run a
      start_plan→dispatch→complete plan end-to-end.
-  6. Post-publish doc updates: README Quickstart "install from npm" line,
-     AGENTS.md gotcha 12 note (global-symlink conflict becomes
-     global-install conflict), and mark this bullet done.
+  6. Post-publish doc updates: README Quickstart "install from npm" line, and
+     note that an installed *package* is a copy — a different realpath, so it
+     genuinely conflicts with this checkout's project copy (`Tool "start_plan"
+     conflicts with …`) and project settings cannot disable a user-scope
+     extension; maintainers keep the symlink (or test packages from a clean
+     HOME, per step 5). Mark this bullet done.
 - **v1.1 — worker interactivity:** interactive mid-task steering of workers
   from the overlay/user (the RPC transport is delivered and in use by the
   context-watchdog nudge; user-driven steering is the open part); in-flight
