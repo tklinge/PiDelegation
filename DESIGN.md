@@ -353,7 +353,8 @@ command on stdin; `agent_settled` on stdout is the completion signal)
 - **Transport is RPC mode** (`RpcTransport`, `--mode rpc`, stdin pipe): JSONL commands
   (`prompt` / `steer` / `abort`) on stdin, events on stdout; the mission is delivered as
   a `prompt` command. `agent_settled` ends the run (process exit remains the fallback for
-  crashes/kills). `steer()` queues a mid-task message (used by the context-watchdog nudge,
+  crashes/kills; a post-settle reap backstop SIGTERMs a lingering worker after 5s and
+  SIGKILLs after 10s). `steer()` queues a mid-task message (used by the context-watchdog nudge,
   turn nudge, and budget stop); `abort()` is graceful — RPC `abort`, then 10s SIGTERM /
   15s SIGKILL
   ladder. `pid` is exposed as before, so task bookkeeping and the startup recovery scan's
@@ -437,10 +438,10 @@ expectation (run the repo's own checklist on touched files where feasible), repo
 
 ### 8.1 Tools (all extension-registered; v1 set)
 
-**All five tools are ALWAYS-ACTIVE (KV-stable).** Tool schemas ride in the LLM
+**All six tools are ALWAYS-ACTIVE (KV-stable).** Tool schemas ride in the LLM
 request PREFIX: activating/deactivating them around plan start/complete (the old
 `setActiveTools` approach) forced a full KV re-prefill of the conductor session at both
-transitions. The five tools are now registered permanently active and
+transitions. The six tools are now registered permanently active and
 `setActiveTools` is never called mid-session. Accepted cost: ~1KB of tool
 descriptions ride in every pi session's requests even with no plan (one-time;
 the prefix stays cached). No config knob. The "no plan" guard is purely the
@@ -787,14 +788,18 @@ PiDelegation/
 ├── README.md                  entry point: what/why, requirements, tests, links
 ├── DESIGN.md                  this document
 ├── AGENTS.md                  dev guidance: layout, test suites, conventions, gotchas
+├── LICENSE                    MIT
+├── package.json               publish metadata only (v0.1.0; no deps, no build, no scripts)
 ├── local/                     maintainer-only (audits, eval, research); gitignored
 ├── .pi/
+│   ├── delegation.example.json # annotated example config (published sample)
 │   └── extensions/
 │       └── delegation/
 │           ├── index.ts       # entry: register tools/commands/events; wire modules
 │           ├── types.ts       # Plan, Task, TaskStatus, FailureReason, Config
 │           ├── config.ts      # defaults, global/repo loading, effective-budget resolver, profile table
 │           ├── plan-store.ts  # ~/.pi/plans IO, atomic writes, recovery scan
+│           ├── review.ts      # review gate: plan-doc rendering, hashing, approval evidence store
 │           ├── worker.ts      # spawn, RPC stream parse, guards, abort, report extract
 │           ├── prompts.ts     # worker protocol (system append), mission assembly, report format
 │           ├── conductor.ts   # protocol message text + (re)injection logic
@@ -803,10 +808,11 @@ PiDelegation/
 └── test/
     ├── guards.test.mjs        # worker guard/abort unit tests (no LLM)
     ├── tools.test.mjs         # conductor plan-lifecycle tool tests (no LLM)
+    ├── review.test.mjs        # review gate: doc/hash/evidence/approval-path tests (no LLM)
     ├── transcript.test.mjs    # session transcript reader tests (no LLM)
     ├── overlay.test.mjs       # /plan overlay pager tests (no LLM)
     └── scripts/               # LLM crash-drill scripts (m4, m6 — need a live model server)
 ```
 
 No build step (jiti loads TS directly). No runtime npm deps expected (node built-ins +
-pi packages only); `package.json` added only when packaging for sharing.
+pi packages only); `package.json` is publish metadata (v0.1.0, npm publish pending).

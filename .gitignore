@@ -10,3 +10,7 @@ Thumbs.db
 
 # Maintainer-only (never published)
 local/
+
+# Review-gate runtime output (docs of record written by start_plan;
+# evidence is retained in ~/.pi/plans/<id>/)
+.pi/plan-review/

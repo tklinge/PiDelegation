@@ -5,19 +5,21 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
 
 ## Repo layout
 
-- `.pi/extensions/delegation/` — the extension (9 TS modules; see
+- `.pi/extensions/delegation/` — the extension (10 TS modules; see
   `DESIGN.md` §16 for per-file notes).
-- `test/` — 4 no-LLM node test suites + `test/scripts/` with 2 LLM
+- `test/` — 5 no-LLM node test suites + `test/scripts/` with 2 LLM
   crash-drill scripts.
-- `DESIGN.md`, `README.md` — docs. No package.json, no build
-  step.
+- `DESIGN.md`, `README.md` — docs. `package.json` is publish metadata
+  only (v0.1.0, npm publish pending) — there is still no build step.
 - `local/` — maintainer-only (audits, eval, research); gitignored.
 
 ## Code conventions
 
-- **TypeScript, loaded directly by pi (jiti).** No package.json, no build
-  step, no runtime npm deps (node built-ins + pi's own packages only). Do not
-  add a package.json, bundler, or lint config without a packaging decision.
+- **TypeScript, loaded directly by pi (jiti).** No build step, no
+  runtime npm deps (node built-ins + pi's own packages only). The
+  packaging decision was taken: `package.json` exists as publish
+  metadata (no `dependencies`, no scripts, no build) — do not add a
+  bundler or lint config without one.
 - Run the extension for development: `pi -e .pi/extensions/delegation` (see
   gotcha 12 about the global extension symlink).
 - **Tests** are plain `.mjs` files that import the extension TS through pi's
