@@ -91,7 +91,9 @@ worker tail · `p` plan · `g` goal · `a` approve (while pending).
 ## Quickstart
 
 The extension is used in-place from this repo (TypeScript, no build step — pi
-loads it via jiti). There is no published npm package to install yet.
+loads it via jiti). The repo is publish-ready (`package.json` v0.1.0) but the
+npm package is not published yet; the publish checklist lives in `DESIGN.md`
+§14.
 
 ```
 .pi/extensions/delegation/          # the extension (TypeScript, no build step)

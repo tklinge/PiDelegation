@@ -3220,6 +3220,28 @@ section("t2-review-gate");
 	}
 	check("gate-dispatch-after-drift-reapprove", gateErr === null, gateErr ?? "");
 
+	// F12: a SYNCHRONOUS sendUserMessage throw (pi-version-dependent) must not
+	// break manual approval — injectReviewMessage swallows it (notify already
+	// surfaced the event)
+	await commands.planreview.handler("resubmit", fakeCtx); // pending again
+	const realSendUserMessage = fakePi.sendUserMessage;
+	fakePi.sendUserMessage = () => {
+		throw new Error("simulated sync sendUserMessage throw");
+	};
+	let approveSyncThrew = null;
+	try {
+		await commands.planreview.handler("approve", fakeCtx);
+	} catch (e) {
+		approveSyncThrew = e.message;
+	} finally {
+		fakePi.sendUserMessage = realSendUserMessage;
+	}
+	check(
+		"gate-approve-survives-sync-send-throw",
+		approveSyncThrew === null && readPlan(gatePlanId).review.status === "approved",
+		approveSyncThrew ?? JSON.stringify(readPlan(gatePlanId).review),
+	);
+
 	// ND-5: set_outlook bumps plan.version (drift indicator becomes real);
 	// Tier-1 re-review + approval re-syncs reviewedVersion and clears the drift
 	const versionBefore = readPlan(gatePlanId).version;

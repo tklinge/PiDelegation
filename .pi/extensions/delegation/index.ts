@@ -315,9 +315,16 @@ function reviewDeliverAs(): "steer" | "followUp" | undefined {
 
 function injectReviewMessage(text: string): void {
 	const deliverAs = reviewDeliverAs();
-	Promise.resolve(piApi?.sendUserMessage(text, deliverAs ? { deliverAs } : undefined)).catch(() => {
-		/* delivery failure is non-fatal — the notify already surfaced the event */
-	});
+	// try/catch (not just .catch): some pi versions throw synchronously from
+	// sendUserMessage (e.g. while streaming without deliverAs); the notify in
+	// the caller already surfaced the event, so delivery failure is non-fatal.
+	try {
+		Promise.resolve(piApi?.sendUserMessage(text, deliverAs ? { deliverAs } : undefined)).catch(() => {
+			/* async delivery failure is non-fatal */
+		});
+	} catch {
+		/* sync throw — non-fatal, same policy */
+	}
 }
 
 /** Manual approval evidence (/plan key a, /planreview approve). */

@@ -756,9 +756,27 @@ end-to-end.
 
 ## 14. Future Direction
 
-- **Packaging / sharing (open):** distribution as a shareable pi package is
-  the remaining open item; until it lands, the extension is used by path
-  (`pi -e …` or project discovery) or a global extension symlink.
+- **Packaging / sharing (publish-ready; npm publish pending):** the repo
+  carries publish metadata (`package.json` v0.1.0, `files` allowlist,
+  `.pi/delegation.example.json` included, `local/` excluded) but nothing is
+  published — the extension is used by path (`pi -e …` or project discovery)
+  or a global extension symlink. TODO checklist for the actual publish:
+  1. Decide the public package name (current placeholder `pi-delegation`) —
+     verify it's free on the registry; if taken, rename in `package.json`
+     only (no code references the name).
+  2. `npm publish --dry-run` and audit the packed file list (must contain
+     `.pi/extensions/delegation/` + example config + README + LICENSE; must
+     NOT contain `local/`, `test/`, `DESIGN.md` internals if undesired).
+  3. Re-run the five no-LLM suites + load check against the current pi; fix
+     any drift first (they are the compat test, §13.1).
+  4. `git tag v0.1.0` (signed if possible) before publishing, so the
+     published artifact maps to a commit.
+  5. `npm publish`; smoke-test from a clean HOME: install from the registry,
+     confirm auto-discovery works without `-e`, then run a
+     start_plan→dispatch→complete plan end-to-end.
+  6. Post-publish doc updates: README Quickstart "install from npm" line,
+     AGENTS.md gotcha 12 note (global-symlink conflict becomes
+     global-install conflict), and mark this bullet done.
 - **v1.1 — worker interactivity:** interactive mid-task steering of workers
   from the overlay/user (the RPC transport is delivered and in use by the
   context-watchdog nudge; user-driven steering is the open part); in-flight

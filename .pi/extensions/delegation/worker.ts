@@ -321,7 +321,10 @@ class RpcTransport implements WorkerTransport {
 
 	abort(): void {
 		const proc = this.proc;
-		if (!proc || (this.killTimer && !this.running)) return;
+		// killTimer set ⇒ a ladder is already armed: a second abort adds nothing
+		// (and must not schedule a second ladder); if the run has since settled,
+		// the armed ladder's own `kill if alive` checks make it a no-op.
+		if (!proc || this.killTimer) return;
 		if (this.running) {
 			// 1) graceful: rpc.md "abort" — let the worker finish its final
 			// output and emit agent_settled (settle() resolves the run)
