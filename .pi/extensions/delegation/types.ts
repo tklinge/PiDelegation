@@ -31,6 +31,19 @@ export type FailureReason =
 	| "loop_detected"
 	| null;
 
+/**
+ * `Task.failureReason` as PERSISTED: the fixed kinds above plus a free-form
+ * diagnostic for the one failure the union cannot express — `spawn_failed:
+ * <msg>` (the spawn catch in index.ts `executeTask`). That string is written to
+ * plan.json, rendered verbatim in the `/plan` rows/report, and asserted by
+ * test/tools.test.mjs (c7-failure-reason); the plan loader's sanitizer likewise
+ * accepts any string (`plan-store.ts`), so the record field was always wider
+ * than the union. The union itself stays the type of worker/guard verdicts
+ * (`worker.ts`), which are always fixed kinds. `(string & {})` keeps the
+ * literal members autocompletable instead of collapsing to `string`.
+ */
+export type TaskFailureReason = FailureReason | (string & {});
+
 export interface Usage {
 	input: number;
 	output: number;
@@ -49,7 +62,7 @@ export interface Task {
 	/** Ids of tasks whose full report.md was attached to this worker. */
 	attachedReports: string[];
 	status: TaskStatus;
-	failureReason: FailureReason;
+	failureReason: TaskFailureReason;
 	/** graceful-finish: done at/over the hard context ceiling but with a valid final report. */
 	overBudget?: boolean;
 	/** graceful-finish: done at/over the turn cap but with a valid handoff report. */
@@ -122,7 +135,7 @@ export interface Plan {
 	tasks: Task[];
 }
 
-/** A named model profile (RESEARCH.md §4.1): what a worker model runs on + why. */
+/** A named model profile (DESIGN.md §11): what a worker model runs on + why. */
 export interface Profile {
 	model: string;
 	thinking: string | null;

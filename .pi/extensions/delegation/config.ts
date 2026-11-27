@@ -46,6 +46,40 @@ function coerceNumber(v: unknown, fallback: number): number {
 }
 
 /**
+ * The numeric keys of DelegationConfig — exactly the keys the merge loop below
+ * handles in its fallback branch (KNOWN_KEYS minus model/thinking and the five
+ * explicitly-branched keys). Named so the branch can narrow the key and assign
+ * through it without a stringly-keyed cast.
+ */
+type NumericConfigKey =
+	| "contextBudgetTokens"
+	| "reportCapBytes"
+	| "digestCapBytes"
+	| "maxAttachedReportBytes"
+	| "maxTurns"
+	| "loopThresholdWarn"
+	| "loopThresholdAbort";
+
+const NUMERIC_CONFIG_KEYS = new Set<string>([
+	"contextBudgetTokens",
+	"reportCapBytes",
+	"digestCapBytes",
+	"maxAttachedReportBytes",
+	"maxTurns",
+	"loopThresholdWarn",
+	"loopThresholdAbort",
+]);
+
+function isNumericConfigKey(key: keyof DelegationConfig): key is NumericConfigKey {
+	return NUMERIC_CONFIG_KEYS.has(key);
+}
+
+/** Coerce a config value to a positive finite number and assign it to `key` (fallback = current value). */
+function assignNumber(cfg: DelegationConfig, key: NumericConfigKey, value: unknown): void {
+	cfg[key] = coerceNumber(value, cfg[key]);
+}
+
+/**
  * Defensively parse a `profiles` map: name → { model, thinking, description }.
  * Keeps only entries with a non-empty string `model`; `thinking` must be a
  * non-empty string or null. Unknown/malformed entries are dropped silently
@@ -96,7 +130,9 @@ export function resolveEffectiveBudget(cfg: DelegationConfig, profileName: strin
 }
 
 /**
- * Render the profile table shown to the conductor (RESEARCH.md §4.2).
+ * Render the profile table shown to the conductor (profiles are §11 config;
+ * the table is what makes them choosable — `description` is the only
+ * signal the conductor gets).
  * Empty string when there are no profiles. Each row shows the profile's
  * EFFECTIVE budget via resolveEffectiveBudget (own budget if configured, else
  * the global default). The "default:" line is printed ONLY when a
@@ -151,7 +187,7 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 			const value = layer[key];
 			if (key === "model" || key === "thinking") {
 				if (value === null || (typeof value === "string" && value.trim())) {
-					(cfg as Record<string, unknown>)[key] = value === null ? null : String(value).trim();
+					cfg[key] = value === null ? null : String(value).trim();
 				}
 			} else if (key === "gitRecord") {
 				if (typeof value === "boolean") cfg.gitRecord = value;
@@ -164,8 +200,8 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 				if (value === "never" || value === "explicit" || value === "always") cfg.reviewReReview = value;
 			} else if (key === "planDocPointer") {
 				if (typeof value === "boolean") cfg.planDocPointer = value;
-			} else {
-				(cfg as Record<string, number>)[key] = coerceNumber(value, cfg[key] as number);
+			} else if (isNumericConfigKey(key)) {
+				assignNumber(cfg, key, value);
 			}
 		}
 	}

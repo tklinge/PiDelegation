@@ -11,6 +11,7 @@
 
 import * as fs from "node:fs";
 import { Text, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { Plan, Task, Usage, OutlookItem } from "./types.ts";
 import { transcriptLines } from "./transcript.ts";
 import { verifyTaskFilePath } from "./plan-store.ts";
@@ -275,8 +276,15 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 
 // ---------------------------------------------------------------- tool rows (§9.3)
 
-type Theme = { fg?: (color: string, text: string) => string; bold?: (t: string) => string };
-const paint = (theme: Theme, color: string, text: string): string => (theme.fg ? theme.fg(color, text) : text);
+/**
+ * Structural subset of pi's `Theme` (pi 1.6.1 exports it as a class with private
+ * state, so we describe only what the tool rows use — pi's own `Theme` is
+ * assignable to this). `fg`'s color parameter is pi's `ThemeColor` token union:
+ * declaring it as plain `string` would make pi's Theme NON-assignable here
+ * (parameter contravariance) — the render callbacks are the check.
+ */
+type Theme = { fg?: (color: ThemeColor, text: string) => string; bold?: (t: string) => string };
+const paint = (theme: Theme, color: ThemeColor, text: string): string => (theme.fg ? theme.fg(color, text) : text);
 
 export function dispatchRenderCall(args: unknown, theme: Theme) {
 	const a = (args ?? {}) as Record<string, unknown>;
@@ -535,7 +543,10 @@ export class PlanOverlayComponent {
 		const snap = this.safeSnapshot();
 		if (this.view === "main") {
 			const n = snap.plan?.tasks.length ?? 0;
-			if (key === "escape" || key === "q" || key === "ctrlC") return this.opts.done();
+			if (key === "escape" || key === "q" || key === "ctrlC") {
+				this.opts.done();
+				return;
+			}
 			if (key === "up" || key === "k") {
 				if (n > 0) this.selected = (this.selected + n - 1) % n;
 				return;
@@ -546,11 +557,17 @@ export class PlanOverlayComponent {
 			}
 			if (key === "r") {
 				const task = snap.plan?.tasks[this.selected];
-				if (!task?.reportPath) return this.setFlash("no report for this task yet");
+				if (!task?.reportPath) {
+					this.setFlash("no report for this task yet");
+					return;
+				}
 				// path trust boundary: never read a recorded report
 				// path that lies outside its plan dir (corrupt plan.json)
 				const rp = snap.plan ? verifyTaskFilePath(snap.plan.id, task.id, task.reportPath, "report") : null;
-				if (rp === null) return this.setFlash(`report path outside plan dir (corrupt plan.json) — refusing: ${task.reportPath}`);
+				if (rp === null) {
+					this.setFlash(`report path outside plan dir (corrupt plan.json) — refusing: ${task.reportPath}`);
+					return;
+				}
 				try {
 					this.reportText = fs.readFileSync(rp, "utf8");
 					this.reportPath = rp;
@@ -562,7 +579,10 @@ export class PlanOverlayComponent {
 				return;
 			}
 			if (key === "l") {
-				if (!snap.running) return this.setFlash("no task running");
+				if (!snap.running) {
+					this.setFlash("no task running");
+					return;
+				}
 				this.liveOffset = 0;
 				this.liveStick = true;
 				this.view = "live";
@@ -570,7 +590,10 @@ export class PlanOverlayComponent {
 			}
 			if (key === "m") {
 				const task = snap.plan?.tasks[this.selected];
-				if (!task) return this.setFlash("no task selected");
+				if (!task) {
+					this.setFlash("no task selected");
+					return;
+				}
 				this.missionText = task.mission ?? "(no mission)";
 				this.missionOffset = 0;
 				this.missionTitle = `${task.id} ${task.title}`;
@@ -579,21 +602,33 @@ export class PlanOverlayComponent {
 			}
 			// `p` → plan "Epic" pager, `g` → full goal pager
 			if (key === "p") {
-				if (!snap.plan) return this.setFlash("no active plan");
+				if (!snap.plan) {
+					this.setFlash("no active plan");
+					return;
+				}
 				this.planOffset = 0;
 				this.view = "plan";
 				return;
 			}
 			if (key === "g") {
-				if (!snap.plan) return this.setFlash("no active plan");
+				if (!snap.plan) {
+					this.setFlash("no active plan");
+					return;
+				}
 				this.goalOffset = 0;
 				this.view = "goal";
 				return;
 			}
 			if (key === "a") {
 				const review = snap.plan?.review;
-				if (!review) return this.setFlash("no review state on this plan");
-				if (review.status !== "pending") return this.setFlash("review already approved");
+				if (!review) {
+					this.setFlash("no review state on this plan");
+					return;
+				}
+				if (review.status !== "pending") {
+					this.setFlash("review already approved");
+					return;
+				}
 				if (this.confirmApproveAt > 0 && Date.now() - this.confirmApproveAt < 5000) {
 					this.confirmApproveAt = 0;
 					const cb = this.opts.approveReview;
@@ -612,31 +647,46 @@ export class PlanOverlayComponent {
 			return;
 		}
 		if (this.view === "report") {
-			if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
+			if (key === "escape" || key === "q" || key === "ctrlC") {
+				this.view = "main";
+				return;
+			}
 			const total = this.wrapText(this.reportText, this.opts.tui.terminal.columns).length;
 			this.reportOffset = this.scrollPager(this.reportOffset, total, key);
 			return;
 		}
 		if (this.view === "mission") {
-			if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
+			if (key === "escape" || key === "q" || key === "ctrlC") {
+				this.view = "main";
+				return;
+			}
 			const total = this.wrapText(this.missionText, this.opts.tui.terminal.columns).length;
 			this.missionOffset = this.scrollPager(this.missionOffset, total, key);
 			return;
 		}
 		if (this.view === "plan") {
-			if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
+			if (key === "escape" || key === "q" || key === "ctrlC") {
+				this.view = "main";
+				return;
+			}
 			const total = snap.plan ? this.buildEpicLines(snap.plan, this.opts.tui.terminal.columns).length : 0;
 			this.planOffset = this.scrollPager(this.planOffset, total, key);
 			return;
 		}
 		if (this.view === "goal") {
-			if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
+			if (key === "escape" || key === "q" || key === "ctrlC") {
+				this.view = "main";
+				return;
+			}
 			const total = snap.plan ? this.wrapText(snap.plan.goal, this.opts.tui.terminal.columns).length : 0;
 			this.goalOffset = this.scrollPager(this.goalOffset, total, key);
 			return;
 		}
 		// live: head-anchored pager over the wrapped transcript with stick-to-tail
-		if (key === "escape" || key === "q" || key === "ctrlC") return (this.view = "main");
+		if (key === "escape" || key === "q" || key === "ctrlC") {
+			this.view = "main";
+			return;
+		}
 		const total = this.liveWrappedTotal(snap);
 		const page = this.pageHeight();
 		const bottom = Math.max(0, total - page);
@@ -1085,12 +1135,20 @@ export class PlanOverlayComponent {
 		if (lines.length === 0) {
 			base = this.wrapText((snap.liveLines ?? []).join("\n"), w);
 		} else {
-			let wrapped = this.liveCache!.wrapped.get(w);
-			if (!wrapped) {
-				wrapped = this.wrapText(lines.join("\n"), w);
-				this.liveCache!.wrapped.set(w, wrapped);
+			// readLiveTranscript() above populated liveCache whenever `lines` is
+			// non-empty; guard instead of asserting so a cache-less edge case just
+			// re-wraps (no caching) rather than throwing inside render.
+			const cache = this.liveCache;
+			if (!cache) {
+				base = this.wrapText(lines.join("\n"), w);
+			} else {
+				let wrapped = cache.wrapped.get(w);
+				if (!wrapped) {
+					wrapped = this.wrapText(lines.join("\n"), w);
+					cache.wrapped.set(w, wrapped);
+				}
+				base = wrapped;
 			}
-			base = wrapped;
 		}
 		const partial = (snap.livePartial ?? "").trim();
 		return partial ? [...base, ...this.wrapText(partial, w)] : base;
@@ -1131,12 +1189,14 @@ export class PlanOverlayComponent {
 			running?.peakContextTokens ? ` · ctx ${ctxFill(running.peakContextTokens, running.budgetTokens)}` : "";
 		const headerTurns =
 			running?.turns != null ? ` · ${turnFill(running.turns, running.turnsBudget)}` : "";
-		lines.push(
-			f("accent", this.opts.theme.bold(headerMain)) +
-				// single-budget system: the ctx segment turns warning-colored at/over the 75% tier
-				(headerCtx ? f(ctxWarningTier(running.peakContextTokens, running.budgetTokens) ? "warning" : "accent", this.opts.theme.bold(headerCtx)) : "") +
-				(headerTurns ? f(turnWarningTier(running.turns ?? 0, running.turnsBudget) ? "warning" : "accent", this.opts.theme.bold(headerTurns)) : ""),
-		);
+		// The color lookups below need `running`; each segment is only non-empty
+		// when `running` is set, but state that explicitly instead of leaning on
+		// the string test to carry the invariant (both tiers are pure math).
+		const ctxWarn = running ? ctxWarningTier(running.peakContextTokens, running.budgetTokens) : false;
+		const turnWarn = running ? turnWarningTier(running.turns ?? 0, running.turnsBudget) : false;
+		const headerCtxSeg = headerCtx ? f(ctxWarn ? "warning" : "accent", this.opts.theme.bold(headerCtx)) : "";
+		const headerTurnsSeg = headerTurns ? f(turnWarn ? "warning" : "accent", this.opts.theme.bold(headerTurns)) : "";
+		lines.push(f("accent", this.opts.theme.bold(headerMain)) + headerCtxSeg + headerTurnsSeg);
 		const wrapped = this.liveWrapped(snap, width);
 		const page = this.pageHeight();
 		const total = wrapped.length;

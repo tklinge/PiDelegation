@@ -256,13 +256,13 @@ class RpcTransport implements WorkerTransport {
 
 		const processLine = (line: string) => {
 			if (!line.trim()) return;
-			let ev: any;
+			let ev: unknown;
 			try {
 				ev = JSON.parse(line);
 			} catch {
 				return; // defensive: ignore non-JSON lines (e.g. stray warnings)
 			}
-			if (ev?.type === "agent_settled") {
+			if (isJsonObject(ev) && ev.type === "agent_settled") {
 				// rpc.md: full session-level run settled — no retry, compaction
 				// retry, or queued follow-up will continue automatically. This is
 				// the completion signal in RPC mode.
@@ -282,7 +282,7 @@ class RpcTransport implements WorkerTransport {
 		// Mission as the first RPC command (rpc.md: JSON objects on stdin, one per line).
 		this.send({ type: "prompt", message: o.missionPrompt });
 
-		this.proc.stdin.on("error", () => {
+		this.proc.stdin?.on("error", () => {
 			/* EPIPE/ECONNRESET when the worker dies before we close the pipe — never throw */
 		});
 		this.proc.stdout?.on("data", (data: Buffer) => {
@@ -336,6 +336,31 @@ class RpcTransport implements WorkerTransport {
 }
 
 /**
+ * Narrow an untrusted JSON value (worker stdout line, session.jsonl entry) to
+ * a string-keyed record. Arrays and null are rejected: the code below only
+ * ever reads named fields, and `ev?.type` on a non-object was always
+ * `undefined` (i.e. the ignore-by-design path) — so rejecting is equivalent.
+ */
+export function isJsonObject(v: unknown): v is Record<string, unknown> {
+	return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Field reader for untrusted JSON: the value when it is a string, else `dflt`. */
+function strField(v: unknown, dflt = ""): string {
+	return typeof v === "string" ? v : dflt;
+}
+
+/** Field reader for untrusted JSON: the value when it is a number, else `dflt`. */
+function numField(v: unknown, dflt = 0): number {
+	return typeof v === "number" ? v : dflt;
+}
+
+/** Node error code (EPERM/ESRCH…) off an unknown throw value, or undefined. */
+function nodeErrCode(e: unknown): string | undefined {
+	return typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : undefined;
+}
+
+/**
  * Map one worker JSONL line (rpc.md event stream) to WorkerEvents; unknown
  * types (incl. `response`, `agent_settled`, `agent_start`, `agent_end`,
  * `turn_*`, …) are ignored by design (defensive parsing). Exported so tests
@@ -344,26 +369,28 @@ class RpcTransport implements WorkerTransport {
 export function mapEventLine(line: string, onEvent: (ev: WorkerEvent) => void): void {
 	line = line.replace(/\r$/, ""); // rpc.md: accept CRLF input by stripping a trailing \r
 	if (!line.trim()) return;
-	let ev: any;
+	let ev: unknown;
 	try {
 		ev = JSON.parse(line);
 	} catch {
 		return; // defensive: ignore non-JSON lines (e.g. stray warnings)
 	}
-	switch (ev?.type) {
+	if (!isJsonObject(ev)) return; // was `switch (ev?.type)`: a non-object had no .type → ignored
+	switch (ev.type) {
 		case "session":
-			onEvent({ type: "session", sessionId: ev.id });
+			onEvent({ type: "session", sessionId: strField(ev.id) });
 			break;
 		case "message_update": {
-			const inner = ev.assistantMessageEvent;
+			const inner = isJsonObject(ev.assistantMessageEvent) ? ev.assistantMessageEvent : undefined;
+			const rawUsage = isJsonObject(ev.usage) ? ev.usage : undefined;
 			const usage: Usage & { totalTokens: number } | undefined =
-				ev.usage && typeof ev.usage.totalTokens === "number"
+				rawUsage && typeof rawUsage.totalTokens === "number"
 					? {
-							input: ev.usage.input ?? 0,
-							output: ev.usage.output ?? 0,
-							cacheRead: ev.usage.cacheRead ?? 0,
-							cacheWrite: ev.usage.cacheWrite ?? 0,
-							totalTokens: ev.usage.totalTokens,
+							input: numField(rawUsage.input),
+							output: numField(rawUsage.output),
+							cacheRead: numField(rawUsage.cacheRead),
+							cacheWrite: numField(rawUsage.cacheWrite),
+							totalTokens: rawUsage.totalTokens,
 						}
 					: undefined;
 			if (inner?.type === "text_delta" && typeof inner.delta === "string") {
@@ -378,22 +405,26 @@ export function mapEventLine(line: string, onEvent: (ev: WorkerEvent) => void): 
 			if (turn) onEvent(turn);
 			break;
 		}
-		case "tool_execution_start":
+		case "tool_execution_start": {
+			const toolName = strField(ev.toolName);
 			onEvent({
 				type: "tool_start",
-				toolName: ev.toolName,
+				toolName,
 				toolArgs: ev.args,
-				text: summarizeToolCall(ev.toolName, ev.args),
+				text: summarizeToolCall(toolName, ev.args),
 			});
 			break;
-		case "tool_execution_end":
+		}
+		case "tool_execution_end": {
+			const toolName = strField(ev.toolName);
 			onEvent({
 				type: "tool_end",
-				toolName: ev.toolName,
+				toolName,
 				toolIsError: !!ev.isError,
-				text: `→ ${ev.toolName} ${ev.isError ? "(error)" : "(ok)"}`,
+				text: `→ ${toolName} ${ev.isError ? "(error)" : "(ok)"}`,
 			});
 			break;
+		}
 		// all other event types: ignored by design (defensive parsing)
 	}
 }
@@ -406,9 +437,11 @@ export function mapEventLine(line: string, onEvent: (ev: WorkerEvent) => void): 
  * the provider reported usage; `usage` is attached only when a numeric
  * totalTokens is present. Returns null for non-assistant messages.
  */
-export function parseMessageEnd(ev: any): WorkerEvent | null {
-	const msg = ev?.message;
-	if (!msg || msg.role !== "assistant") return null;
+export function parseMessageEnd(ev: unknown): WorkerEvent | null {
+	const msg = isJsonObject(ev) && isJsonObject(ev.message) ? ev.message : undefined;
+	// msg is either undefined or a guarded non-null object, so `!msg` can never
+	// be true for a falsy non-nullish value — `msg?.role` is the identical test
+	if (msg?.role !== "assistant") return null;
 	const msgText = Array.isArray(msg.content)
 		? (msg.content as { type?: string; text?: string }[])
 				.filter((c) => c?.type === "text")
@@ -416,13 +449,14 @@ export function parseMessageEnd(ev: any): WorkerEvent | null {
 				.join("")
 		: "";
 	const out: WorkerEvent = { type: "turn", turns: 1, finalText: msgText };
-	if (msg.usage && typeof msg.usage.totalTokens === "number") {
+	const rawUsage = isJsonObject(msg.usage) ? msg.usage : undefined;
+	if (rawUsage && typeof rawUsage.totalTokens === "number") {
 		out.usage = {
-			input: msg.usage.input ?? 0,
-			output: msg.usage.output ?? 0,
-			cacheRead: msg.usage.cacheRead ?? 0,
-			cacheWrite: msg.usage.cacheWrite ?? 0,
-			totalTokens: msg.usage.totalTokens,
+			input: numField(rawUsage.input),
+			output: numField(rawUsage.output),
+			cacheRead: numField(rawUsage.cacheRead),
+			cacheWrite: numField(rawUsage.cacheWrite),
+			totalTokens: rawUsage.totalTokens,
 		};
 	}
 	return out;
@@ -519,7 +553,9 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	const turnNudgeAt = Math.floor(cfg.maxTurns * 0.75);
 	// model/thinking are resolved upstream (resolveWorkerModel); opts carry the final values.
 	const model = opts.model;
-	const thinking = opts.thinking;
+	// `null` means "no --thinking flag" upstream; the transport option is
+	// `string | undefined` and tests it for truthiness, so null ≡ undefined here.
+	const thinking = opts.thinking ?? undefined;
 
 	const transport: WorkerTransport =
 		opts.transport ??
@@ -686,7 +722,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 				break;
 			case "turn": {
 				if (ev.turns) result.turns++;
-				if (ev.finalText !== undefined && ev.finalText.trim()) lastAssistantText = ev.finalText;
+				if (ev.finalText?.trim()) lastAssistantText = ev.finalText;
 				if (ev.usage) {
 					result.usage.input += ev.usage.input;
 					result.usage.output += ev.usage.output;
@@ -793,8 +829,8 @@ export function isPidAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
 		return true;
-	} catch (e: any) {
-		return e?.code === "EPERM";
+	} catch (e: unknown) {
+		return nodeErrCode(e) === "EPERM";
 	}
 }
 
@@ -865,8 +901,8 @@ export function syncSleepMs(ms: number): void {
 export function killProcessLadder(pid: number): boolean {
 	try {
 		process.kill(pid, "SIGTERM");
-	} catch (e: any) {
-		if (e?.code === "ESRCH") return false;
+	} catch (e: unknown) {
+		if (nodeErrCode(e) === "ESRCH") return false;
 		return false; // unexpected (EPERM etc.) — do not loop on a process we can't signal
 	}
 	const deadline = Date.now() + 5_000;

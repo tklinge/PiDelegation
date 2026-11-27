@@ -10,7 +10,7 @@
  */
 
 import * as fs from "node:fs";
-import { summarizeToolCall } from "./worker.ts";
+import { isJsonObject, summarizeToolCall } from "./worker.ts";
 
 export interface TranscriptOptions {
 	/** Max chars kept from a tool-result body (default 120). */
@@ -37,10 +37,13 @@ function firstTextLine(content: unknown): string {
 }
 
 /** `  ✓/✗ <toolName>: <first line>` truncated to maxResultChars. */
-function toolResultLine(msg: any, maxResultChars: number): string {
-	const mark = msg.isError ? "✗" : "✓";
-	const name = String(msg.toolName ?? "tool");
-	const body = firstTextLine(msg.content);
+function toolResultLine(msg: unknown, maxResultChars: number): string {
+	// session.jsonl is worker-written: read only through the record guard, so a
+	// non-object message yields the same undefined fields the old `any` read gave
+	const m = isJsonObject(msg) ? msg : {};
+	const mark = m.isError ? "✗" : "✓";
+	const name = String(m.toolName ?? "tool");
+	const body = firstTextLine(m.content);
 	const shown = body.length > maxResultChars ? body.slice(0, maxResultChars) + "…" : body;
 	return `  ${mark} ${name}: ${shown}`.trimEnd();
 }
@@ -64,15 +67,19 @@ export function transcriptLines(sessionPath: string, opts?: TranscriptOptions): 
 	const lines: string[] = [];
 	for (const line of raw.split("\n")) {
 		if (!line.trim()) continue;
-		let entry: any;
+		let entry: unknown;
 		try {
 			entry = JSON.parse(line);
 		} catch {
 			continue; // defensive: trailing partial line while worker appends
 		}
-		if (!entry || typeof entry !== "object" || entry.type !== "message" || !entry.message) continue;
+		// same drop-set as the old `!entry || typeof entry !== "object" ||
+		// entry.type !== "message" || !entry.message` guard: a non-object message
+		// has no `.role`, so it hit the switch default and emitted nothing anyway
+		if (!isJsonObject(entry) || entry.type !== "message" || !isJsonObject(entry.message)) continue;
 		const m = entry.message;
-		switch (m.role) {
+		const role = typeof m.role === "string" ? m.role : "";
+		switch (role) {
 			case "assistant": {
 				const blocks = Array.isArray(m.content) ? m.content : [];
 				for (const b of blocks) {
@@ -111,7 +118,10 @@ export function transcriptLines(sessionPath: string, opts?: TranscriptOptions): 
 					typeof m.content === "string"
 						? m.content
 						: Array.isArray(m.content)
-							? m.content.filter((c) => c?.type === "text").map((c) => String(c.text ?? "")).join("")
+							? m.content
+									.filter((c: { type?: unknown; text?: unknown }) => c?.type === "text")
+									.map((c: { type?: unknown; text?: unknown }) => String(c?.text ?? ""))
+									.join("")
 							: "";
 				for (const t of text.split("\n")) lines.push(t);
 				break;

@@ -162,7 +162,7 @@ export function loadPlan(planId: string): Plan | null {
 		if (!parsed || typeof parsed !== "object" || !parsed.id || !Array.isArray(parsed.tasks)) return null;
 		// plan-level minimum shape
 		parsed.outlook = Array.isArray(parsed.outlook)
-			? parsed.outlook.filter((x) => typeof x === "string" || (x !== null && typeof x === "object"))
+			? parsed.outlook.filter((x: unknown) => typeof x === "string" || (x !== null && typeof x === "object"))
 			: [];
 		if (typeof parsed.goal !== "string") parsed.goal = "";
 		if (typeof parsed.repo !== "string") parsed.repo = "";
@@ -175,8 +175,15 @@ export function loadPlan(planId: string): Plan | null {
 		if (typeof parsed.updatedAt !== "string") parsed.updatedAt = new Date(0).toISOString();
 		// task-level minimum shape (entries without a string id are unaddressable → dropped)
 		const TASK_STATUSES = ["running", "done", "failed", "cancelled", "interrupted"] as const;
-		parsed.tasks = parsed.tasks
-			.filter((t) => t !== null && typeof t === "object" && typeof (t as Task).id === "string")
+		// `parsed` is the untyped JSON.parse result, so chaining straight off it
+		// leaves the callbacks implicitly any; route through a typed local so the
+		// guard's predicate actually reaches the map callback.
+		const rawTasks: unknown[] = parsed.tasks; // Array.isArray-guarded above
+		parsed.tasks = rawTasks
+			// Only the `id` is checked here; the map below normalizes every other
+			// field to the Task minimum shape, and the function returns
+			// `parsed as Plan` — same assertion, now stated once, on the guard.
+			.filter((t: unknown): t is Task => t !== null && typeof t === "object" && typeof (t as Task).id === "string")
 			.map((t) => {
 				if (typeof t.title !== "string") t.title = "";
 				if (typeof t.mission !== "string") t.mission = "";
@@ -363,9 +370,10 @@ export function recoverStalePlans(
 		let dirty = false;
 		for (const task of plan.tasks) {
 			if (task.status !== "running") continue;
-			let stale = !task.heartbeatAt;
-			if (!stale) {
-				const age = nowMs - Date.parse(task.heartbeatAt);
+			const heartbeatAt = task.heartbeatAt;
+			let stale = !heartbeatAt;
+			if (heartbeatAt) {
+				const age = nowMs - Date.parse(heartbeatAt);
 				stale = !Number.isFinite(age) || age > graceMs;
 			}
 			if (!stale) continue;
@@ -658,7 +666,7 @@ export function readLastAssistantText(sessionFile: string): string {
 			const entry = JSON.parse(line);
 			if (entry?.type !== "message") continue;
 			const msg = entry.message;
-			if (!msg || msg.role !== "assistant") continue;
+			if (msg?.role !== "assistant") continue;
 			const text = (msg.content ?? [])
 				.filter((c: { type?: string }) => c?.type === "text")
 				.map((c: { text?: string }) => c.text ?? "")
