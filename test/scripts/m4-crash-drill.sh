@@ -13,7 +13,13 @@ set -u
 set -o pipefail
 BASE=/tmp/m4-crash-drill
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-EXT="$REPO_ROOT/.pi/extensions/delegation"
+# How the extension is loaded here, and why it is NOT `-e <path>`: the drills run from a
+# scratch repo, which sits INSIDE this checkout, so pi's upward project scan finds the
+# project-scope extension too. `-e <dir>` AND `-e <dir>/index.ts` both collide with it —
+# `Tool "start_plan" conflicts with …` (dedupe keys the -e entry differently from the
+# scanned dir, AGENTS.md gotcha 12; a user-scope global symlink collides the same way).
+# So the drill loads it by DISCOVERY only — from the project scope that the upward scan
+# guarantees — which is also the closest thing to how the extension really runs.
 REPO=$BASE/repo
 S1=$BASE/s1.jsonl
 PLANS="$HOME/.pi/plans"
@@ -65,7 +71,7 @@ fi
 # server is down, so a server outage is diagnosed in ~30s instead of ~4 min
 # mid-drill. --no-extensions keeps this a pure, side-effect-free server check
 # (and avoids the -e <path> double-registration conflict, AGENTS.md 12/15);
-# the heavy phases below load the extension normally via -e "$EXT".
+# the heavy phases below load it by project discovery (see the EXT note above).
 log "preflight: checking tools (python3, git, pi) and a model-server round-trip"
 for tool in python3 git pi; do
   command -v "$tool" >/dev/null 2>&1 || { log "FATAL: required tool '$tool' is not on PATH"; exit 1; }
@@ -95,7 +101,7 @@ echo '{"reviewGate":"off"}' > "$REPO/.pi/delegation.json"
 # --- Phase 1: session 1, conductor in its own process group
 log "Phase 1: launching session 1 (conductor)"
 cd "$REPO"
-setsid timeout 600 pi -p -e "$EXT" --thinking medium --session "$S1" "$PROMPT1" \
+setsid timeout 600 pi -p --thinking medium --session "$S1" "$PROMPT1" \
     > "$BASE/s1.log" 2>&1 < /dev/null &
 CPID=$!
 sleep 2
@@ -142,7 +148,7 @@ cat "$BASE/procs-before-kill.txt"
 log "Phase 1b: negative case — quick load check from a fresh pi window while t1 is live"
 LC_LOG="$BASE/loadcheck-neg.log"
 cd "$REPO"
-timeout 180 pi -p -e "$EXT" --thinking off "/delegation-test" > "$LC_LOG" 2>&1
+timeout 180 pi -p --thinking off "/delegation-test" > "$LC_LOG" 2>&1
 grep -q "Usage: /delegation-test" "$LC_LOG" || { log "FATAL: load check did not print usage"; cat "$LC_LOG"; exit 1; }
 grep -q "Recovery: marked stale" "$LC_LOG" && { log "FATAL: live window fired a Recovery line"; cat "$LC_LOG"; exit 1; }
 python3 - "$PLAN_DIR" <<'EOF'
@@ -204,7 +210,7 @@ if [ -n "$HB" ]; then
   sleep "$WAIT"
 fi
 cd "$REPO"
-timeout 600 pi -p -e "$EXT" --thinking medium --session "$S1" "$PROMPT2" \
+timeout 600 pi -p --thinking medium --session "$S1" "$PROMPT2" \
     > "$BASE/s2.log" 2>&1 < /dev/null
 S2_RC=$?
 log "session 2 exited rc=$S2_RC"

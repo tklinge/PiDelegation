@@ -47,7 +47,13 @@ set -u
 set -o pipefail
 BASE=/tmp/m6-crash-drill
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-EXT="$REPO_ROOT/.pi/extensions/delegation"
+# How the extension is loaded here, and why it is NOT `-e <path>`: the drills run from a
+# scratch repo, which sits INSIDE this checkout, so pi's upward project scan finds the
+# project-scope extension too. `-e <dir>` AND `-e <dir>/index.ts` both collide with it —
+# `Tool "start_plan" conflicts with …` (dedupe keys the -e entry differently from the
+# scanned dir, AGENTS.md gotcha 12; a user-scope global symlink collides the same way).
+# So the drill loads it by DISCOVERY only — from the project scope that the upward scan
+# guarantees — which is also the closest thing to how the extension really runs.
 REPO=$BASE/repo
 S1=$BASE/s1.jsonl
 PLANS="$HOME/.pi/plans"
@@ -235,7 +241,7 @@ fi
 # server is down, so a server outage is diagnosed in ~30s instead of ~4 min
 # mid-drill. --no-extensions keeps this a pure, side-effect-free server check
 # (and avoids the -e <path> double-registration conflict, AGENTS.md 12/15);
-# the heavy phases below load the extension normally via -e "$EXT".
+# the heavy phases below load it by project discovery (see the EXT note above).
 log "preflight: checking tools (python3, git, pi) and a model-server round-trip"
 for tool in python3 git pi; do
   command -v "$tool" >/dev/null 2>&1 || { log "FATAL: required tool '$tool' is not on PATH"; exit 1; }
@@ -279,7 +285,7 @@ cd "$REPO"
 # --thinking off for multi-step tool orchestration (verified 2026-09: it
 # responds with generic chat instead of calling start_plan). The thinking
 # level is not the variable under test — crash recovery is.
-pi -p -e "$EXT" --thinking medium --session "$S1" "$PROMPT1" > "$BASE/s1.log" 2>&1 < /dev/null &
+pi -p --thinking medium --session "$S1" "$PROMPT1" > "$BASE/s1.log" 2>&1 < /dev/null &
 CPID=$!
 log "conductor pid=$CPID"
 
@@ -437,7 +443,7 @@ fi
 
 log "Phase 3: launching session 2 (fresh pi process, same session file)"
 cd "$REPO"
-pi -p -e "$EXT" --thinking medium --session "$S1" "$PROMPT2" > "$BASE/s2.log" 2>&1 < /dev/null
+pi -p --thinking medium --session "$S1" "$PROMPT2" > "$BASE/s2.log" 2>&1 < /dev/null
 S2_RC=$?
 log "session 2 exited rc=$S2_RC"
 
