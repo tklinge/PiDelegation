@@ -182,6 +182,24 @@ Found by running the extension against this repo with itself in charge.
   (~730 chars, ~180 tokens on a ~1.66k-token block — measured, §8.2), whose last
   sentence exists to stop the failure mode this feature invites: coaching a worker every
   turn. `CONDUCTING.md` has the operator half (DESIGN.md §7.5).
+- **The gate could hash a file the human never sees** (found re-reading the item-7 flag).
+  `reviewDocAbs()` fell back to the plan-dir mirror when the repo doc of record was missing,
+  and **both** readers resolve through it — the gate's `reviewDriftCheck` *and*
+  `manualApproveReview`. So with the repo doc deleted, an approval bound **the mirror's
+  bytes**: a file no editor shows the human, re-synced only at `start_plan`/`resubmit`, hence
+  possibly older than what they last read — flatly contradicting §5.5's promise that approval
+  re-reads the doc of record — while drift compared that same stale copy instead of reporting
+  "unreadable". `reviewDocAbs()` now resolves `plan.review.file` and nothing else, and
+  "unreadable" is a case in every direction rather than a silent pass: approval refused (as
+  before), `plan_status` prints `⚠ plan doc NOT READABLE` (as before), and a **hard-gate
+  dispatch re-arms and refuses** just as it does on drift — recording `contentHash: null`
+  ("no bytes to hash", deliberately distinct from "changed") in the evidence log and naming
+  the mirror as *not* the doc of record in the error, so the restore path is obvious. The
+  mirror keeps the only job its name implies: pointing workers at the plan
+  (`planContext.planDocPath`). Tests assert the strictness from three directions
+  (`f8-mirror-does-not-rescue-a-missing-doc`, `drift-mirror-still-present`,
+  `dispatch-refuses-when-only-the-mirror-exists`) (§5.5, §13.10).
+
 - **Dev gate broken on the managed pi install layout.** The pi/jiti locator only
   understood a plain global npm install; `npm run check` could not start under
   `~/.pi/agent/install/releases/<ver>/`. One shared locator

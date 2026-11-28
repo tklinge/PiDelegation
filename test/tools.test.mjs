@@ -3548,10 +3548,16 @@ section("t8-f8-approval-binds-doc");
 		check("f8-first-dispatch-after-pre-approval-edit", (await f8Dispatch("first task")) === null, "approval must bind the edited doc");
 		await f8Done();
 
-		// ---- an absent doc must never satisfy the gate
+		// ---- an absent doc must never satisfy the gate, NOT EVEN via the plan-dir mirror:
+		// the mirror is worker-facing and re-synced only at start/resubmit, so approving its
+		// bytes would bind approval to a file the human never opens (DESIGN.md §13.10).
 		const id3 = await startF8("F8 missing doc");
 		fs.rmSync(f8DocPath(id3));
-		fs.rmSync(path.join(tmpHome, ".pi", "plans", id3, "plan.md"), { force: true });
+		check(
+			"f8-mirror-does-not-rescue-a-missing-doc",
+			fs.existsSync(path.join(tmpHome, ".pi", "plans", id3, "plan.md")),
+			"the mirror must still be present for this to prove anything",
+		);
 		const missingNotes = notifications.length;
 		await commands.planreview.handler("approve", fakeCtx);
 		check(
@@ -4039,21 +4045,32 @@ section("ergonomics-drift-and-version");
 	const psAfter = await tools.plan_status.execute("tdrift-ps4", {}, new AbortController().signal, () => {}, fakeCtx);
 	check("pending-status-says-blocked", psAfter.content[0].text.includes("⏸ pending"), psAfter.content[0].text.split("\n").find((l) => l.includes("review:")) ?? "(none)");
 
-	// unreadable doc: status must say it cannot verify. NOTE: reviewDocAbs() falls back to
-	// the plan-dir mirror (plan.md) when the repo doc is gone, so "unreadable" requires both
-	// to be absent — the fallback itself is flagged in Needs Decision (it lets drift compare a
-	// stale mirror, while the approval path is strict).
+	// unreadable doc: status must say it cannot verify — and the plan-dir mirror must NOT
+	// rescue it (strict reader: the doc of record is the only file the gate ever reads).
 	fs.rmSync(docPathOf(dId), { force: true });
 	await commands.planreview.handler("approve", fakeCtx).catch(() => {});
 	fs.appendFileSync(docPathOf(dId), "# x\n");
 	await commands.planreview.handler("approve", fakeCtx);
+	const mirrorBeforeDelete = fs.readFileSync(path.join(tmpHome, ".pi", "plans", dId, "plan.md"), "utf8");
 	fs.rmSync(docPathOf(dId));
-	fs.rmSync(path.join(tmpHome, ".pi", "plans", dId, "plan.md"), { force: true });
+	check("drift-mirror-still-present", mirrorBeforeDelete.length > 0 && fs.existsSync(path.join(tmpHome, ".pi", "plans", dId, "plan.md")), "mirror must survive for the next check to be meaningful");
 	const psUnreadable = await tools.plan_status.execute("tdrift-ps5", {}, new AbortController().signal, () => {}, fakeCtx);
 	check(
 		"unreadable-doc-status-is-honest",
 		psUnreadable.content[0].text.includes("NOT READABLE") && !psUnreadable.content[0].text.includes("DOC DRIFTED"),
 		psUnreadable.content[0].text.split("\n").find((l) => l.includes("review:")) ?? "(none)",
+	);
+	// and the gate agrees with the status view rather than riding the mirror
+	let mirrorBlock = "";
+	try {
+		await tools.dispatch_task.execute("tdrift-mirror", { mission: "must not ride the mirror" }, new AbortController().signal, () => {}, fakeCtx);
+	} catch (e) {
+		mirrorBlock = e instanceof Error ? e.message : String(e);
+	}
+	check(
+		"dispatch-refuses-when-only-the-mirror-exists",
+		/readable|not found|doc/i.test(mirrorBlock) && readPlan(dId).review.status === "pending",
+		`${mirrorBlock.slice(0, 70)} / ${readPlan(dId).review.status}`,
 	);
 	await tools.complete_plan.execute("tdrift-c", { summary: "drift status checks" }, new AbortController().signal, () => {}, fakeCtx);
 

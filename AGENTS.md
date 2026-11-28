@@ -248,10 +248,15 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
    `reviewDriftCheck()`, which is pure (no mutation) and shared by the gate and
    `plan_status` — so `plan_status` can say `⚠ DOC DRIFTED` before a dispatch composes a
    mission the gate would then reject, and the two cannot disagree.
-- **`reviewDocAbs()` mirrors-fallback caveat:** when the repo doc of record is missing,
-  the reader falls back to `~/.pi/plans/<id>/plan.md`, so drift compares a stale mirror
-  instead of reporting "unreadable" (the approval path is strict). See DESIGN.md §13.10 —
-  flagged, not fixed.
+- **`reviewDocAbs()` reads one file, on purpose:** `plan.review.file`, never the plan-dir
+  mirror (`~/.pi/plans/<id>/plan.md`), which exists only to point WORKERS at the plan
+  (`planContext.planDocPath`). Both readers (`reviewDriftCheck`, `manualApproveReview`) go
+  through this function, so the old mirror fallback was a gate-integrity bug, not a wart: a
+  deleted repo doc let approval bind mirror bytes the human never sees, and let drift compare
+  that stale copy instead of reporting "unreadable". Do not reintroduce a fallback — if a
+  worker needs the doc, fix the pointer. An unreadable doc must stay a three-way no: approval
+  refused, `plan_status` says `NOT READABLE`, hard-gate dispatch re-arms and blocks
+  (evidence line `contentHash: null` = "no bytes to hash", not "changed"). DESIGN.md §13.10.
 8. **`ctx.ui.custom` facts:** the factory gets `(tui, theme, keybindings,
    done)`; return a Component whose `render(width)` returns string lines (pi
    wraps it; the editor is hidden while open, `done()` restores it). Parse

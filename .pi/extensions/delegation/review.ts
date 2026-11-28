@@ -155,7 +155,12 @@ export interface ReviewEvidence {
 	/** "denied" is retained for evidence logs written by older versions. */
 	event: "pending" | "approved" | "denied";
 	source?: "manual";
-	contentHash?: string;
+	/**
+	 * The bytes the event binds to; `null` = re-armed because the doc of record was NOT
+	 * READABLE (no bytes to hash), which is a different fact from "changed" and must stay
+	 * distinguishable in the log.
+	 */
+	contentHash?: string | null;
 	feedback?: string;
 	/** ISO timestamp. */
 	at: string;

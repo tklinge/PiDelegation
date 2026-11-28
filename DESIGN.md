@@ -223,9 +223,19 @@ when a doc hash was already approved this session):
   `dispatch_task`** against that *approved-at* hash, so an edit made after approval
   re-arms the gate (hard mode blocks with a clear error; advisory warns and
   proceeds). `/planreview show|resubmit` hash the
-  repo doc of record (`plan.review.file`; the plan-dir `plan.md` is the worker-facing
-  mirror and only a fallback when the repo doc is gone) and `resubmit` re-syncs that
+  repo doc of record (`plan.review.file`) and `resubmit` re-syncs that
   mirror from the doc of record.
+- **One file is ever read.** `reviewDocAbs()` resolves `plan.review.file` and nothing else;
+  the plan-dir `~/.pi/plans/<id>/plan.md` is a **worker-facing mirror**, never an approval
+  source. It used to be a fallback for a missing repo doc, which was not cosmetic: both
+  readers resolve through this one function, so a deleted repo doc let **approval bind mirror
+  bytes** the human never opens (the mirror is re-synced only at `start_plan`/`resubmit`, so
+  it can lag the doc they last read) and let drift compare that stale copy instead of
+  reporting "unreadable". Now "unreadable" is its own case in both directions: approval is
+  refused, `plan_status` prints `⚠ plan doc NOT READABLE`, and a hard-gate dispatch **re-arms
+  and refuses** exactly as it does on drift (the evidence line records
+  `contentHash: null`, which means "no bytes to hash" — a different fact from "changed").
+  The restore path says so in the error, naming the mirror as *not* the doc of record.
 - **Evidence:** every transition is recorded in a session-scoped evidence store
   (`appendEntry`-persisted) as `{planId, event, source, contentHash, at}`. A prior
   approval for the **same doc hash** satisfies the gate immediately (a restarted plan
@@ -930,17 +940,20 @@ end-to-end.
    `createPlan` has a TOCTOU on the plan directory; the plan-store→worker
    import layering is pragmatic rather than clean; the notification
    console-log fallback in TUI mode.
-10. **The doc-of-record reader falls back to the plan-dir mirror.** `reviewDocAbs()`
-    resolves `plan.review.file` (repo-relative) and, when that file is missing, falls back
-    to `~/.pi/plans/<id>/plan.md` — which contradicts the documented intent (the repo doc
-    is the doc of record) and makes the two readers asymmetric: the approval path is strict
-    (unreadable → approval refused), while drift detection compares the **stale mirror**,
-    so deleting the repo doc reports "DOC DRIFTED" instead of "unreadable". Consequences
-    seen in tests: an approved doc whose bytes were never mirrored reports drift after
-    deletion, and a deleted repo doc could in principle let a dispatch ride the mirror
-    rather than re-arm. Left as-is while item 7 landed (changing gate semantics is not an
-    ergonomics fix); the fix is to make `reviewDocAbs` strict and delete the fallback, so
-    status and gate compare exactly one file (gotcha 19's one-path rule).
+10. **The doc-of-record reader is strict — deliberately.** `reviewDocAbs()` resolves
+    `plan.review.file` and nothing else. It used to fall back to the plan-dir mirror
+    (`~/.pi/plans/<id>/plan.md`), and that was a gate-integrity bug rather than a wart: both
+    readers (`reviewDriftCheck` and `manualApproveReview`) resolve through this one function,
+    so with the repo doc deleted an approval could **bind the mirror's bytes** — a file the
+    human never opens, re-synced only at `start_plan`/`resubmit` and therefore possibly older
+    than what they read — while drift compared that same stale copy instead of saying
+    "unreadable". Removed: an unreadable doc is now refused by approval, reported by
+    `plan_status` as `NOT READABLE`, and re-armed-and-blocked by a hard-gate dispatch like
+    drift is, with `contentHash: null` in the evidence line meaning "no bytes to hash".
+    The mirror stays exactly what its name says: the copy a WORKER is pointed at
+    (`planContext.planDocPath`). If a "how do I run this" question ever argues for
+    reintroducing the fallback, fix `planContext.planDocPath` instead — approval must always
+    read the one file the human can edit.
     **Verified not-a-defect** (dogfood item 7.4): the `/plan` `a` double-press does have a
     visible affordance (the hint line lists `a approve`, and the first press flashes
     "press a again to approve (manual evidence)").

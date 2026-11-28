@@ -316,17 +316,20 @@ export function resolveWorkerModel(
 
 // ---------------------------------------------------------------- review gate helpers (DESIGN.md §5.5)
 
-/** Absolute path of the plan's review doc (repo doc of record preferred;
- *  the plan-dir copy is the worker-facing mirror and fallback when the repo
- *  doc is gone). Approval evidence hashes THIS doc — post-approval edits to
- *  the repo doc must be visible to `resubmit`/`show`/dispatch re-verification. */
+/**
+ * Absolute path of the plan's doc of record: the repo doc named by `plan.review.file`, and
+ * nothing else. The plan-dir copy (`~/.pi/plans/<id>/plan.md`) is a WORKER-FACING MIRROR,
+ * never an approval source — it is re-synced only at start_plan/resubmit, so the old
+ * fallback let approval bind bytes in a file no editor shows the human, and let drift
+ * compare a stale copy instead of reporting "unreadable". Both readers (the gate's
+ * `reviewDriftCheck` and `manualApproveReview`) resolve through here, so strictness here is
+ * gotcha 19's one-path rule: a missing repo doc reads as unreadable — approval is refused,
+ * `plan_status` says NOT READABLE, dispatch re-arms. Approval evidence hashes THIS doc;
+ * post-approval edits must be visible to `resubmit`/`show`/dispatch re-verification.
+ */
 function reviewDocAbs(plan: Plan): string | null {
-	if (!plan.review) return null;
-	const repoDoc = path.resolve(plan.repo, plan.review.file);
-	if (fs.existsSync(repoDoc)) return repoDoc;
-	const inPlanDir = path.join(planDir(plan.id), "plan.md");
-	if (fs.existsSync(inPlanDir)) return inPlanDir;
-	return null;
+	if (!plan.review?.file) return null;
+	return path.resolve(plan.repo, plan.review.file);
 }
 
 function readReviewDoc(plan: Plan): string | null {
@@ -1400,6 +1403,22 @@ function registerTools(pi: ExtensionAPI): void {
 					);
 				}
 				notifyUser(ctx, `reviewGate advisory: plan ${plan.id}'s plan of record changed after approval — gate re-armed, dispatching anyway.`, "warning");
+			}
+			// …and "unreadable" is its own case, not a silent pass: an approved plan whose doc
+			// of record has vanished cannot prove the human's approval still refers to real
+			// bytes, so a hard gate refuses and re-arms exactly as it does on drift. (With the
+			// old mirror fallback this branch could not fire while the mirror survived.)
+			else if (drift && drift.hash === null && plan.review && cfg.reviewGate === "hard") {
+				plan.review.status = "pending";
+				delete plan.review.source;
+				delete plan.review.approvedAt;
+				delete plan.review.feedback;
+				savePlan(plan);
+				evidenceStore.record({ planId: plan.id, event: "pending", contentHash: null, at: new Date().toISOString() });
+				throw new Error(
+					`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) is not readable on disk, so the approval cannot be re-verified — the gate is re-armed. ` +
+						`Restore or rewrite that file (the plan-dir copy at ~/.pi/plans/${plan.id}/plan.md is a worker-facing mirror, not the doc of record), then have the human re-approve: /plan (key a) or /planreview approve.`,
+				);
 			}
 
 			// reject empty/whitespace-only missions at the tool boundary
