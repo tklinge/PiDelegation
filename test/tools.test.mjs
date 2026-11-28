@@ -153,7 +153,9 @@ const evidenceEntries = [];
 // pi makes freshly registered tools active by default and the extension
 // never trims them — all five delegation tools stay active for the session
 // (KV-stable: setActiveTools must never be called)
-let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"];
+// the harness's view of pi's active tool set: everything the extension registers (the
+// real ctx starts with these active; the extension never calls setActiveTools)
+let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "start_plan", "dispatch_task", "steer_worker", "dispatch_scout", "set_outlook", "complete_plan", "plan_status"];
 const setActiveCalls = [];
 const widgetCalls = [];
 const notifications = [];
@@ -290,17 +292,18 @@ section("p9-spawn-smoke");
 const readPlan = (id) => JSON.parse(fs.readFileSync(path.join(tmpHome, ".pi", "plans", id, "plan.json"), "utf8"));
 let secondPlanId = null;
 
-// all five tools registered
+// all tools registered (dispatch_scout was already missing from this list — steer_worker
+// extends it, and the gap is closed so a dropped registration actually fails here)
 check(
 	"tools-registered",
-	["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => tools[n]),
+	["start_plan", "dispatch_task", "steer_worker", "set_outlook", "complete_plan", "plan_status", "dispatch_scout"].every((n) => tools[n]),
 	Object.keys(tools).join(","),
 );
 
-// all five tools active right after load (no plan), setActiveTools never called
+// all tools active right after load (no plan), setActiveTools never called
 check(
 	"tools-always-active-idle",
-	["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0,
+	["start_plan", "dispatch_task", "steer_worker", "set_outlook", "complete_plan", "plan_status", "dispatch_scout"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0,
 	activeTools.join(","),
 );
 
@@ -4073,6 +4076,133 @@ section("ergonomics-drift-and-version");
 	check("version-bumps-on-real-change", readPlan(vId).version === v0 + 2, `→ v${readPlan(vId).version}`);
 	await tools.complete_plan.execute("tver-c", { summary: "version churn checks" }, new AbortController().signal, () => {}, fakeCtx);
 	fs.rmSync(cfgFile, { force: true });
+}
+
+// ------------------------------------------------- mid-task steering end-to-end (item 3)
+section("steer-while-running");
+{
+	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realRunWorker = workerMod.runWorker;
+	const usage = { input: 200, output: 80, cacheRead: 10, cacheWrite: 5 };
+	const settle = async (fn, ms = 4000) => {
+		const t0 = Date.now();
+		for (;;) {
+			if (fn()) return true;
+			if (Date.now() - t0 > ms) return false;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+	};
+	let release;
+	const gate = new Promise((r) => {
+		release = r;
+		});
+	let activeGate = gate; // the stub awaits whatever gate is current, so a second run can hang too
+	let captured = null; // what the real executor contract hands us: (text, source) => bool
+	const fakeSends = [];
+	// The stub mimics runWorker's contract: register a steering sender, stay live until
+	// released (activeGate), and hand back what was injected. The second run gets its own
+	// gate so the channel is live while both taskId variants are exercised.
+	workerMod.runWorker = async (o) => {
+		o.onSteerable?.((text, source) => {
+			captured = { text, source };
+			fakeSends.push(captured);
+			return true;
+		});
+		await activeGate;
+		o.onSteerable?.(null);
+		return {
+			exitCode: 0,
+			finalText: "### Digest\n- steered ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+			turns: 4,
+			usage,
+			peakContextTokens: 4000,
+			failureReason: null,
+			stderrTail: "",
+			steerings: [{ at: new Date().toISOString(), source: "conductor", text: captured.text, turnAtSend: 2 }],
+		};
+	};
+
+	const sCtx = {
+		...fakeCtx,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", "steer-session.jsonl"),
+			buildContextEntries: () => [],
+		},
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, sCtx);
+	const sStart = await tools.start_plan.execute("tsteer", { goal: "Steer while running", outlook: ["Long task"] }, new AbortController().signal, () => {}, sCtx);
+	const sId = sStart.details.planId;
+
+	// refusing when nothing runs must be explicit, not silent
+	let preErr = "";
+	try {
+		await tools.steer_worker.execute("tsteer0", { message: "too early" }, new AbortController().signal, () => {}, sCtx);
+	} catch (e) {
+		preErr = e instanceof Error ? e.message : String(e);
+	}
+	check("steer-refuses-when-idle", /no running task/.test(preErr), preErr.slice(0, 80));
+
+	const dispatchP = tools.dispatch_task.execute("tsteer1", { mission: "long task", title: "Long" }, new AbortController().signal, () => {}, sCtx);
+	await settle(() => readPlan(sId).tasks[0]?.status === "running");
+	const sRes = await tools.steer_worker.execute("tsteer2", { message: "the overlay suite is flaky, do not trust its green" }, new AbortController().signal, () => {}, sCtx);
+	check("steer-delivered-to-running-worker", fakeSends.length === 1 && fakeSends[0].source === "conductor" && fakeSends[0].text.includes("do not trust its green"), JSON.stringify(fakeSends));
+	check(
+		"steer-result-explains-what-arrives",
+		sRes.content[0].text.includes("Injected into t1") && sRes.content[0].text.includes("[conductor note, turn N]") && sRes.details.delivered === true,
+		sRes.content[0].text.split("\n")[0],
+	);
+	check("steer-empty-refused", await tools.steer_worker.execute("tsteer3", { message: "   " }, new AbortController().signal, () => {}, sCtx).then(() => "no-throw", (e) => /empty/.test(e.message)), "empty message must not be delivered");
+	check("steer-does-not-cancel-the-run", readPlan(sId).tasks[0].status === "running", readPlan(sId).tasks[0].status);
+
+	release();
+	const doneRes = await dispatchP;
+	check("steer-survives-to-completion", doneRes.details.task?.status === "done" || /done/.test(doneRes.content[0].text), doneRes.content[0].text.split("\n")[0]);
+	check(
+		"steer-landed-in-the-task-record",
+		readPlan(sId).tasks[0].steerings?.length === 1 && readPlan(sId).tasks[0].steerings[0].source === "conductor" && readPlan(sId).tasks[0].steerings[0].turnAtSend === 2,
+		JSON.stringify(readPlan(sId).tasks[0].steerings),
+	);
+	const sPs = await tools.plan_status.execute("tsteerps", {}, new AbortController().signal, () => {}, sCtx);
+	check("steer-shown-in-plan-status", sPs.content[0].text.includes("steered ×1"), sPs.content[0].text.split("\n").find((l) => l.includes("t1")) ?? "(no line)");
+
+	// channel revoked at run end → a later steer cannot reach a dead worker
+	let postErr = "";
+	try {
+		await tools.steer_worker.execute("tsteer4", { message: "too late" }, new AbortController().signal, () => {}, sCtx);
+	} catch (e) {
+		postErr = e instanceof Error ? e.message : String(e);
+	}
+	check("steer-refuses-after-run-end", /no running task/.test(postErr), postErr.slice(0, 80));
+
+	// a taskId that does not name the live task rejects instead of touching something else
+	// (the already-resolved gate keeps this second run short — the steering under test is
+	// identical whether the stub hangs or not)
+	// a taskId that does not name the live task rejects instead of touching something else.
+	// The second run hangs on its own gate so its channel is live for both calls below.
+	let release2;
+	activeGate = new Promise((r) => {
+		release2 = r;
+		});
+	const sDispatch2 = tools.dispatch_task.execute("tsteer5", { mission: "long task 2", title: "Long 2" }, new AbortController().signal, () => {}, sCtx);
+	await settle(() => readPlan(sId).tasks[1]?.status === "running");
+	check(
+		"steer-taskid-mismatch-rejects",
+		await tools.steer_worker
+			.execute("tsteer6", { message: "wrong addressee", taskId: "t1" }, new AbortController().signal, () => {}, sCtx)
+			.then(() => "no-throw", (e) => /is not the running task/.test(e.message) && fakeSends.length === 1),
+		"mismatched taskId must reject without delivering",
+	);
+	const sRes2 = await tools.steer_worker.execute("tsteer7", { message: "right addressee", taskId: "t2" }, new AbortController().signal, () => {}, sCtx);
+	check("steer-taskid-match-delivers", fakeSends.length === 2 && fakeSends[1].text === "right addressee" && /Injected into t2/.test(sRes2.content[0].text), JSON.stringify(fakeSends));
+	release2();
+	await sDispatch2;
+	check(
+		"steer-second-task-record-independent",
+		readPlan(sId).tasks[1].steerings?.[0]?.text === "right addressee" && readPlan(sId).tasks[0].steerings?.[0]?.text === "the overlay suite is flaky, do not trust its green",
+		JSON.stringify(readPlan(sId).tasks.map((t) => t.steerings?.[0]?.text)),
+	);
+	await tools.complete_plan.execute("tsteerc", { summary: "steering checks" }, new AbortController().signal, () => {}, sCtx);
+	workerMod.runWorker = realRunWorker;
 }
 
 // ---------------------------------------------------------------- cleanup

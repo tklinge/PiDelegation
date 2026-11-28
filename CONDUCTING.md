@@ -113,6 +113,28 @@ run the gate, and resolve or explicitly defer **every** task's `Needs Decision` 
   change the outcome — "biome's `useOptionalChain` autofix is unsafe, do not apply it
   blindly" — belongs in the mission, not in a later steer.
 
+## Steering a running task
+
+Once a worker is live, `steer_worker` can still reach it (DESIGN.md §7.5). Use it when the
+news is worth a round-trip *now*: you spotted a doomed approach in the live view, a
+constraint turned out to be different, or the scope of the running task just got smaller.
+It is not a chat channel — a note arrives labelled `[conductor note, turn N]`, says it
+changes neither the acceptance criteria nor the budgets, and is recorded on the task
+(`steered ×N` in `plan_status`, sources and turn numbers in `final-report.md`).
+
+- **One note, one reason.** Say the thing and stop. A worker reading a note every turn does
+  less work and its transcript stops being evidence of what it could do unaided — which is
+  the thing you are evaluating on the first runs of a new repo.
+- **Don't steer what you should have written.** If the correction is generic (how to run the
+  gate, which files are off-limits), the mission was thin: fix the mission template, not
+  the run.
+- **A note cannot rescue an over-budget task, and nothing here cancels one.** If it is
+  wandering, Esc cancels and you re-dispatch narrower; if it is out of turns, the handoff
+  path (§Failure playbook) applies — steering after the cap is just noise on a closing file.
+- **The human has the same channel** (`/plan` live view, `n`), labelled `[operator note]`.
+  If a note of that kind appears, treat it as user input at your next decision point — it
+  outranks your guess, and it is not you.
+
 ## Failure playbook
 
 | Result | What it means | Move |

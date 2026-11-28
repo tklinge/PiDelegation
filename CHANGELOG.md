@@ -160,6 +160,28 @@ Found by running the extension against this repo with itself in charge.
   `preDirtyCount` so an empty list reads as "this task changed nothing" rather
   than "git shows nothing". The dispatch result, plan doc and overlay say it in
   words instead of printing a bare `none` (DESIGN.md §10).
+- **A running task could not be corrected.** The engine had steering (the RPC `steer`
+  frame the budget and turn nudges ride), but nothing outside `runWorker()` could reach
+  it: a correction spotted mid-run had to wait for the task to end and cost a
+  re-dispatch — and the operator watching the live view, the one person positioned to
+  catch a doomed approach early, had **no input at all** (dogfood item 3). New
+  **`steer_worker`** tool (always-active, like the rest) injects one note into the live
+  worker; `/plan`'s live view takes **`n`** for the same channel from the human side.
+  Both frame what the worker sees — `[conductor note, turn N]` / `[operator note, turn
+  N]` plus a line stating the note changes neither the acceptance criteria nor the
+  budgets — because worker output is untrusted text and the input boundary has to stay
+  visible in the transcript; a human note is never labelled `conductor`. Both record it:
+  `Task.steerings` (timestamp, source, turn, text, `human: true` for the human path)
+  shows up as `steered ×N` in `plan_status` and the dispatch result, and in
+  `final-report.md` with sources and turn numbers, so "it did that itself" stays
+  distinguishable from "it was told at turn 12". The sender is registered per
+  `planId/taskId` for the lifetime of the run and revoked in its `finally`, so a
+  `running` task with no live stdin is a **refusal with a reason**, never a silent drop.
+  Steering is information, not authority: it cannot touch budgets, the review gate, or
+  criteria, and it does not cancel (Esc does). The injected protocol gains one bullet
+  (~730 chars, ~180 tokens on a ~1.66k-token block — measured, §8.2), whose last
+  sentence exists to stop the failure mode this feature invites: coaching a worker every
+  turn. `CONDUCTING.md` has the operator half (DESIGN.md §7.5).
 - **Dev gate broken on the managed pi install layout.** The pi/jiti locator only
   understood a plain global npm install; `npm run check` could not start under
   `~/.pi/agent/install/releases/<ver>/`. One shared locator

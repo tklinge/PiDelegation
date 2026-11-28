@@ -94,6 +94,11 @@ export interface Task {
 	/** True when part of the delta could not be content-compared (hashes unavailable). */
 	changedFilesUnverified?: boolean;
 	/**
+	 * Notes steered into this task's worker WHILE it ran (§7.5) — conductor or human, each
+	 * with the turn it landed on. Absent/empty means the worker ran unsteered.
+	 */
+	steerings?: SteerNote[];
+	/**
 	 * Task id this task VERIFYs (e.g. "t7" → shown as "t7 verified by t9"). A convention,
 	 * not an engine mode (dogfood item 4): the verifier is an ordinary dispatched worker
 	 * whose mission is "verify, do not fix", armed with the plan's `cumulative.diff` and
@@ -122,6 +127,24 @@ export interface Task {
 	pid?: number;
 	/** /proc/<pid>/stat field 22 (starttime) at spawn, to defeat PID reuse. */
 	pidStartTime?: string;
+}
+
+/**
+ * A mid-task steering note that was actually delivered to a running worker
+ * (DESIGN.md §7.5). Recorded on the task so a post-hoc reader can tell "the worker
+ * did this on its own" from "someone told it to at turn N". `text` is what the sender
+ * wrote; the framed text that reached stdin is that plus a `[conductor note, turn N]` /
+ * `[operator note, turn N]` label — the label exists because worker output is untrusted
+ * text and the input boundary must stay visible.
+ */
+export interface SteerNote {
+	at: string;
+	source: "conductor" | "human";
+	text: string;
+	/** Worker turns consumed when the note was sent (0 if it beat the first turn event). */
+	turnAtSend?: number;
+	/** Explicit origin flag for filtering/overlay display (a human note, from /plan `n`). */
+	human?: boolean;
 }
 
 /** Advisory planned task ("Epic sub-task" shape; strings stay back-compat). */

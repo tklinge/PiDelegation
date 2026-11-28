@@ -88,6 +88,14 @@ let piApi: ExtensionAPI | null = null;
 const runningPlans = new Set<string>();
 const isBusy = (planId: string) => runningPlans.has(planId);
 
+/**
+ * Live steering channels, keyed `planId/taskId` (§7.5). Registration happens the moment a
+ * worker's transport exists and is revoked when the run ends, so `steer_worker` (and the
+ * /plan composer) can only ever reach a worker that is actually running. Serial execution
+ * means at most one entry per plan.
+ */
+const steerChannels = new Map<string, (text: string, source: "conductor" | "human") => boolean>();
+
 // Executor-side saves skip (and warn about) a missing/corrupt on-disk plan —
 // warned at most once per plan id.
 const corruptSaveWarned = new Set<string>();
@@ -636,6 +644,11 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 				},
 				onUpdate: opts.onLine,
 				onStats: opts.onStats,
+				onSteerable: (send) => {
+					const key = `${plan.id}/${task.id}`;
+					if (send) steerChannels.set(key, send);
+					else steerChannels.delete(key);
+				},
 			});
 		} catch (spawnErr: unknown) {
 			// worker transport spawn rejected — record failure, write report, return clean
@@ -763,6 +776,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			preDirtyCount: delta ? delta.preDirtyCount || undefined : undefined,
 			changedFilesUnverified: delta?.unverified || undefined,
 			postSha: postGit?.preSha,
+			steerings: result.steerings,
 			peakContextTokens: result.peakContextTokens,
 			turns: result.turns,
 			usage: result.usage,
@@ -783,6 +797,10 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		return { task, exitCode: result.exitCode };
 	} finally {
 		clearInterval(heartbeatTimer);
+		// Last-resort steering revocation: `onSteerable(null)` normally closes the channel,
+		// but a throw anywhere in the executor must not leave a sender pointing at a worker
+		// that is gone (delete of an absent key is a no-op).
+		steerChannels.delete(`${plan.id}/${task.id}`);
 	}
 }
 
@@ -865,6 +883,13 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	lines.push(`changed files: ${changedFilesSummary(t)}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
 	if (t.verifies) lines.push(`verifies: ${t.verifies} — this task's job was to check that task's work, not to fix it`);
+	// who talked to the worker mid-flight, and when — the record distinguishes "it did this
+	// on its own" from "someone told it to at turn N" (§7.5)
+	if (t.steerings?.length) {
+		const bySource = new Map<string, number>();
+		for (const n of t.steerings) bySource.set(n.source, (bySource.get(n.source) ?? 0) + 1);
+		lines.push(`steered: ${t.steerings.length} note(s) — ${[...bySource].map(([s, c]) => `${c} ${s}`).join(", ")} — at turn(s) ${t.steerings.map((n) => n.turnAtSend ?? "?").join(", ")}`);
+	}
 	// the plan-wide delta the next (verification) task should read instead of re-deriving it
 	if (fs.existsSync(path.join(planDir(plan.id), "cumulative.diff"))) {
 		lines.push(`cumulative diff of the plan so far: ${path.join(planDir(plan.id), "cumulative.diff")} (+ cumulative.stat.txt)`);
@@ -1000,6 +1025,24 @@ export default function (pi: ExtensionAPI) {
 							approveReview: () => {
 								const p = getActivePlan();
 								if (p) manualApproveReview(ctx as UiCtx, p);
+							},
+							// 'n' in the live view composes a note to the running worker (§7.5).
+							// Same channel as steer_worker, different labelled source.
+							steerRunning: (text) => {
+								const p = getActivePlan();
+								if (!p) return { ok: false, why: "no active plan" };
+								// This session's own live task first (the overlay's `running` line is
+								// session-local too); fall back to any task still marked running whose
+								// channel this process holds.
+								const live =
+									overlayState.running?.taskId ??
+									p.tasks.find((x) => x.status === "running" && steerChannels.has(`${p.id}/${x.id}`))?.id;
+								if (!live) return { ok: false, why: "no task running in this session" };
+								const trimmed = text.trim();
+								if (!trimmed) return { ok: false, why: "empty note" };
+								const send = steerChannels.get(`${p.id}/${live}`);
+								if (!send) return { ok: false, why: `no live channel for ${live}` };
+								return send(trimmed, "human") ? { ok: true } : { ok: false, why: "the worker's stdin rejected it" };
 							},
 						},
 					),
@@ -1739,6 +1782,65 @@ function registerTools(pi: ExtensionAPI): void {
 	});
 
 	pi.registerTool({
+		name: "steer_worker",
+		label: "Steer Worker",
+		description:
+			"Send a note to the ONE worker that is currently running in this plan (mid-task steering). The note arrives labelled '[conductor note, turn N]' in the worker's context and is recorded on the task record. It cannot bypass the review gate, extend a budget, or change the mission's acceptance criteria — it is information, not authority. Refuses when no task is running (there is exactly one, serial execution).",
+		promptSnippet: "Steer the running worker with information you discovered after dispatching",
+		promptGuidelines: [
+			"Use steer_worker only while a task is running and only for information that changes what the worker should do NOW (a hazard you just discovered, a file that is broken, a constraint you forgot to write into the mission).",
+			"Do not use it to restate the mission, to ask for progress, or to add scope mid-flight — that is a new dispatch or a resume.",
+			"One short paragraph. The worker sees '[conductor note, turn N]' before it, so the source boundary stays visible to it and to whoever reads the report later.",
+		],
+		parameters: Type.Object({
+			message: Type.String({ description: "The note (short; it is delivered verbatim, labelled as from the conductor)" }),
+			taskId: Type.Optional(
+				Type.String({
+					description: "Optional guard: the task id you believe is running. Execution is serial so there is only one — a mismatch rejects rather than steering a task you did not mean to touch.",
+				}),
+			),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			lastUiCtx = ctx as UiCtx;
+			const plan = getActivePlan();
+			if (!plan) throw new Error("steer_worker: no active plan in this session — nothing is running.");
+			const running = plan.tasks.filter((t) => t.status === "running");
+			if (running.length === 0) {
+				throw new Error(`steer_worker: no running task in plan ${plan.id} — the note would go nowhere (dispatch_task first, or resume).`);
+			}
+			const text = typeof params.message === "string" ? params.message.trim() : "";
+			if (!text) throw new Error("steer_worker: message is empty — nothing to send.");
+			const target = running[0];
+			// Optional caller-side guard: with serial execution there is exactly one running
+			// task, so an id mismatch means the conductor is confused about state — refuse.
+			const wantId = typeof params.taskId === "string" ? params.taskId.trim() : "";
+			if (wantId && wantId !== target.id) {
+				throw new Error(`steer_worker: ${wantId} is not the running task (running: ${running.map((t) => t.id).join(", ")}) — nothing was sent.`);
+			}
+			const send = steerChannels.get(`${plan.id}/${target.id}`);
+			if (!send) {
+				throw new Error(
+					`steer_worker: task ${target.id} is marked running but has no live steering channel (its transport is not up yet, or the run is being torn down) — wait or resume.`,
+				);
+			}
+			if (!send(text, "conductor")) {
+				throw new Error(`steer_worker: the worker's stdin rejected the note for ${target.id} (channel closed?) — it was NOT delivered.`);
+			}
+			return {
+				content: [
+					{
+						type: "text",
+						text:
+							`Injected into ${target.id} ("${target.title}"). It arrives labelled "[conductor note, turn N]" and is recorded on the task record. ` +
+							`It does not change the mission's acceptance criteria or the task's budgets.\n${nextStepNudge(plan)}`,
+					},
+				],
+				details: { planId: plan.id, taskId: target.id, delivered: true },
+			};
+		},
+	});
+
+	pi.registerTool({
 		name: "complete_plan",
 		label: "Complete Plan",
 		description:
@@ -1851,7 +1953,7 @@ function registerTools(pi: ExtensionAPI): void {
 				}
 				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.steerings?.length ? ` · steered ×${t.steerings.length}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);
 					if (t.digest) {
 						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);

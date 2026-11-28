@@ -534,6 +534,94 @@ section("10. widget-review-suffix");
 	check("widget-running-with-review", wRun.includes("t1 running") && wRun.includes("\u23f8 review pending"), wRun);
 }
 
+// ---------------------------------------------------------------- 11. live-view note composer (item 3)
+section("11. live-note-composer");
+{
+	// mkOverlay's default opts have no steerRunning — the `n` key must refuse there, not
+	// open a composer that can never send.
+	const noSink = mkOverlay(baseSnap());
+	noSink.ov.handleInput("l");
+	noSink.ov.handleInput("n");
+	check("composer-unavailable-without-sink", noSink.out().some((l) => l.includes("steering unavailable")), noSink.out().slice(-2).join(" | "));
+
+	const sent = [];
+	// One sink factory per recording array — separate arrays keep the sub-cases from aliasing.
+	const okSink = (arr) => (text) => {
+		arr.push(text);
+		return { ok: true };
+	};
+	const h = mkOverlayWithSink(baseSnap(), okSink(sent));
+	h.ov.handleInput("l"); // live view
+	h.ov.handleInput("n"); // compose a note
+	h.out();
+	for (const ch of "fix a") h.ov.handleInput(ch);
+	h.ov.handleInput("\x7f"); // backspace → "fix "
+	const mid = h.out();
+	check(
+		"composer-shows-draft-and-destination",
+		mid.some((l) => l.includes("note → t1: fix")) && mid.some((l) => l.includes("enter send") && l.includes("esc discard")),
+		mid.slice(-2).join(" | "),
+	);
+	check("composer-does-not-send-while-typing", sent.length === 0, JSON.stringify(sent));
+	h.ov.handleInput("\r"); // enter → send
+	const after = h.out();
+	check("enter-sends-the-note", sent.length === 1 && sent[0] === "fix", JSON.stringify(sent));
+	check("composer-flash-reports-delivery", after.some((l) => l.includes("note injected") && l.includes("[operator note]")), after.slice(-2).join(" | "));
+
+	// Esc discards; empty Enter sends nothing (separate sinks, so the arrays don't alias)
+	const sent2 = [];
+	const h2 = mkOverlayWithSink(baseSnap(), okSink(sent2));
+	h2.ov.handleInput("l");
+	h2.ov.handleInput("n");
+	h2.ov.handleInput("x");
+	h2.ov.handleInput("\x1b");
+	h2.out();
+	h2.ov.handleInput("\r"); // no longer composing: enter is inert in the pager
+	check("esc-discards-the-draft", sent2.length === 0, JSON.stringify(sent2));
+
+	const sent3 = [];
+	const h3 = mkOverlayWithSink(baseSnap(), okSink(sent3));
+	h3.ov.handleInput("l");
+	h3.ov.handleInput("n");
+	h3.ov.handleInput("\r");
+	check("empty-note-is-not-sent", sent3.length === 0 && h3.out().some((l) => l.includes("nothing sent")), h3.out().slice(-2).join(" | "));
+
+	// a sink that refuses must say why, on screen
+	const h4 = mkOverlayWithSink(baseSnap(), () => ({ ok: false, why: "no live channel for t1" }));
+	h4.ov.handleInput("l");
+	h4.ov.handleInput("n");
+	h4.ov.handleInput("y");
+	h4.ov.handleInput("\r");
+	check("rejected-note-reports-why", h4.out().some((l) => l.includes("not sent: no live channel for t1")), h4.out().slice(-2).join(" | "));
+
+	// the live hint line advertises the key
+	const h5 = mkOverlayWithSink(baseSnap(), () => ({ ok: true }));
+	h5.ov.handleInput("l");
+	check("live-hint-advertises-note-key", h5.out().some((l) => l.includes("n note")), h5.out().slice(-1)[0]);
+
+	// the record is visible where a human reads it: main-list hint + Epic task meta
+	const steeredPlan = {
+		...plan,
+		tasks: [{ id: "t9", title: "steered task", status: "done", steerings: [{ at: "2026-11-28T00:00:00.000Z", source: "human", text: "skip the README", turnAtSend: 7, human: true }] }],
+	};
+	const hs = mkOverlayWithSink({ plan: steeredPlan, recoverable: [], running: null, liveLines: [] }, () => ({ ok: true }));
+	check("main-list-hints-steered", hs.out().some((l) => l.includes("steered ×1")), hs.out().find((l) => l.includes("t9")) ?? "(no t9 line)");
+	hs.ov.handleInput("p");
+	check("epic-meta-names-source-and-turn", hs.out().some((l) => l.includes("steered ×1 (human@t7)")), hs.out().find((l) => l.includes("t9")) ?? "(no t9 line)");
+}
+
+function mkOverlayWithSink(snap, steerRunning) {
+	let doneCalls = 0;
+	const ov = new PlanOverlayComponent({
+		tui: { requestRender() {}, terminal: { columns: COLS, rows: ROWS } },
+		theme: { fg: (_c, t) => t, bold: (t) => t },
+		done() { doneCalls++; },
+		getSnapshot: () => snap,
+		steerRunning,
+	});
+	return { ov, out: () => ov.render(COLS), doneCalls: () => doneCalls };
+}
+
 fs.rmSync(dir, { recursive: true, force: true });
 fs.rmSync(tmpHome, { recursive: true, force: true });
 const failures = check.failures;

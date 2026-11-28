@@ -14,7 +14,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { DelegationConfig, FailureReason, Usage } from "./types.ts";
+import type { DelegationConfig, FailureReason, SteerNote, Usage } from "./types.ts";
 import { DEFAULT_CONFIG, EMPTY_USAGE } from "./types.ts";
 import { capToBytes } from "./prompts.ts";
 
@@ -551,6 +551,12 @@ export interface RunWorkerOptions {
 	onUpdate?: (line: string) => void;
 	/** Live telemetry (throttled ~1s): current peak context + turn count. */
 	onStats?: (stats: { peakContextTokens: number; turns: number }) => void;
+	/**
+	 * Mid-task steering (DESIGN.md §7.5): called once with a sender for this run's
+	 * transport, and again with null when the run finishes. The conductor's `steer_worker`
+	 * tool and the /plan live view use that sender; it must not exist after the run ends.
+	 */
+	onSteerable?: (send: ((text: string, source: "conductor" | "human") => boolean) | null) => void;
 	/** Optional transport override (tests / fakes). */
 	transport?: WorkerTransport;
 }
@@ -564,6 +570,8 @@ export interface WorkerResult {
 	peakContextTokens: number;
 	/** Set when the task did not complete cleanly (guard abort, user abort, process error). */
 	failureReason: FailureReason;
+	/** Notes steered in mid-task (§7.5), in delivery order; undefined when unsteered. */
+	steerings?: SteerNote[];
 	stderrTail: string;
 	sessionId?: string;
 }
@@ -624,7 +632,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 
 	const emit = (line: string) => {
 		const now = Date.now();
-		if (now - lastUpdate >= 1000 || line.startsWith("→") || line.startsWith("✗") || line.startsWith("⚠")) {
+		if (now - lastUpdate >= 1000 || line.startsWith("→") || line.startsWith("✗") || line.startsWith("⚠") || line.startsWith("↪")) {
 			lastUpdate = now;
 			try {
 				opts.onUpdate?.(line);
@@ -660,6 +668,28 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 			return false; // UI/transport must never kill the run
 		}
 	};
+
+	// Mid-task steering channel for the conductor and the human (DESIGN §7.5). A note is
+	// LABELLED with its source before it reaches the worker's stdin — worker output is
+	// untrusted text, so the input boundary must stay visible — and it is counted only when
+	// the transport accepted it. It cannot extend a budget or a turn cap: the guards read
+	// only their own latches, and a note is just another message in the queue.
+	const injected: SteerNote[] = [];
+	const sendSteering = (text: string, source: "conductor" | "human"): boolean => {
+		const trimmed = text.trim();
+		if (!trimmed) return false;
+		const framed = `[${source === "human" ? "operator" : "conductor"} note, turn ${result.turns}] ${trimmed}\n` +
+			"This is new information from whoever is running you, arriving mid-task. Fold it into what you are doing; if it invalidates your approach, say so in your report. It does not change your mission's acceptance criteria or your budgets.";
+		const ok = safeSteer(framed);
+		if (ok) {
+			const note: SteerNote = { at: new Date().toISOString(), source, text: trimmed, turnAtSend: result.turns };
+			if (source === "human") note.human = true;
+			injected.push(note);
+			emit(`↪ ${source} note injected at turn ${result.turns}`);
+		}
+		return ok;
+	};
+	opts.onSteerable?.(sendSteering);
 
 	// Hard-ceiling stop: steer for the final report first, then abort (Rpc
 	// Transport: RPC abort + 10s SIGTERM / 15s SIGKILL; fakes: kill/finish).
@@ -821,6 +851,8 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 		result.failureReason = "error";
 	}
 	result.finalText = lastAssistantText;
+	result.steerings = injected.length ? injected : undefined;
+	opts.onSteerable?.(null); // the channel closes with the run — never steer a dead worker
 	return result;
 }
 

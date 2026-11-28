@@ -615,7 +615,7 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 			t.reportMissing ? "⚠ no-report (cut off)" : null, // cap stop with no report at all
 			t.verifies ? `verifies ${t.verifies}` : null,
 			verifiedBy.get(t.id)?.length ? `verified by ${verifiedBy.get(t.id)?.join(", ")}` : null,
-			// content-based delta, qualified when the baseline was already dirty
+			t.steerings?.length ? `steered ×${t.steerings.length} (${t.steerings.map((n) => `${n.source}@t${n.turnAtSend ?? "?"}`).join(", ")})` : null,			// content-based delta, qualified when the baseline was already dirty
 			changedFilesSummary(t) !== "none" ? `files: ${changedFilesSummary(t)}` : null,
 			durationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,

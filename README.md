@@ -90,7 +90,15 @@ nothing from PiDelegation but an editor:
 **Headless control:** `/planreview [status|approve|show|resubmit]`.
 
 **`/plan` overlay keys:** `↑/↓` select · `r` report · `m` mission · `l` live
-worker tail · `p` plan · `g` goal · `a` approve (while pending).
+worker tail · `p` plan · `g` goal · `a` approve (while pending) · `n` note the
+running worker (from the live view).
+
+**Correcting a task mid-run.** While a worker runs, `steer_worker` injects one
+note into it — labelled `[conductor note, turn N]`, recorded on the task, and
+unable to change the acceptance criteria, the budgets, or the review gate. The
+human path is the same channel from the live view (`n`), labelled `[operator
+note]`. It is a correction, not a cockpit: one note with a reason, or the
+mission was too thin. See `CONDUCTING.md`.
 
 ## Quickstart
 

@@ -495,7 +495,8 @@ type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
  *              main closes). ctrl-c in a sub-view returns to main.
  * Keys (live): same pager keys; stick-to-tail as described above; `T` toggles
  *              raw thinking (`◆ ` lines, shown by default) vs collapsed
- *              `◆ thinking (N lines)` markers.
+ *              `◆ thinking (N lines)` markers; `n` composes a note to the
+ *              running worker (mid-task steering — enter sends, esc discards).
  *
  * The overlay never blocks the agent loop: it refreshes on a 500ms interval
  * by re-reading plan state through getSnapshot() and requesting a re-render.
@@ -507,6 +508,11 @@ export interface PlanOverlayOptions {
 	getSnapshot: () => PlanSnapshot;
 	/** manual review-approval sink (a key) — records manual evidence in index.ts. */
 	approveReview?: () => void;
+	/**
+	 * Mid-task steering sink (live-view `n`): send a human note to the running worker and
+	 * report whether it was delivered (index.ts wires this to the live transport channel).
+	 */
+	steerRunning?: (text: string) => { ok: boolean; why?: string };
 }
 
 export class PlanOverlayComponent {
@@ -519,6 +525,8 @@ export class PlanOverlayComponent {
 	// stick-to-tail flag (less-like: pinned to the tail until scrolled back)
 	private liveOffset = 0;
 	private liveStick = true;
+	/** live-view note composer (mid-task steering, §7.5): null when not composing. */
+	private noteDraft: string | null = null;
 	private liveCache: { path: string; size: number; lines: string[]; wrapped: Map<number, string[]> } | null = null; // size- AND width-cached transcript
 	/** Live view: show raw `◆ ` thinking lines (default) instead of collapsed markers (`T` toggle). */
 	private showThinking = true;
@@ -706,8 +714,47 @@ export class PlanOverlayComponent {
 			return;
 		}
 		// live: head-anchored pager over the wrapped transcript with stick-to-tail
+		if (this.noteDraft !== null) {
+			// Composer mode: collect a note and send it to the running worker. Enter sends,
+			// Esc aborts, empty sends nothing — a sent note is framed and recorded by the
+			// executor, so the overlay only has to report what happened.
+			if (key === "escape" || key === "ctrlC") {
+				this.noteDraft = null;
+				this.setFlash("note discarded");
+				return;
+			}
+			if (key === "enter") {
+				const text = this.noteDraft.trim();
+				this.noteDraft = null;
+				if (!text) {
+					this.setFlash("empty note — nothing sent");
+					return;
+				}
+				const res = this.opts.steerRunning?.(text);
+				this.setFlash(res?.ok ? "note injected — the worker sees it labelled [operator note]" : `not sent: ${res?.why ?? "no steering channel"}`);
+				return;
+			}
+			if (key === "backspace") {
+				this.noteDraft = this.noteDraft.slice(0, -1);
+				return;
+			}
+			if (data.length === 1 && !data.startsWith("\x1b") && data >= " ") {
+				if (this.noteDraft.length < 400) this.noteDraft += data;
+				return;
+			}
+			return;
+		}
 		if (key === "escape" || key === "q" || key === "ctrlC") {
+			if (this.noteDraft !== null) this.noteDraft = null; // leaving the view abandons the draft
 			this.view = "main";
+			return;
+		}
+		if (key === "n") {
+			if (!snap.running || !this.opts.steerRunning) {
+				this.setFlash(snap.running ? "steering unavailable in this context" : "no task running");
+				return;
+			}
+			this.noteDraft = "";
 			return;
 		}
 		const total = this.liveWrappedTotal(snap);
@@ -746,6 +793,10 @@ export class PlanOverlayComponent {
 		if (data === "\x01") return "home";
 		if (data === "\x05") return "end";
 		if (data === "\x03") return "ctrlC";
+		// Enter / Backspace matter for the live-view note composer; matched before the
+		// single-char catch-all, which would otherwise swallow both control bytes.
+		if (data === "\r" || data === "\n") return "enter";
+		if (data === "\x7f" || data === "\b" || data === "\x08") return "backspace";
 		if (matchesKey(data, "up")) return "up";
 		if (matchesKey(data, "down")) return "down";
 		if (matchesKey(data, "pageUp")) return "pageUp";
@@ -926,6 +977,7 @@ export class PlanOverlayComponent {
 				const hints: string[] = [];
 				if (t.reportPath) hints.push("r:report");
 				if (t.verifies) hints.push(`verifies ${t.verifies}`);
+				if (t.steerings?.length) hints.push(`steered ×${t.steerings.length}`); // mid-task notes (§7.5)
 				if (t.status === "running") hints.push("l:live");
 				if (t.failureReason) hints.push(t.failureReason);
 				const hintsStr = hints.join(" ");
@@ -1102,6 +1154,8 @@ export class PlanOverlayComponent {
 				t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null,
 				t.verifies ? `verifies ${t.verifies}` : null,
 				verifiedByEpic.get(t.id)?.length ? `verified by ${verifiedByEpic.get(t.id)?.join(", ")}` : null,
+				// whose words changed this task mid-flight (§7.5)
+				t.steerings?.length ? `steered ×${t.steerings.length} (${t.steerings.map((n) => `${n.source}@t${n.turnAtSend ?? "?"}`).join(", ")})` : null,
 				taskDurationLabel(t),
 			].filter(Boolean).join(" · ");
 			lines.push(`  ${taskStatusIcon(t.status)} ${t.id} ${t.title}${meta ? ` · ${meta}` : ""}`);
@@ -1249,9 +1303,16 @@ export class PlanOverlayComponent {
 			}
 		}
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
+		if (this.noteDraft !== null) {
+			// Note composer (mid-task steering, §7.5): replaces the hint line while composing.
+			// Framing and the task record are the executor's job; the overlay shows where it goes.
+			lines.push(f("accent", `  note → ${running?.taskId ?? "?"}: ${this.noteDraft}▏`));
+			lines.push(f("dim", "  enter send · esc discard · the worker sees it labelled [operator note], and the task record keeps it"));
+			return lines;
+		}
 		lines.push(
 			this.liveStick
-				? f("dim", `  ${total} line(s) · at tail${running ? " · live" : ""} · T thinking ${this.showThinking ? "on" : "off"} · esc/q back`)
+				? f("dim", `  ${total} line(s) · at tail${running ? " · live" : ""} · T thinking ${this.showThinking ? "on" : "off"} · n note · esc/q back`)
 				: f("warning", `  line ${Math.min(total, top + 1)} of ${total} · scrolled back — ↓/end to return to tail`),
 		);
 		return lines;

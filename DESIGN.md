@@ -517,17 +517,62 @@ criteria, because the conductor is the only place that context exists.
 The operator-facing half of this (mission templates, sizing, the resume-vs-re-run rule)
 is in **`CONDUCTING.md`**.
 
+### 7.5 Mid-task steering (`steer_worker` + the `/plan` live-view composer)
+
+The engine could always steer a worker (RPC `steer` on the child's stdin — the context
+and turn nudges use it), but nothing outside `runWorker()` could reach it: mid-task
+corrections had to wait for the next dispatch, and the one real-world case that motivated
+this — the operator watching the live view and spotting a doomed approach — had no path
+at all (dogfood item 3).
+
+**The channel.** While a task runs, the executor registers a sender for it, keyed
+`planId/taskId`: it takes `(text, source)` and pushes one `steer` frame on the worker's
+stdin, returning false when the transport can no longer accept input. The registration is
+revoked in the `finally` of the run, so it cannot outlive the worker, and `Task.status ===
+"running"` with no channel means the run has no live stdin (a stale stamp recovered by a
+later session): the tool refuses and says so rather than reporting a delivery that did not
+happen.
+
+**Both senders frame every note the same way.** `dispatch_task`'s protocol tells the
+conductor to call `steer_worker` rather than dispatch over a running task; `/plan`'s live
+view takes `n` to compose a note, and that path uses the same channel with the source
+`human`. What the worker receives is:
+
+```
+[conductor note, turn 12] the overlay suite is flaky, do not trust its green
+[operator note, turn 12] … (source: human, relayed by the conductor)
+```
+
+plus one line stating that the note does not change the mission's acceptance criteria or
+the task's budgets. The framing is deliberate: worker output is untrusted text, so the
+input boundary has to stay visible in the transcript — an unlabelled nudge is
+indistinguishable from the worker's own reasoning after the fact. A human note is labelled
+`operator`, never `conductor`.
+
+**Steering is information, not authority.** It cannot change budgets, extend a run, touch
+the review gate, or amend acceptance criteria — and it is not an abort: the worker keeps
+running and may act on the note or ignore it. Esc remains the cancel path.
+
+**It is recorded.** Each accepted note is appended to `Task.steerings` with its timestamp,
+source, the turn it landed in, the text, and (for a human note) `human: true`. It surfaces
+in `plan_status` and the dispatch result (`steered ×2`), in the `/plan` task meta, and in
+`final-report.md` with sources and turn numbers — so "the worker did that on its own"
+stays distinguishable from "someone told it to at turn 12". The task record is written when
+the task settles, so notes are durable from that point; notes from a crashed run live in
+the task's own session file.
+
 ## 8. Conductor interface
 
 ### 8.1 Tools (all extension-registered; v1 set)
 
-**All six tools are ALWAYS-ACTIVE (KV-stable).** Tool schemas ride in the LLM
+**All seven tools are ALWAYS-ACTIVE (KV-stable).** Tool schemas ride in the LLM
 request PREFIX: activating/deactivating them around plan start/complete (the old
 `setActiveTools` approach) forced a full KV re-prefill of the conductor session at both
-transitions. The six tools are now registered permanently active and
+transitions. The tools are now registered permanently active and
 `setActiveTools` is never called mid-session. Accepted cost: ~1KB of tool
 descriptions ride in every pi session's requests even with no plan (one-time;
-the prefix stays cached). No config knob. The "no plan" guard is purely the
+the prefix stays cached; `steer_worker` adds ~700 chars). No config knob. The "no plan"
+guard is purely the
 runtime check in `dispatch_task` / `set_outlook` / `complete_plan` ("No active
 plan in this session — call start_plan first"). Worker recursion is still
 prevented by the workers' `--no-extensions` spawn (unchanged).
@@ -539,7 +584,8 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 | `set_outlook` | `titles: Array<{title, profile?, detail?, mission?}>`, `reReview?: boolean` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). Input is normalized (`plan-store.normalizeOutlook`): a bare title string is accepted and stored as `{ title }`, blank items/fields are dropped, so stored outlook is always objects. `reReview` (or config `reviewReReview: always`) re-hashes the plan doc and re-opens the human review gate (Tier 1, §5.5). |
 | `complete_plan` | `summary: string`, `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). |
 | `dispatch_scout` | `mission: string`, `title?`, `profile?`, `model?`, `thinking?`, `contextBudgetTokens?`, `maxTurns?` | One-off research worker in a scratch plan — **no plan required**, distinct from `dispatch_task` (plan-bound, review-gated). Returns status + digest + report path; the scratch plan is marked `complete` immediately (terminal, invisible to the recovery scan). Works during the planning phase (workers are separate processes, outside the conductor's write-gate). |
-| `plan_status` | — | Read-only: active plan state (goal, repo, **review line** (status + doc-drift verdict + `reviewed@vN, now vM`), task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). The review line is the pre-dispatch warning surface: if the plan of record changed after approval it says `⚠ DOC DRIFTED … dispatch will re-arm the gate` (and `⏸ pending` while unapproved) — a pure re-hash of a local file, so it never mutates state and cannot disagree with the gate (one detector, `reviewDriftCheck`, shared with `dispatch_task`). |
+| `steer_worker` | `message: string`, `taskId?: string` | Mid-task steering (§7.5): inject a note into the RUNNING worker (default: the running task; `taskId` must name it). Refuses (with the reason) when no plan is active, no task is running, the id is not the running task, the message is empty, or the run has no live channel. Framing, budgets and recording are the executor's (§7.5); the tool only reports what happened. |
+| `plan_status` | — | Read-only: active plan state (goal, repo, **review line** (status + doc-drift verdict + `reviewed@vN, now vM`), task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). The review line is the pre-dispatch warning surface: if the plan of record changed after approval it says `⚠ DOC DRIFTED … dispatch will re-arm the gate` (and `⏸ pending` while unapproved) — a pure re-hash of a local file, so it never mutates state and cannot disagree with the gate (one detector, `reviewDriftCheck`, shared with `dispatch_task`). Task lines carry `steered ×N` when the worker was steered mid-run (§7.5). |
 
 Tool descriptions + `promptGuidelines` teach the conductor the loop. Long-running
 `dispatch_task` supports live rendering (§9.3).
@@ -551,12 +597,16 @@ While a plan is active, the extension ensures one persistent custom message
 re-injected if compaction removes it (checked in `before_agent_start`).
 
 **Size (measured, not estimated — this text rides every request of an active plan):**
-~5.1k chars without the Operating-discipline block, **~6.3k chars with it**, with a
-4-profile table substituted (≈1.28k → ≈1.57k tokens at 4 chars/token; the real tokenizer
-counts near that). The **Operating discipline** bullet added ~1.15k chars (~290 tokens)
-— justified only because each line prevents a failure that cost real minutes in the
-dogfood plan (defaults accepted blindly, a `done (over turns)` digest believed, an
-attach-budget rejection, doc-vs-id drift after a Tier-1 change). Full operator detail
+~5.1k chars before the Operating-discipline and steering bullets, **~6.65k chars with
+both**, with a 4-profile table substituted (≈1.28k → ≈1.66k tokens at 4 chars/token; the
+real tokenizer counts near that). The **Operating discipline** bullet added ~1.15k chars
+(~290 tokens) — justified only because each line prevents a failure that cost real minutes
+in the dogfood plan (defaults accepted blindly, a `done (over turns)` digest believed, an
+attach-budget rejection, doc-vs-id drift after a Tier-1 change). The **Mid-task steering**
+bullet adds ~730 chars (~180 tokens): unlike the sizing guidance it names a capability the
+conductor otherwise cannot discover — a correction it is holding is worth a round-trip now,
+not a re-dispatch later — and its last sentence is the counterweight, telling the
+conductor when NOT to use it. Full operator detail
 lives in `CONDUCTING.md`, which is NOT injected. (The older claim of "~700–800 tokens"
 was measured against a shorter text and understated the block; do not trust it, measure:
 build `conductorProtocolText()` with a substituted profile table and divide by 4.)

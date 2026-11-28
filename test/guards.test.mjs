@@ -1219,6 +1219,96 @@ section("16. turn-handoff-window");
 	);
 }
 
+// --------------------------------------------------- 17. mid-task steering channel (item 3)
+section("17. steer-channel");
+{
+	// A Hanging transport stays live until told otherwise, so a note can be sent while the
+	// worker is mid-run — the state steer_worker and the /plan composer exist for.
+	class HangingTransport {
+		constructor() {
+			this.steered = [];
+			this.running = true;
+		}
+		start(onEvent, onExit) {
+			this.onEvent = onEvent;
+			this.onExit = onExit;
+			this.onEvent({ type: "turn", turns: 1, finalText: "working", usage: usage(2000) });
+			this.onEvent({ type: "turn", turns: 1, finalText: "still working", usage: usage(3000) });
+		}
+		steer(m) {
+			this.steered.push(m);
+			return this.running;
+		}
+		abort() {
+			this.finish(null);
+		}
+		finish(code) {
+			if (!this.running) return;
+			this.running = false;
+			this.onExit({ code, stderr: "" });
+		}
+	}
+
+	const t = new HangingTransport();
+	let sender; // undefined = never registered; null = revoked
+	const lines = [];
+	const p = runWorker({
+		...base,
+		transport: t,
+		onUpdate: (l) => lines.push(l),
+		onSteerable: (s) => {
+			sender = s;
+		},
+	});
+	await new Promise((r) => setTimeout(r, 30));
+	check("steer-channel-registered", typeof sender === "function", String(sender));
+
+	const okConductor = sender("the overlay suite is flaky, do not trust its green", "conductor");
+	const okHuman = sender("user says: skip the README", "human");
+	const okEmpty = sender("   ", "conductor");
+	check("steer-delivered", okConductor === true && okHuman === true, `${okConductor}/${okHuman}`);
+	check("steer-empty-refused", okEmpty === false, String(okEmpty));
+	check(
+		"steer-one-frame-per-note-labels-the-source",
+		t.steered.length === 2 &&
+			/^\[conductor note, turn 2\] /.test(t.steered[0]) &&
+			t.steered[0].includes("do not trust its green") &&
+			/^\[operator note, turn 2\] /.test(t.steered[1]) &&
+			t.steered[1].includes("skip the README"),
+		t.steered.map((s) => s.slice(0, 34)).join(" | "),
+	);
+	check(
+		"steer-says-it-is-not-authority",
+		t.steered[0].includes("does not change your mission's acceptance criteria or your budgets"),
+		t.steered[0].slice(-90),
+	);
+	check(
+		"steer-visible-in-the-tail",
+		lines.some((l) => /↪ conductor note injected at turn 2/.test(l)) && lines.some((l) => /↪ human note injected at turn 2/.test(l)),
+		lines.join(" | ").slice(-140),
+	);
+
+	t.finish(0);
+	const r = await p;
+	check(
+		"steer-recorded-on-the-result",
+		r.steerings?.length === 2 &&
+			r.steerings[0].source === "conductor" &&
+			r.steerings[0].turnAtSend === 2 &&
+			r.steerings[0].text === "the overlay suite is flaky, do not trust its green" &&
+			r.steerings[1].source === "human" &&
+			r.steerings[1].human === true &&
+			r.steerings[0].human === undefined &&
+			/\d{4}-\d\d-\d\dT/.test(r.steerings[0].at),
+		JSON.stringify(r.steerings),
+	);
+	check("steer-channel-revoked", sender === null, String(sender));
+
+	// a run nobody steers carries no steerings field at all
+	const clean = await runWorker({ ...base, transport: new FakeTransport([{ type: "turn", turns: 1, finalText: "### Digest\n- ok", usage: usage(500) }]) });
+	check("steer-absent-when-unsteered", clean.steerings === undefined, JSON.stringify(clean.steerings));
+}
+
 const failures = check.failures;
 console.log(failures === 0 ? "ALL GUARD TESTS PASSED" : `${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

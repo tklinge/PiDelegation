@@ -341,6 +341,19 @@ bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill 
     review UI over pi's event bus; that was removed because the oversight path must not
     depend on a package whose event contract we do not control — don't reintroduce
     that shape (no `pi.events.emit` round-trips for the gate).
+20. **Mid-task steering goes through the worker's stdin, not pi's message bus.** While a
+    run is live the executor registers a sender per `planId/taskId` (`steerChannels`,
+    `index.ts`); `steer_worker` and the `/plan` live-view composer (`n`) are its only two
+    callers, and both frame the note (`[conductor note, turn N]` / `[operator note, turn
+    N]` + a line saying criteria and budgets are unchanged) and record it on the task
+    (`Task.steerings`) — worker output is untrusted text, so the input boundary stays
+    visible in the transcript and `final-report.md` can distinguish "it did that itself"
+    from "it was told at turn N" (DESIGN.md §7.5). The registration is revoked in the run's
+    `finally`, so a `running` task with no channel (a stale stamp recovered by a later
+    session) is a **refusal**, not a silent drop. Steering is information, not authority:
+    it cannot touch budgets, the review gate, or acceptance criteria, and it never cancels
+    (Esc does). The conductor protocol spends ~730 chars on it — the anti-coaching sentence
+    is load-bearing, keep it if the bullet is ever re-flowed.
 
 ## Known issues & future direction
 
@@ -379,7 +392,9 @@ cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation/index.ts --thinki
    (adds `a approve` while a review is pending). `l` → live transcript view
    (word-wrapped, stick-to-tail; `↑`/`k` releases, `↓`/`end` re-sticks; the
    worker's thinking is shown raw per-line with a `◆ ` prefix by default —
-   `T` collapses each thinking block to one `◆ thinking (N lines)` marker). `p` → plan
+   `T` collapses each thinking block to one `◆ thinking (N lines)` marker). In the live
+view, `n` opens a note composer — type a correction, Enter sends it (Esc discards): the
+worker gets `[operator note, turn N]` and the task row later shows `steered ×1`. `p` → plan
    "Epic" view, `g` →
    goal view. `Esc` back, `Esc` close (never cancels the worker).
 4. **Headless approval:** in a no-TUI session (`pi -p …`) drive the same gate
