@@ -515,6 +515,14 @@ export interface PlanOverlayOptions {
 	steerRunning?: (text: string) => { ok: boolean; why?: string };
 }
 
+/**
+ * Cap on the live-view note composer (§7.5). Long enough that a correction WITH its reason
+ * fits (the old 400 forced a cryptic one-liner); short enough that it stays a note rather
+ * than an unplanned mission — new requirements belong in the plan doc plus
+ * `set_outlook(reReview: true)`, where the human's approval gate still applies.
+ */
+const NOTE_DRAFT_MAX = 1500;
+
 export class PlanOverlayComponent {
 	private view: OverlayView = "main";
 	private selected = 0;
@@ -739,7 +747,12 @@ export class PlanOverlayComponent {
 				return;
 			}
 			if (data.length === 1 && !data.startsWith("\x1b") && data >= " ") {
-				if (this.noteDraft.length < 400) this.noteDraft += data;
+				// 1500 chars: a correction with a reason in it fits, which at the old 400 it did
+				// not — and the human's alternative ("tell the conductor") relabels their words as
+				// the conductor's, which is the one thing the labelling exists to prevent.
+				// Still a one-liner on purpose: a paragraph of new requirements belongs in the plan
+				// doc plus set_outlook(reReview), not in a live worker's stdin.
+				if (this.noteDraft.length < NOTE_DRAFT_MAX) this.noteDraft += data;
 				return;
 			}
 			return;

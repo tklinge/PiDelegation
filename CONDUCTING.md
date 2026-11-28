@@ -133,9 +133,12 @@ so the fact is visible even to someone reading that file alone).
 - **A note cannot rescue an over-budget task, and nothing here cancels one.** If it is
   wandering, Esc cancels and you re-dispatch narrower; if it is out of turns, the handoff
   path (§Failure playbook) applies — steering after the cap is just noise on a closing file.
-- **The human has the same channel** (`/plan` live view, `n`), labelled `[operator note]`.
-  If a note of that kind appears, treat it as user input at your next decision point — it
-  outranks your guess, and it is not you.
+- **The human has the same channel** (`/plan` live view, `n`), labelled `[operator note]`, and
+  it holds ~1500 characters — enough for a correction with its reason, so they can say it in
+  their own words. If they instead ask you to pass something on, **quote them inside the note**
+  (`[user says]: …`): a relay that arrives as your own discovery destroys the only signal a
+  reader has about who said what. If a note of that kind appears, treat it as user input at
+  your next decision point — it outranks your guess, and it is not you.
 
 ## Failure playbook
 

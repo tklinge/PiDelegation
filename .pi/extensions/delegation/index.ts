@@ -1845,6 +1845,7 @@ function registerTools(pi: ExtensionAPI): void {
 			"Use steer_worker only while a task is running and only for information that changes what the worker should do NOW (a hazard you just discovered, a file that is broken, a constraint you forgot to write into the mission).",
 			"Do not use it to restate the mission, to ask for progress, or to add scope mid-flight — that is a new dispatch or a resume.",
 			"One short paragraph. The worker sees '[conductor note, turn N]' before it, so the source boundary stays visible to it and to whoever reads the report later.",
+			"If the USER asks you to pass a note on, keep provenance honest: either quote their words inside the message ('[user says]: …') or send your own framing — never let their instruction arrive labelled as your own discovery.",
 		],
 		parameters: Type.Object({
 			message: Type.String({ description: "The note (short; it is delivered verbatim, labelled as from the conductor)" }),

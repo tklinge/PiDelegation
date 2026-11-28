@@ -626,16 +626,18 @@ While a plan is active, the extension ensures one persistent custom message
 re-injected if compaction removes it (checked in `before_agent_start`).
 
 **Size (measured, not estimated — this text rides every request of an active plan):**
-~5.1k chars before the Operating-discipline and steering bullets, **~6.65k chars with
-both**, with a 4-profile table substituted (≈1.28k → ≈1.66k tokens at 4 chars/token; the
+~5.1k chars before the Operating-discipline and steering bullets, **~6.9k chars with
+both**, with a 4-profile table substituted (≈1.28k → ≈1.7k tokens at 4 chars/token; the
 real tokenizer counts near that). The **Operating discipline** bullet added ~1.15k chars
 (~290 tokens) — justified only because each line prevents a failure that cost real minutes
 in the dogfood plan (defaults accepted blindly, a `done (over turns)` digest believed, an
 attach-budget rejection, doc-vs-id drift after a Tier-1 change). The **Mid-task steering**
-bullet adds ~730 chars (~180 tokens): unlike the sizing guidance it names a capability the
+bullet adds ~945 chars (~240 tokens): unlike the sizing guidance it names a capability the
 conductor otherwise cannot discover — a correction it is holding is worth a round-trip now,
-not a re-dispatch later — and its last sentence is the counterweight, telling the
-conductor when NOT to use it. Full operator detail
+not a re-dispatch later — and its last sentences are the counterweights, telling the
+conductor when NOT to use it and how to relay a user's words without claiming them (the
+labels exist to make input from outside visible; a relay that flattens `[operator note]`
+into `[conductor note]` defeats them from the other side). Full operator detail
 lives in `CONDUCTING.md`, which is NOT injected. (The older claim of "~700–800 tokens"
 was measured against a shorter text and understated the block; do not trust it, measure:
 build `conductorProtocolText()` with a substituted profile table and divide by 4.)

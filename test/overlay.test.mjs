@@ -599,6 +599,33 @@ section("11. live-note-composer");
 	h5.ov.handleInput("l");
 	check("live-hint-advertises-note-key", h5.out().some((l) => l.includes("n note")), h5.out().slice(-1)[0]);
 
+	// the composer fits a correction WITH its reason (the old 400-char cap did not)
+	const long = [];
+	const h7 = mkOverlayWithSink(baseSnap(), okSink(long));
+	h7.ov.handleInput("l");
+	h7.ov.handleInput("n");
+	const longNote = `the gate is ${"npm run check ".repeat(60).trim()} — do not trust the suite's green until it passes`;
+	for (const ch of longNote) h7.ov.handleInput(ch);
+	h7.ov.handleInput("\r");
+	check(
+		"composer-takes-a-correction-with-its-reason",
+		long.length === 1 && long[0] === longNote && longNote.length > 400 && longNote.length <= 1500,
+		`sent=${long.length} wanted=${longNote.length} got=${long[0]?.length}`,
+	);
+
+	// and the cap still exists — it is a note, not an unplanned mission
+	const capped = [];
+	const h8 = mkOverlayWithSink(baseSnap(), okSink(capped));
+	h8.ov.handleInput("l");
+	h8.ov.handleInput("n");
+	for (let i = 0; i < 1600; i++) h8.ov.handleInput("x");
+	h8.ov.handleInput("\r");
+	check(
+		"composer-still-caps-the-note",
+		capped.length === 1 && capped[0].length === 1500,
+		`delivered length=${capped[0]?.length}`,
+	);
+
 	// the record is visible where a human reads it: main-list hint + Epic task meta
 	const steeredPlan = {
 		...plan,

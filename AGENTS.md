@@ -365,8 +365,11 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
     `finally`, so a `running` task with no channel (a stale stamp recovered by a later
     session) is a **refusal**, not a silent drop. Steering is information, not authority:
     it cannot touch budgets, the review gate, or acceptance criteria, and it never cancels
-    (Esc does). The conductor protocol spends ~730 chars on it — the anti-coaching sentence
-    is load-bearing, keep it if the bullet is ever re-flowed.
+    (Esc does). The conductor protocol spends ~945 chars on it — the anti-coaching sentence
+    and the relay-provenance sentence are both load-bearing, keep them if the bullet is ever
+    re-flowed. The `/plan` composer caps a note at `NOTE_DRAFT_MAX` (1500 chars): room for a
+    correction with its reason, short of an unplanned mission, and long enough that the
+    human's words do not have to travel through the conductor's voice to reach the worker.
 
 ## Known issues & future direction
 

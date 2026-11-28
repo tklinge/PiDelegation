@@ -182,6 +182,15 @@ Found by running the extension against this repo with itself in charge.
   (~730 chars, ~180 tokens on a ~1.66k-token block — measured, §8.2), whose last
   sentence exists to stop the failure mode this feature invites: coaching a worker every
   turn. `CONDUCTING.md` has the operator half (DESIGN.md §7.5).
+- **The composer cap forced notes through the conductor's voice.** A mid-flight correction
+  with its reason in it does not fit in 400 characters, so the human's realistic move was to
+  ask the conductor to pass it on — and that note arrives labelled `[conductor note]`, which
+  is the one thing the labelling exists to prevent. The composer now caps at `NOTE_DRAFT_MAX`
+  (1500) — a paragraph fits, a mission does not — and the relay path is fixed at the source
+  instead of by growing the UI: a protocol clause and a `steer_worker` guideline require the
+  user's words to be quoted inside a relayed note (`[user says]: …`) rather than flattened
+  into the conductor's own framing (§7.5, AGENTS.md gotcha 20; protocol re-measured at ~6.9k
+  chars / ≈1.7k tokens, the steering bullet ~945).
 - **`handoffGraceMs` was a guess, and nothing in the output could prove it right or wrong.**
   A turn-cap stop asked for a handoff report and waited, but neither the wait nor its outcome
   was recorded, so "is 45s enough for a real model?" had no answer. The worker now times the
