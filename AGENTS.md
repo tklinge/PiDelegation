@@ -195,6 +195,11 @@ bash test/scripts/m4-crash-drill.sh   # kill -9 the whole process group mid-task
 bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill path); the kill is gated to a fresh pacing-sleep window (FATAL outside it — re-run the drill)
 ```
 
+They load the extension by **project discovery** (no `-e`): their scratch repo lives under
+`/tmp`, inside this checkout, so the upward scan always finds the project copy — and any
+`-e` of it (`<dir>` or `<dir>/index.ts`) collides with the scanned dir and pi refuses to
+start (`Tool "start_plan" conflicts with …`, gotcha 12).
+
 ## Operational gotchas (learned the hard way — read before debugging)
 
 1. **Quick dev loop (no LLM):** the load check above loads the extension and
