@@ -18,7 +18,7 @@ import type {
 	ExtensionCommandContext,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { DelegationConfig, OutlookItem, Plan, Task } from "./types.ts";
+import type { DelegationConfig, OutlookItem, Plan, SteerNote, Task } from "./types.ts";
 import { IS_RESUMABLE_TASK, DEFAULT_CONFIG } from "./types.ts";
 import { loadConfig, renderProfileTable, resolveEffectiveBudget } from "./config.ts";
 import {
@@ -32,6 +32,7 @@ import {
 	nextTaskId,
 	normalizeOutlook,
 	openIssuesInReport,
+	handoffLabel,
 	planDir,
 	readLastAssistantText,
 	recoverStalePlans,
@@ -745,6 +746,11 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		}
 
 		ensureTaskDir(plan.id, task.id);
+		// Mid-task steering heads the report as executor metadata, ABOVE the worker's text and
+		// never inside it (§7.5): the report is read in the `/plan` pager — or by hand — with no
+		// plan.json beside it, and whoever reads it alone must be able to tell a course change
+		// the worker chose from one it was told to make. Truncated here, full text in the task.
+		if (result.steerings?.length) reportText = `${steeringHeader(result.steerings)}\n\n${reportText}`;
 		writePrivateFile(reportFile, reportText);
 		// the worker (a separate pi process) creates session.jsonl under its
 		// own umask — tighten it now that the worker is done (best-effort).
@@ -767,6 +773,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			// a cap stop with no report at all: `digest` is the executor's record of
 			// the interruption, not a summary of completed work
 			reportMissing: noReport || undefined,
+			// how long the handoff window actually took (only set when the turn cap fired) —
+			// the measurement that turns handoffGraceMs from a guess into a decision
+			handoffMs: result.handoffMs,
 			reportPath: reportFile,
 			sessionPath: sessionFile,
 			dirtyAfter: postGit?.dirty,
@@ -875,6 +884,29 @@ function profileEchoBlock(plan: Plan): string {
 }
 
 /** Full tool result text for a finished dispatch (what the conductor LLM reads). */
+/**
+ * The one-line record of mid-task steering that heads a task's report.md (§7.5).
+ *
+ * Deliberately visually separate from the worker's own words (a labelled blockquote, first
+ * thing in the file) rather than appended to the body: the body is the worker's claim about
+ * its work, and the point of the note is that something OUTSIDE the worker changed it. Notes
+ * are clipped and capped here because the report is a reading surface; `Task.steerings` keeps
+ * every full note, and the worker's session file keeps the exact framed text it received.
+ */
+function steeringHeader(notes: SteerNote[]): string {
+	const clip = (s: string, n: number) => {
+		const one = s.replace(/\s+/g, " ").trim();
+		return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+	};
+	const shown = notes.slice(0, 4).map((n) => `${n.source}@turn ${n.turnAtSend ?? "?"} “${clip(n.text, 60)}”`);
+	if (notes.length > shown.length) shown.push(`+${notes.length - shown.length} more`);
+	return (
+		`> **Executor note — mid-task steering:** ${notes.length} note(s) reached this worker while it ran: ` +
+		`${shown.join("; ")}. The framing is the executor's, the words are the sender's; full text in plan.json (\`tasks[].steerings\`) ` +
+		`and the framed text the worker saw is in its session file.`
+	);
+}
+
 function formatDispatchResult(plan: Plan, t: Task): string {
 	const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
 	const lines: string[] = [];
@@ -885,6 +917,9 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	if (t.digest) lines.push(`Digest${t.digestDerived ? " (derived — worker omitted `### Digest`)" : ""}:\n${t.digest}`);
 	lines.push(`changed files: ${changedFilesSummary(t)}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
+	// the handoff window's measured cost, when the turn cap fired (§5.2)
+	const handoff = handoffLabel(t.handoffMs, t.reportMissing);
+	if (handoff) lines.push(handoff);
 	if (t.verifies) lines.push(`verifies: ${t.verifies} — this task's job was to check that task's work, not to fix it`);
 	// who talked to the worker mid-flight, and when — the record distinguishes "it did this
 	// on its own" from "someone told it to at turn N" (§7.5)
@@ -2197,6 +2232,7 @@ function emitTaskOutcome(ctx: ExtensionCommandContext, plan: Plan, doneTask: Tas
 	];
 	if (doneTask.overBudget) lines.push("   ⚠ over budget: finished with valid report above the hard ceiling");
 	if (doneTask.overTurns) lines.push("   ⚠ over turns: finished with valid handoff report at the turn cap");
+	if (handoffLabel(doneTask.handoffMs, doneTask.reportMissing)) lines.push(`   ${handoffLabel(doneTask.handoffMs, doneTask.reportMissing)}`);
 	if (doneTask.digestDerived) lines.push("   ⚠ digest derived (worker omitted `### Digest`)");
 	lines.push(`   report: ${doneTask.reportPath}`);
 	lines.push(`   session: ${doneTask.sessionPath}`);

@@ -442,6 +442,15 @@ Guards (all configurable):
   budget (turns are counted per dispatch); a stop with **no report at all** (no final text)
   is `failed` + `max_turns`; a stop with text but **no report format** is `done` +
   `overTurns` + **`reportMissing: true`** — see §6.2.
+  **The window is timed.** `runWorker` records `handoffMs` — wall-clock ms between the handoff
+  request and the run settling — and it is saved on the task and rendered by one shared
+  formatter (`handoffLabel`) in the dispatch result, the completion line and `final-report.md`
+  (`handoff report after 12.3s` / `handoff window 45.0s with no report`). It exists because
+  `handoffGraceMs` was picked by guess: reading these values across runs is what turns 45s
+  into a decision. Interpretation — a value at the window's ceiling *with* `reportMissing`
+  means the window was never the binding constraint (the model was not going to produce a
+  report at all, so more seconds would not have helped); a value well below it means the
+  window has slack and could shrink.
 - **`reportMissing` — the "done but interrupted" case:** cut off at a cap with no report
   format, the worker's last words (e.g. "Now I'll make the edits. Batch 1: …") used to
   travel as the digest under a `✓ done` header, which is how a conductor came to believe
@@ -570,6 +579,16 @@ in `plan_status` and the dispatch result (`steered ×2`), in the `/plan` task me
 stays distinguishable from "someone told it to at turn 12". The task record is written when
 the task settles, so notes are durable from that point; notes from a crashed run live in
 the task's own session file.
+
+**And it heads the task's `report.md`.** When a task was steered, the report file starts with
+one executor-labelled blockquote — `> **Executor note — mid-task steering:** 2 note(s)
+reached this worker while it ran: conductor@turn 12 "…"; operator@turn 31 "…"` — placed
+ABOVE the worker's text and never inside it. The reason is the reading surface: `report.md`
+is what the `/plan` pager shows and what a human opens by hand with no `plan.json` beside it,
+and the body is the worker's own claim about its work — a course change imposed from outside
+must not be able to hide in it. Notes are clipped (60 chars) and capped (4, then `+N more`)
+because this is a reading line; the full text stays in `Task.steerings`, and the exact framed
+bytes the worker received stay in its session file.
 
 ## 8. Conductor interface
 

@@ -613,6 +613,7 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
 			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
 			t.reportMissing ? "⚠ no-report (cut off)" : null, // cap stop with no report at all
+			handoffLabel(t.handoffMs, t.reportMissing),
 			t.verifies ? `verifies ${t.verifies}` : null,
 			verifiedBy.get(t.id)?.length ? `verified by ${verifiedBy.get(t.id)?.join(", ")}` : null,
 			t.steerings?.length ? `steered ×${t.steerings.length} (${t.steerings.map((n) => `${n.source}@t${n.turnAtSend ?? "?"}`).join(", ")})` : null,			// content-based delta, qualified when the baseline was already dirty
@@ -655,6 +656,20 @@ function durationLabel(t: Task): string | null {
 	if (s < 60) return `${s}s`;
 	const m = Math.floor(s / 60);
 	return `${m}m${s % 60}s`;
+}
+
+/**
+ * What the turn-cap handoff window actually cost (§5.2), for any surface that shows a
+ * capped task: `handoff report after 12.3s` when one arrived, `handoff window 45.0s with no
+ * report` when the window ran out. Null unless the cap fired. Reading the pair across runs
+ * is how `handoffGraceMs` stops being a guess: values near the ceiling alongside
+ * `reportMissing` mean the window was never the binding constraint; values well under it
+ * mean there is slack.
+ */
+export function handoffLabel(ms?: number, reportMissing?: boolean): string | null {
+	if (ms == null || !Number.isFinite(ms) || ms < 0) return null;
+	const s = `${(ms / 1000).toFixed(1)}s`;
+	return reportMissing ? `handoff window ${s} with no report` : `handoff report after ${s}`;
 }
 
 /**

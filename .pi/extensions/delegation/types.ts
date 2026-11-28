@@ -73,6 +73,15 @@ export interface Task {
 	 * record, not a summary of completed work (DESIGN.md §6.2).
 	 */
 	reportMissing?: boolean;
+	/**
+	 * Wall-clock ms between the turn-cap handoff request and the run settling (§5.2).
+	 * Present only when the cap fired. This is the evidence `handoffGraceMs` was chosen
+	 * without: how long a real model actually needs to write a handoff report. A value at
+	 * the window's ceiling alongside `reportMissing` means the window was not the binding
+	 * constraint (the model was not going to produce a report at all) — a value well below
+	 * it means the window has slack.
+	 */
+	handoffMs?: number;
 	/** ≤ digestCapBytes, plus a short "[truncated: N bytes removed]" marker when capped. From report `### Digest` (or derived — see digestDerived). */
 	digest?: string;
 	/** True when the executor had to fall back (worker omitted `### Digest`). */

@@ -358,7 +358,10 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
     N]` + a line saying criteria and budgets are unchanged) and record it on the task
     (`Task.steerings`) — worker output is untrusted text, so the input boundary stays
     visible in the transcript and `final-report.md` can distinguish "it did that itself"
-    from "it was told at turn N" (DESIGN.md §7.5). The registration is revoked in the run's
+    from "it was told at turn N" (DESIGN.md §7.5). The task's own `report.md` is headed with
+    an `Executor note — mid-task steering` line ABOVE the worker's text for the same reason:
+    the report is read alone (the `/plan` pager, or by hand), and the body is the worker's
+    claim about its work — keep the metadata out of the body, never inside it. The registration is revoked in the run's
     `finally`, so a `running` task with no channel (a stale stamp recovered by a later
     session) is a **refusal**, not a silent drop. Steering is information, not authority:
     it cannot touch budgets, the review gate, or acceptance criteria, and it never cancels

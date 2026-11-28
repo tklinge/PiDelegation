@@ -4133,7 +4133,10 @@ section("steer-while-running");
 			turns: 4,
 			usage,
 			peakContextTokens: 4000,
-			failureReason: null,
+			// a cap-stop that DID write its handoff: exercises the measured-window surface
+			// (handoffLabel) on the result line and the task record, alongside steering
+			failureReason: "max_turns",
+			handoffMs: 12_345,
 			stderrTail: "",
 			steerings: [{ at: new Date().toISOString(), source: "conductor", text: captured.text, turnAtSend: 2 }],
 		};
@@ -4178,6 +4181,23 @@ section("steer-while-running");
 		"steer-landed-in-the-task-record",
 		readPlan(sId).tasks[0].steerings?.length === 1 && readPlan(sId).tasks[0].steerings[0].source === "conductor" && readPlan(sId).tasks[0].steerings[0].turnAtSend === 2,
 		JSON.stringify(readPlan(sId).tasks[0].steerings),
+	);
+	// the measured handoff window reaches the task record, the result line, and the report file
+	check("steer-run-carries-handoff-ms", readPlan(sId).tasks[0].handoffMs === 12_345, String(readPlan(sId).tasks[0].handoffMs));
+	check(
+		"handoff-window-renders-in-the-result",
+		doneRes.content[0].text.includes("handoff report after 12.3s"),
+		doneRes.content[0].text.split("\n").find((l) => l.includes("handoff")) ?? "(no handoff line)",
+	);
+	// and the report heads with the steering record, ABOVE the worker's own text (§7.5)
+	const steerReport = fs.readFileSync(readPlan(sId).tasks[0].reportPath, "utf8");
+	check(
+		"report-heads-with-the-steering-record",
+		steerReport.startsWith("> **Executor note — mid-task steering:**") &&
+			steerReport.includes("conductor@turn 2") &&
+			steerReport.includes("do not trust its green") &&
+			steerReport.indexOf("Executor note") < steerReport.indexOf("### Digest"),
+		`${steerReport.split("\n")[0].slice(0, 110)}…`,
 	);
 	const sPs = await tools.plan_status.execute("tsteerps", {}, new AbortController().signal, () => {}, sCtx);
 	check("steer-shown-in-plan-status", sPs.content[0].text.includes("steered ×1"), sPs.content[0].text.split("\n").find((l) => l.includes("t1")) ?? "(no line)");

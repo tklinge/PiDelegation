@@ -182,6 +182,25 @@ Found by running the extension against this repo with itself in charge.
   (~730 chars, ~180 tokens on a ~1.66k-token block — measured, §8.2), whose last
   sentence exists to stop the failure mode this feature invites: coaching a worker every
   turn. `CONDUCTING.md` has the operator half (DESIGN.md §7.5).
+- **`handoffGraceMs` was a guess, and nothing in the output could prove it right or wrong.**
+  A turn-cap stop asked for a handoff report and waited, but neither the wait nor its outcome
+  was recorded, so "is 45s enough for a real model?" had no answer. The worker now times the
+  window (`handoffMs`: handoff request → run settled) and one shared formatter (`handoffLabel`)
+  prints it wherever a capped task is shown — dispatch result, completion line, `final-report.md`
+  — as `handoff report after 12.3s` or `handoff window 45.0s with no report`. Read across runs
+  it separates the two failure modes the old output conflated: a value at the ceiling **with**
+  `reportMissing` means more seconds would not have helped (the model was not going to write a
+  report); a value well under it means the window has slack and could shrink (§5.2,
+  CONDUCTING.md playbook).
+- **A steered task's own report said nothing about being steered.** The notes were in
+  `plan.json`, `plan_status` and `final-report.md`, but `report.md` — the file the `/plan`
+  pager shows and the one a human opens by hand, with no `plan.json` beside it — read as if
+  every course change had been the worker's idea. It now opens with one executor-labelled
+  line (`> **Executor note — mid-task steering:** 2 note(s) reached this worker while it ran:
+  conductor@turn 12 "…"; operator@turn 31 "…"`), deliberately ABOVE the body and never inside
+  it: the body is the worker's claim about its work, and the whole point of the labels is that
+  input from outside is visible (§7.5).
+
 - **The gate could hash a file the human never sees** (found re-reading the item-7 flag).
   `reviewDocAbs()` fell back to the plan-dir mirror when the repo doc of record was missing,
   and **both** readers resolve through it — the gate's `reviewDriftCheck` *and*

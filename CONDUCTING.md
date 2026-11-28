@@ -120,7 +120,9 @@ news is worth a round-trip *now*: you spotted a doomed approach in the live view
 constraint turned out to be different, or the scope of the running task just got smaller.
 It is not a chat channel — a note arrives labelled `[conductor note, turn N]`, says it
 changes neither the acceptance criteria nor the budgets, and is recorded on the task
-(`steered ×N` in `plan_status`, sources and turn numbers in `final-report.md`).
+(`steered ×N` in `plan_status`, sources and turn numbers in `final-report.md`, and the task's
+`report.md` opens with an `Executor note — mid-task steering` line above the worker's text,
+so the fact is visible even to someone reading that file alone).
 
 - **One note, one reason.** Say the thing and stop. A worker reading a note every turn does
   less work and its transcript stops being evidence of what it could do unaided — which is
@@ -141,7 +143,7 @@ changes neither the acceptance criteria nor the budgets, and is recorded on the 
 |---|---|---|
 | `✗ failed (context_budget_exceeded)` | hit the hard ceiling, partial report | re-dispatch with `contextBudgetTokens` **+50–100k** AND a narrower mission — never the same budget unchanged; resume only if its exploration was good |
 | `✓ done (over budget)` | finished above the ceiling | accept, or resume for the last mile with a bigger ceiling |
-| `✓ done (over turns)` | cap reached, handoff attempted | if `⚠ NO REPORT` → no conclusion: check `git diff`, then resume (fresh turn budget) or re-dispatch narrower. `no report: interrupted at turn N of M` in the digest is the executor's record, not the worker's claim |
+| `✓ done (over turns)` | cap reached, handoff attempted | the result also prints `handoff report after 12.3s` — that number is the window's measured cost, not decoration: near the ceiling means the grace is too short (or pointless, if paired with NO REPORT), well under it means 45s has slack. If `⚠ NO REPORT` → no conclusion: check `git diff`, then resume (fresh turn budget) or re-dispatch narrower. `no report: interrupted at turn N of M` in the digest is the executor's record, not the worker's claim |
 | `Digest (derived — worker omitted ### Digest)` | it stopped without writing the format | treat as unverified; check the report file on disk |
 | `changed files: none` with a dirty tree | this task genuinely changed nothing (or the delta is `unknown`) | read the report; verify with git |
 | `✗ failed (loop_detected)` | ≥5 identical consecutive tool calls | the mission let it wander: sharpen the target and the stop condition |

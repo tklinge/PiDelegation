@@ -733,6 +733,13 @@ section("12. two-tier-context-watchdog");
 			lines.some((l) => l.startsWith("✗ turn budget")),
 		`reason=${r.failureReason} steered=${t.steered.length} final=${JSON.stringify(r.finalText)} turns=${r.turns} exit=${r.exitCode} lines=${JSON.stringify(lines)}`,
 	);
+	// the handoff window is now TIMED, not assumed — this is the number handoffGraceMs should
+	// eventually be set from (DESIGN.md §5.2), so it must exist whenever the cap fired
+	check(
+		"turn-watchdog-handoff-window-measured",
+		typeof r.handoffMs === "number" && r.handoffMs >= 0 && r.handoffMs < 30_000,
+		`handoffMs=${r.handoffMs}`,
+	);
 }
 
 // 12j. turn watchdog — hard cap with no assistant text → failed path (graceful finish is index-level)
@@ -1307,6 +1314,7 @@ section("17. steer-channel");
 	// a run nobody steers carries no steerings field at all
 	const clean = await runWorker({ ...base, transport: new FakeTransport([{ type: "turn", turns: 1, finalText: "### Digest\n- ok", usage: usage(500) }]) });
 	check("steer-absent-when-unsteered", clean.steerings === undefined, JSON.stringify(clean.steerings));
+	check("handoff-window-unset-when-cap-never-fired", clean.handoffMs === undefined, String(clean.handoffMs));
 }
 
 const failures = check.failures;

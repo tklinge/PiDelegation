@@ -572,6 +572,11 @@ export interface WorkerResult {
 	failureReason: FailureReason;
 	/** Notes steered in mid-task (§7.5), in delivery order; undefined when unsteered. */
 	steerings?: SteerNote[];
+	/**
+	 * Ms between the turn-cap handoff request and the run settling (§5.2) — set only when the
+	 * cap fired, so `handoffGraceMs` can be calibrated on measured values instead of guesses.
+	 */
+	handoffMs?: number;
 	stderrTail: string;
 	sessionId?: string;
 }
@@ -629,6 +634,8 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	// set once the worker's final text contains the report format's digest heading —
 	// used only to decide whether to warn about an expired handoff window
 	const guardEmittedRef = { reportSeen: false };
+	/** Set when the turn cap asked for a handoff, so the settle can time the window (§5.2). */
+	let handoffRequestedAt: number | null = null;
 
 	const emit = (line: string) => {
 		const now = Date.now();
@@ -720,10 +727,13 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 			return;
 		}
 		emit(`✗ turn budget ${cfg.maxTurns} reached — handoff requested; waiting up to ${Math.round(grace / 1000)}s for the report`);
+		// measured, not assumed: whether handoffGraceMs is generous or stingy is a fact about
+		// real models, and the only way to learn it is to time the window every time it fires.
+		handoffRequestedAt = Date.now();
 		transport.abort({ graceMs: grace, sendAbortCommand: false });
-		setTimeout(() => {
-			if (!guardEmittedRef.reportSeen) emit(`⚠ handoff window expired (${Math.round(grace / 1000)}s) — no report from the worker; using the interrupted-run record`);
-		}, Math.max(0, grace - 3_000)).unref?.();
+			setTimeout(() => {
+				if (!guardEmittedRef.reportSeen) emit(`⚠ handoff window expired (${Math.round(grace / 1000)}s) — no report from the worker; using the interrupted-run record`);
+			}, Math.max(0, grace - 3_000)).unref?.();
 	};
 
 	const onSignal = () => {
@@ -852,6 +862,7 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	}
 	result.finalText = lastAssistantText;
 	result.steerings = injected.length ? injected : undefined;
+	if (handoffRequestedAt) result.handoffMs = Date.now() - handoffRequestedAt;
 	opts.onSteerable?.(null); // the channel closes with the run — never steer a dead worker
 	return result;
 }
