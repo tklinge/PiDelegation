@@ -192,7 +192,9 @@ Found by running the extension against this repo with itself in charge.
   user's words to be quoted inside a relayed note (`[user says]: …`) rather than flattened
   into the conductor's own framing (§7.5, AGENTS.md → "Mid-task steering goes through the worker's stdin";
   the whole injected protocol block re-measured at ~6.9k chars / ≈1.7k tokens, and the single
-  steering bullet alone at ~945 chars — two different measurements, not two accounts of one).
+  steering bullet alone at ~945 chars — two different measurements, not two accounts of one)
+  [this figure is superseded — see the 2026-11-29 entry, which cites the table-independent
+  body length; the table-substituted number drifts with profile descriptions]
 - **`handoffGraceMs` was a guess, and nothing in the output could prove it right or wrong.**
   A turn-cap stop asked for a handoff report and waited, but neither the wait nor its outcome
   was recorded, so "is 45s enough for a real model?" had no answer. The worker now times the
