@@ -1376,13 +1376,13 @@ function registerTools(pi: ExtensionAPI): void {
 			resumeTaskId: Type.Optional(
 				Type.String({
 					description:
-						'Resume a failed/interrupted/cancelled task, or a done task that finished over budget or with reportMissing (e.g. "t2"), with its worker session — the worker remembers its own prior work, so RESUME when that context is what you need; re-run fresh (no resumeTaskId) when the MISSION was wrong',
+						'Resume a task with its own worker session (it remembers its prior work). Two uses. (a) RECOVERY: a failed/interrupted/cancelled task, or a done one that finished over budget or with reportMissing (e.g. "t2"). (b) INQUIRY: a done task whose report is thin — ask it for the exact command it ran or the line it read; retrieval works, but do not ask it to justify a judgment call, it will retrofit one. RESUME when its context is what you need; re-run fresh (no resumeTaskId) when the MISSION was wrong',
 				}),
 			),
 			verifies: Type.Optional(
 				Type.String({
 					description:
-						'Task id whose work this task independently verifies (e.g. "t7"). A convention, not an engine mode: the verifier does NOT fix — it reads the plan\'s cumulative.diff, runs the repo\'s own gate commands, and reports; the task is recorded with verifies: "t7" so /plan, plan_status and final-report show "t7 verified by <this id>".',
+						'Task id whose work this task independently verifies (e.g. "t7"). A convention, not an engine mode: the verifier does NOT fix — it reads the plan\'s cumulative.diff and applies whatever criteria you name in the mission (repo gate commands, a scored rubric with a pass threshold, a reading-lens review), then reports; the task is recorded with verifies: "t7" so /plan, plan_status and final-report show "t7 verified by <this id>".',
 				}),
 			),
 			contextBudgetTokens: Type.Optional(
@@ -2043,9 +2043,9 @@ function registerTools(pi: ExtensionAPI): void {
 		name: "dispatch_scout",
 		label: "Dispatch Scout",
 		description:
-			"One-off scout worker: runs a single self-contained research mission in a SCRATCH plan (never the active plan) and returns status + digest + report path. No plan required; works with an active plan. Advisory result — distinct from dispatch_task, which dispatches into the active plan.",
+			"One-off scout worker: runs a single self-contained research mission in a SCRATCH plan (never the active plan) and returns status + digest + report path. Use it for anything whose RESULT later work should read while nothing changes: a lookup, a repo-wide audit or inventory, a feasibility probe, a blast-radius check before a risky change. No plan required; works with an active plan. Advisory result — distinct from dispatch_task, which dispatches into the active plan.",
 		promptSnippet: "Run a one-off scout worker (no plan needed)",
-		promptGuidelines: ["Use dispatch_scout for quick, self-contained research that should not touch the active plan (e.g. 'how does repo X do Y')."],
+		promptGuidelines: ["Use dispatch_scout for self-contained research that must not touch the active plan: a lookup ('how does repo X do Y'), a repo-wide audit or inventory, a feasibility probe, or a blast-radius check before a risky change. Its report is advisory — put its path in the later missions that need it."],
 		parameters: Type.Object({
 			mission: Type.String({ description: "Self-contained mission: exact question, paths to inspect, what to report" }),
 			title: Type.Optional(Type.String({ description: "Short title (default: first words of the mission)" })),

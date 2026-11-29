@@ -76,8 +76,12 @@ work around it. Uninstall: `rm ~/.pi/agent/extensions/delegation`.
   suite's fake-`HOME`/stub setup. Tests set a fake `process.env.HOME` *before*
   importing to isolate `~/.pi/plans`.
   Follow these patterns when adding tests (see `test/guards.test.mjs` header).
-- **Workers never commit.** The conductor commits standalone work as
-  `plan <id> t<n>: <title>`.
+- **Workers never commit** — they share the conductor's working tree, so their commits
+  would interleave and be unattributable. The conductor commits as
+  `plan <id> t<n>: <title>`, preferably one commit per task rather than one at the end (a
+  defect is bisectable only if the work is separable). Granting a worker commit rights
+  needs its own tree first (`DESIGN.md §13` per-task worktrees — which also reopens
+  `taskFileDelta` and `cumulative.diff`, both built on one shared tree).
 - **File edits: use the `edit`/`write` tools only.** Never patch files via
   bash heredocs, `sed -i`, `perl -i`, or python scripts — shell-based surgery
   has previously destroyed a plan's worth of work and was partially

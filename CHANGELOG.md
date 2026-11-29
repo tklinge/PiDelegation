@@ -241,3 +241,53 @@ Found by running the extension against this repo with itself in charge.
   inside pi, so a test harness (or an SDK embedder) spawned *itself* as the
   worker — `test/tools.test.mjs` fork-bombed this way. The fast path now
   requires a path inside `@earendil-works/pi-coding-agent`, else `pi` on PATH.
+
+### Conductor protocol and tool descriptions (2026-11-29)
+
+Prose-only changes from a self-audit of a 10-task plan, which asked what the
+injected guidance was steering the conductor toward and found four phrasings
+that narrowed correct behavior. No logic, no schema change.
+
+- **"your own context is disposable" was false**, and its falsity was the point:
+  pi persists both transcripts (the conductor's session file, and each worker's
+  `session.jsonl`, which is what a resume replays), so nothing is lost — the real
+  cost is re-deriving state you did not write down. Reworded to say that, and
+  paired with a **new `Multi-site invariants` bullet**: when N sites must change
+  together (a rename plus its goal strings and lock paths, a renumbering plus its
+  inbound references), the set belongs on disk — plan doc or mission — because
+  workers cannot see the conductor's reasoning and nobody owns the set until it is
+  named. Also states that a done task is not closed, and that renames/numbering
+  should be sequenced before prose passes. This is the root cause of the run's only
+  escaped defect (three comments citing §7.5 for the verify convention, §7.4).
+- **"do trivial, cross-cutting, or verification work directly" pushed the wrong
+  way on its middle term.** Work spanning many files is expensive *in conductor
+  context* (read every site) and cheap for a worker, so "it touches many files"
+  is an argument for dispatching; "how should this be divided" is the conductor's
+  call. The gate sentence it displaced is restored verbatim — the gate gates start
+  time, never direct work. Rule 3 now gives a concrete test: if editing it yourself
+  means reading more than a screenful, dispatch it.
+- **`resumeTaskId` was described as failure recovery only**, so its second use was
+  invisible: interrogating a *successful* worker for the command it ran or the line
+  it read, instead of the conductor re-reading that file in its own context. Added,
+  with the limit stated — retrieval works, but asking a model to justify its own
+  past judgment produces a retrofit.
+- **`verifies:` was defined as "runs the repo's own gate commands"** — code-shaped,
+  which made rubric-shaped review unimaginable. Now: applies whatever criteria the
+  mission names (gate commands, a scored rubric with a pass threshold, a
+  reading-lens review).
+- **`dispatch_scout` was framed as "quick lookups"**, which excluded the case that
+  mattered: an audit or inventory whose report later tasks should read while
+  nothing changes. Description and `promptGuidelines` broadened; the protocol now
+  says to carry its report path into following missions.
+- **Commit guidance said *whether*, not *when*.** Now states the preference for
+  one commit per task (a defect is bisectable only if the work is separable) and
+  why workers never commit — they share the conductor's working tree, so their
+  commits would interleave and be unattributable. That reason is also the stated
+  precondition for ever granting a worker commit rights (§13, per-task worktrees).
+- **Protocol size, re-measured and made citable.** Body: **7542 chars** (was
+  6275); the 4-profile example table adds 1065, giving **8609 chars ≈ 2.15k
+  tokens**. Net **+1267 chars (+~320 tokens/request)** — above this file's own
+  "roughly neutral" target, disclosed rather than rounded away; the additions buy
+  two failures this run actually paid for. The figure is now cited as the body
+  length, because the table-substituted number moves whenever someone rewords a
+  profile description (§8.2).

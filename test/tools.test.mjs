@@ -387,7 +387,12 @@ let planId;
 	{
 		const desc = tools.dispatch_task.parameters?.properties?.resumeTaskId?.description ?? "";
 		check(
-			"dispatch-resume-desc-overbudget", desc.includes("failed/interrupted/cancelled") && /done task that finished over budget/.test(desc),
+			"resume-desc-covers-overbudget-and-inquiry",
+			// the point is that the description teaches BOTH uses: recovery (incl. the
+			// non-obvious done-but-over-budget case) and inquiry into a done task's evidence.
+			// Drop either clause and this fails, so the affordance cannot silently vanish.
+			desc.includes("failed/interrupted/cancelled") && /done one that finished over budget/.test(desc) &&
+				desc.includes("reportMissing") && desc.includes("(a) RECOVERY") && desc.includes("(b) INQUIRY"),
 			desc,
 		);
 	}

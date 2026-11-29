@@ -1202,7 +1202,10 @@ export interface TaskFileDelta {
  * answers "which paths became dirty", which silently reports **nothing** for a
  * file that was already dirty when the task started and got rewritten by it —
  * and because "workers never commit" is the rule, a dirty baseline is the normal
- * state, not an edge case. This compares *content*:
+ * state, not an edge case. (That premise is load-bearing: a per-worker git worktree
+ * would start every task clean and make this content-hashing unnecessary — but it
+ * would also invalidate `cumulative.diff`, which diffs one baseline sha in one tree;
+ * see DESIGN.md §13 and CONDUCTING.md "Commit discipline".) This compares *content*:
  *
  * - dirty only in `post` → touched (the task made it dirty);
  * - dirty in both, bytes differ → touched + alsoTouchedBefore;

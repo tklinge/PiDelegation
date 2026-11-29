@@ -19,8 +19,12 @@ A pi extension for **conductor-driven, serial subagent delegation** optimized fo
    > global default. A profile can carry its own budget; legacy `contextWarnTokens` configs
    are silently ignored (unknown key).
 2. **Keep the conductor's context small.** The main session (the conductor) sees only
-   ~1.5KB digests per task, never worker transcripts. Plan truth lives on disk, so the
-   conductor context is disposable (compactable, even replaceable by a new session).
+   ~1.5KB digests per task, never worker transcripts. Plan truth lives on disk, so a
+   compacted — or entirely new — conductor session can still continue the plan. What does
+   *not* survive is reasoning that was never written down: the sessions are persisted and
+   resumable, so nothing is lost, but re-deriving it costs what was already paid, and a
+   worker can never read it at all. Hence the discipline the protocol asks for: knowledge a
+   later task needs belongs in the plan doc, a mission, or a report path.
 3. **Reactive planning, no upfront DAG.** The conductor writes one mission at a time,
    after seeing every prior report. A soft "outlook" list provides progress insight
    (`n done / m planned`) and re-briefing, but is advisory, not a contract.
@@ -638,15 +642,19 @@ While a plan is active, the extension ensures one persistent custom message
 re-injected if compaction removes it (checked in `before_agent_start`).
 
 **Size (measured, not estimated — this text rides every request of an active plan):**
-~5.1k chars before the Operating-discipline and steering bullets, **~6.9k chars with
-both**, with a 4-profile table substituted (≈1.28k → ≈1.7k tokens at 4 chars/token; the
-real tokenizer counts near that). The **Operating discipline** bullet added ~1.15k chars
+**7542 chars of protocol body**; a substituted profile table adds 1065, so the
+4-profile example renders **8609 chars ≈ 2.15k tokens** at 4 chars/token (the real
+tokenizer counts near that). Cite the **body** figure: the table-substituted number
+moves whenever a profile description is reworded, which is how a size claim goes stale
+without anyone touching the protocol. Body was 6275 chars before the
+multi-site-invariant and execution-discretion rewrites (§8.2, "Conductor protocol and
+tool descriptions", CHANGELOG 2026-11-29) — a **+1267-char (+~320 token/request)
+increase, accepted against two failures it prevents** rather than presented as free.
+The **Operating discipline** bullet accounts for ~1.15k chars
 (~290 tokens) — justified only because each line prevents a failure mode observed in real
 local-model runs (defaults accepted blindly, a `done (over turns)` digest believed, an
 attach-budget rejection, doc-vs-id drift after a Tier-1 change). The **Mid-task steering**
-bullet adds ~945 chars (~240 tokens): unlike the sizing guidance it names a capability the
-conductor otherwise cannot discover — a correction it is holding is worth a round-trip now,
-not a re-dispatch later — and its last sentences are the counterweights, telling the
+bullet adds ~945 chars (~240 tokens) — re-verified unchanged by that rewrite; unlike the sizing guidance it names a capability the conductor otherwise cannot discover — a correction it is holding is worth a round-trip now, not a re-dispatch later — and its last sentences are the counterweights, telling the
 conductor when NOT to use it and how to relay a user's words without claiming them (the
 labels exist to make input from outside visible; a relay that flattens `[operator note]`
 into `[conductor note]` defeats them from the other side). Full operator detail
@@ -683,8 +691,10 @@ build `conductorProtocolText()` with a substituted profile table and divide by 4
 - After each dispatch result, decide: dispatch next / `set_outlook` when reality
   diverges / ask the user / `complete_plan`.
 - Never do *planned* work yourself — a dispatched mission's work belongs to the
-  worker (you may read files and run checks to *verify*). Trivial or off-plan work —
-  a one-line edit, a quick lookup — may be handled directly.
+  worker (you may read files and run checks to *verify*). Trivial or off-plan work may be
+  handled directly, with one test: if doing it yourself means reading more than a screenful,
+  dispatch it and put what you learned into the mission. "It touches many files" is an
+  argument for dispatching, not for doing it in conductor context.
 - Weigh user messages at every decision point: substantial direction folds into the
   next mission or outlook; trivial or off-plan asks may be handled directly.
 - On failure: re-run fresh (sharpen the mission), resume via `resumeTaskId`,
@@ -798,7 +808,9 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
 
 ## 10. Git policy
 
-- **No auto-commit. Workers never commit** (worker protocol + mission requirement).
+- **No auto-commit. Workers never commit** (worker protocol + mission requirement) —
+  the reason is mechanical, not disciplinary: workers share the conductor's working tree,
+  so their commits would interleave with the conductor's and be unattributable.
 - The executor records, per task: `preSha`, post-task `git status --porcelain` summary,
   `changedFiles`, and a short diffstat — standardized "what did this task do" bookkeeping,
   fully recoverable after interruption. Non-git repo → fields omitted, plan still works.
@@ -818,9 +830,11 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   the overlay instead of a bare `none`. If hashing is ever unavailable the delta degrades to
   path presence and stamps itself `changedFilesUnverified`.
 - **The conductor decides commits** (it has normal bash): commit when a task's work
-  stands alone; leave WIP dirty. The next dispatch's WORKING STATE preamble tells the
-  next worker about uncommitted changes, so dirty trees are a supported, communicated
-  condition — never a silent one.
+  stands alone; leave WIP dirty. Prefer **one commit per task** over one at the end — a
+  defect is bisectable only if the work is separable — and checkpoint before any task that
+  renames or renumbers text other tasks touched. The next dispatch's WORKING STATE preamble
+  tells the next worker about uncommitted changes, so dirty trees are a supported,
+  communicated condition — never a silent one.
 - Suggested commit message convention (conductor prompt): `plan <id> t<n>: <title>`.
 - Reports/sessions/plan.json live in `~/.pi/plans/` — **never inside the repo**.
 
@@ -989,7 +1003,11 @@ overrides follow: param > profile > global.
   designed or stubbed in the current scope.
 - **v2 (only if warranted by real use):** parallel dispatch (ready-set
   scheduling; outlook gains optional `dependsOn`) — the serial core doesn't
-  change; per-task git worktrees; auto-compaction of the conductor when its
+  change; per-task git worktrees (carrying a dependency worth naming before anyone starts:
+  `worker.ts`'s per-task delta is content-hashed *because* a dirty shared baseline is the
+  normal case, and `cumulative.diff` is computed against one baseline sha in one tree — a
+  tree per worker reopens both, plus who is allowed to commit; see `CONDUCTING.md`, "Commit
+  discipline"); auto-compaction of the conductor when its
   context crosses a threshold (safe: truth is on disk); keep the conductor
   context lean (complement to the KV re-prefill issue, §12.5); plan telemetry
   export (CSV/JSONL) for run analysis.

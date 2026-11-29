@@ -101,6 +101,17 @@ a mission whose success condition is a *judgement*, not an edit. If the verifier
 a defect, dispatch a fix task; do not fix it yourself unless it is a one-liner (then note
 it in the outlook).
 
+**Name the criteria, and consider two verifiers.** `verifies` does not mean "run the tests";
+it means "apply what this mission names". A gate command proves nothing about a deliverable
+the gate cannot see — renamed identifiers still compile, rewritten comments still lint, prose
+quality is invisible to `npm run check`. For those, put a rubric in the mission: what to
+sample, what counts as a pass per site, and a threshold that fails the task. Two independent
+verifiers with different lenses beat one thorough one — e.g. a *cold reader* (does every
+changed sentence explain itself to someone with no project history?) and a *maintainer* (does
+each claim still match the code?). In the run this guidance came from, the two lenses found
+different defects, and the maintainer-lens one found the bug no test could: three comments
+citing §7.5 for a convention that lives in §7.4.
+
 Before `complete_plan`: read the cumulative diff yourself (`git diff <plan baseline>`),
 run the gate, and resolve or explicitly defer **every** task's `Needs Decision` item —
 `complete_plan` aggregates them, so a skipped one is visible in the final report.
@@ -174,6 +185,57 @@ approval re-arms the gate at the next dispatch. Consequences:
 - A resubmit re-arms the gate on the doc's **new** hash; approving binds the bytes that
   exist at approval time. Formatting-only repair of an approved doc still needs a
   resubmit + re-approval — that is intended, not a papercut to work around.
+- It is also the durable home for **things only you currently know**. Your context is
+  persisted and resumable (pi keeps your session file and each worker's), so nothing is
+  lost — but re-deriving it costs what you already paid, and a worker can never read it at
+  all. Anything a *later* task must know belongs in the doc, in that item's `mission`, or in
+  a report path you hand forward.
+
+## Sequencing and multi-site invariants
+
+A **multi-site invariant** is a set of locations that must move together: a file rename plus
+the paths and goal strings inside it, a section renumbering plus every inbound `§` reference,
+a config key plus its docs and its test fixture. The failure mode is not that a worker is
+lazy — it is that each task is locally correct and the *set* is nobody's job, so N correct
+edits compose into one wrong result. That is how this repo acquired a comment citing the
+wrong section number: the renumbering task and the comment-rewriting task were both right.
+
+What to do when you discover one:
+
+1. **Write the set down where a worker can read it** — the plan doc, or the mission text of
+   the item that owns it. Enumerate the sites; do not describe the category.
+2. **Give the set one owner.** Either one task changes all of it, or a task changes it and a
+   later sweep task verifies completeness with the exact grep. Splitting it across tasks with
+   no verifier is how pieces go missing.
+3. **Sequence to avoid it.** Settle names, numbering and shared conventions *before* the
+   passes that write prose against them. A rename that lands at t7 means t2–t6 each wrote
+   text that had to be rewritten; the doc you are paying to polish twice is the cost of the
+   ordering.
+4. **A done task is not closed.** When a later task invalidates a fact an earlier one relied
+   on, re-run or resume that earlier task instead of repairing its output in three places
+   yourself — a repair you do in conductor context is invisible to the next worker, and it
+   leaves the earlier task's report describing work the tree no longer contains.
+
+Related: `dispatch_scout` is the cheap way to *find* these before committing to an order — a
+blast-radius or cross-reference audit is exactly an inventory-shaped scout mission, and its
+report lands on disk where later missions can cite it.
+
+## Commit discipline
+
+Commits are the conductor's job and its decision. Two rules of thumb:
+
+- **One commit per task beats one at the end.** When a defect turns up in task 4's work,
+  bisecting and reverting both require that task's work to be separable. A single tidy
+  22-file commit is easy to read and impossible to attribute.
+- **Checkpoint before any task that renames or renumbers** text other tasks have touched. If
+  it goes wrong, you want a tree to return to that is not the one it broke.
+
+Workers never commit, and the reason is mechanical rather than disciplinary: they share your
+working tree, so their commits would interleave with yours and be unattributable. Any future
+design that gives a worker commit rights needs its own tree first (`DESIGN.md §13`, per-task
+worktrees) — and note that such a design also reopens the per-task-delta story, because
+`worker.ts` treats a dirty baseline as normal (which is why the delta is content-hashed) and
+`cumulative.diff` is computed against a single baseline in a single tree.
 - **Check drift before you compose a mission:** `plan_status` prints the gate state —
   `⏸ pending`, `✓ approved, doc unchanged`, or `⚠ DOC DRIFTED since approval: dispatch will
   re-arm the gate` — from a pure re-hash of the doc, no dispatch required to find out.
