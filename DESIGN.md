@@ -34,9 +34,9 @@ A pi extension for **conductor-driven, serial subagent delegation** optimized fo
 ### Non-goals (v1)
 
 - Parallel task execution (machine runs one agent at a time). *Serial is a configuration,
-  not an architecture limit — see §14.*
-- Interactive mid-task steering of workers by the user (v1.1; the RPC transport is
-  delivered — used by the context-watchdog nudge — but user-driven steering is open).
+  not an architecture limit — see §13.*
+- Reading a running worker's state while it runs (in-flight `get_state`). Mid-task
+  *input* is not a non-goal: `steer_worker` and the `/plan` live-view composer ship (§7.5).
 - Recursively self-planning workers (the conductor refines via new dispatches instead).
 - Auto-commit policy (the conductor decides commits; §10).
 - Multi-plan concurrency (one active plan per session; §6.4).
@@ -46,17 +46,19 @@ A pi extension for **conductor-driven, serial subagent delegation** optimized fo
 | Project | Take |
 |---|---|
 | `examples/extensions/subagent` (bundled) | Spawn-based worker pattern, JSON-mode stream parsing, rendering. **Reused as the worker-runner base pattern.** |
-| `pi-conductor` (npm, pre-release) | Closest conceptual cousin: LLM orchestrator + `handoff` envelope + visit caps + resumable runs. We borrow **visit/turn caps** and **structured handoff enforcement**; we differ in reactive missions (vs manifest roles), conductor-in-main-session, and context (not USD) budgets. Candidate benchmark arm for the experiment (§12). |
+| `pi-conductor` (npm, pre-release) | Closest conceptual cousin: LLM orchestrator + `handoff` envelope + visit caps + resumable runs. We borrow **visit/turn caps** and **structured handoff enforcement**; we differ in reactive missions (vs manifest roles), conductor-in-main-session, and context (not USD) budgets. |
 | `@mjasnikovs/pi-task` (AGPL) | "Built for local LLMs": **loop detector, failure classifier, retry-with-sharper-emphasis** — borrowed as concepts (not code). |
 | `pi-squad` | DAG + parallel + independent **review gate** + digest-with-overflow-to-file. We borrow the review-gate idea for `complete_plan`; its DAG core is exactly what we deliberately dropped. |
-| `pi-subagents-j0k3r` | Polished worker machinery incl. live steering; no plan level. Reference for v1.1 RPC/steering work. |
+| `pi-subagents-j0k3r` | Polished worker machinery incl. live steering; no plan level. Reference point for our own mid-task steering (§7.5). |
 
 **Our differentiators:** context budgeting as an enforced first-class quantity;
 reactive soft-outlook execution; conductor = the user's main session; recovery artifacts
 in `~/.pi/plans/`.
 
 A survey of the pi-package ecosystem (plan/todo/subagent/multi-model
-packages, ~16 candidates) reinforced these choices (maintainer-only research archive: `local/RESEARCH.md §1`).
+packages) before building reinforced the same conclusion: none of them combined reactive
+missions, an enforced context budget, and a conductor that is the user's own session —
+the three things this extension is.
 
 ## 3. Core concepts
 
@@ -162,12 +164,13 @@ fresh context/turn budget — counters reset per dispatch).
    surfaced in the task record and in the next mission preamble.
 5. A server (LLM backend) crash is indistinguishable from a worker error → same path.
 
-**Power-failure / interruption resilience (R1–R5).** The list
+**Power-failure / interruption resilience.** The list
 above assumes the pi harness itself is alive. After a *sudden death of the main process*
-(power loss, `kill -9`) the following was added — all additive-only to the state format
+(power loss, `kill -9`) the following interruption-resilience measures apply — all
+additive-only to the state format
 (old plans without the new fields recover exactly as before):
 
-- **R1 — orphaned-worker kill.** `executeTask` records the worker's `pid` +
+- **Orphaned-worker kill.** `executeTask` records the worker's `pid` +
   `/proc/<pid>/stat` field 22 (starttime) in the task record at spawn. The recovery scan,
   for a stale-`running` task (missing/stale heartbeat — the grace logic still
   `continue`s on a fresh heartbeat, preserving the cross-session fix), KILLS the
@@ -176,29 +179,39 @@ above assumes the pi harness itself is alive. After a *sudden death of the main 
   mismatch → no kill (back-compat). The scan then notifies "killed N orphan worker
   process(es)" — the decision is never silent. Platform nuance: a pi worker whose stdout
   is a pipe to its (dead) conductor dies of EPIPE/SIGPIPE on its next stdout write, so an
-  orphan's natural life is bounded by its next event emit; R1's kill path covers the case
+  orphan's natural life is bounded by its next event emit (and pi's RPC mode additionally
+  exits when its stdin closes — the conductor's pipe — so an orphan normally dies within a
+  second of the crash); the orphan-kill path covers the case
   where it is still alive at scan time (e.g. blocked in a long bash command).
-  *R1 v1-accepted nuances:* (a) the orphan kill runs **synchronously** inside the
+  *v1-accepted nuances of the orphan kill:* (a) the orphan kill runs **synchronously** inside the
   session-start scan — each orphaned worker can freeze the TUI up to ~5s (SIGTERM,
   poll liveness ~250ms, then SIGKILL); (b) kills are **pid-only** (gated on pid +
   starttime), so a worker's *grandchildren* (e.g. a long `sleep` inside a bash step)
   are NOT killed — they are residue until they finish on their own; process-group kill
   is deferred; (c) on a starttime **mismatch** (PID reuse) the scan still stamps the
   task `interrupted` (record-keeping) but does not kill.
-- **R2 — session-file sanitization.** Before any `resumeTaskId` spawn,
+- **Worker session-file sanitization.** Before any `resumeTaskId` spawn,
   `sanitizeSessionFile` drops trailing corrupt JSONL lines from the worker session file
   (warns with bytes dropped) — a power cut mid-append can't poison the resumed session.
-- **R3 — partial-report backfill.** When the scan stamps `interrupted`, it extracts the
+- **Partial-report backfill.** When the scan stamps `interrupted`, it extracts the
   last assistant text from the worker session file and writes a partial `report.md`
   (marked *recovered*) + derived digest — same shape as the guard-abort partial reports,
   so the `plan_status` re-brief looks identical regardless of *how* the task died.
-- **R4 — git-state backfill.** The scan records postSha / `git status --porcelain` /
+- **Git-state backfill.** The scan records postSha / `git status --porcelain` /
   changedFiles-vs-preSha on the interrupted task (fields previously written only at task
   end), so the next dispatch's WORKING STATE preamble is complete after a power loss.
-- **R5 — harness-kill drill.** `test/scripts/m6-crash-drill.sh`: dispatch a paced task
-  (`sleep` between steps so the orphan is still alive), `kill -9` the **conductor** only
-  → the worker orphans and survives → a fresh session's recovery scan kills it +
-  backfills → the resumed run completes with no redo (drill.txt exactly lines 1..300).
+- **Conductor-kill crash drill.** `test/scripts/crash-drill-conductor-only.sh`: dispatch a paced task
+  (`sleep` inside each step, so the crash lands mid-step) → `kill -9` the **conductor**
+  only → a fresh session on the same session file runs the recovery scan, which marks the
+  task `interrupted` and backfills the partial report and git state, and the conductor then
+  resumes it with `resumeTaskId` and completes the plan — no redo (`drill.txt` exactly
+  lines 1..300, and the resumed worker reuses the first worker's session file). The kill is
+  gated to a fresh pacing-sleep window (the drill refuses to kill outside it), and a flock
+  plus a pgrep preflight keep it single-instance per scratch dir. Note what it does and does
+  not prove on a pi whose RPC mode exits on stdin close: the worker is already dead when the
+  scan runs, so the assertions cover stale-`running` detection past the grace window,
+  interruption marking, both backfills and the resume — not the live-orphan kill (which the
+  tools suite exercises directly on a real throwaway process).
 
 ### 5.5 Human review cycle
 
@@ -322,8 +335,8 @@ when a doc hash was already approved this session):
       "profile": "coder",
       "model": "Lemonade/Qwen3-Coder-Next-GGUF",
       "thinking": null,                          // null = no --thinking flag passed
-      // (R1) Worker process identity at spawn (all optional; used by the
-      // recovery scan's orphan-kill — pid alive AND starttime match → kill)
+      // Worker process identity at spawn (all optional; used by the recovery scan's
+      // orphan kill — pid alive AND starttime match → kill)
       "pid": 48211, "pidStartTime": "189234567"
     }
   ]
@@ -351,7 +364,7 @@ plus the trailing lines, with an in-text marker naming how many bytes went and *
 section headings were elided** (`… [middle truncated: 24627 bytes removed; 2 section(s)
 elided: "Verification", "Notes"]`). Head-only capping was the original policy and it deleted
 exactly what the conductor and the human reviewer act on — `## Open Issues / Needs Decision`
-and hand-off notes sit at the END of a report (three reports in the dogfood plan came out
+and hand-off notes sit at the END of a report (three reports in one real plan came out
 byte-identical at the cap; the last task had to reconstruct their content from the code).
 Cuts are line-wise; the documented exception is when the region before the tail is smaller
 than the head budget, where a partial leading stretch is kept rather than losing the tail.
@@ -428,8 +441,8 @@ Guards (all configurable):
     `done` + `overBudget: true` (report gains an `<!-- over-budget: … -->` marker and stays
     resumable); empty report → `failed`.
 - **Turn cap (graceful checkpoint):** `turns > maxTurns` (default **120** — sized for a
-  multi-step task that also verifies its own work; ~90–130 turns were observed in this
-  repo's dogfood plan, where the old default of 60 cut three tasks off mid-work) →
+  multi-step task that also verifies its own work, which runs ~90–130 turns; a 60 default cut
+  exactly those tasks off mid-work) →
   one-shot nudge at `floor(maxTurns × 0.75)` (start converging, prepare a handoff); at the
   cap, a graceful handoff: a steer asks for the report **and the worker is then left alone
   for `handoffGraceMs` (default 45s) to write it** — the RPC `abort` command is deliberately
@@ -505,8 +518,8 @@ expectation (run the repo's own checklist on touched files where feasible), repo
 
 ### 7.4 Cumulative diff artifact & the verify convention
 
-Two cheap affordances for independent verification (dogfood item 4; the owner's steer was
-that criteria must stay the conductor's, so this is *unassisted verification made cheap*,
+Two cheap affordances for independent verification (the rule behind both: acceptance
+criteria stay the conductor's, so this is *unassisted verification made cheap*,
 not a verification engine).
 
 **`cumulative.diff` / `cumulative.stat.txt` (per plan).** After every task settles, the
@@ -540,9 +553,8 @@ is in **`CONDUCTING.md`**.
 
 The engine could always steer a worker (RPC `steer` on the child's stdin — the context
 and turn nudges use it), but nothing outside `runWorker()` could reach it: mid-task
-corrections had to wait for the next dispatch, and the one real-world case that motivated
-this — the operator watching the live view and spotting a doomed approach — had no path
-at all (dogfood item 3).
+corrections had to wait for the next dispatch, and the case that motivated this — the
+operator watching the live view and spotting a doomed approach — had no path at all.
 
 **The channel.** While a task runs, the executor registers a sender for it, keyed
 `planId/taskId`: it takes `(text, source)` and pushes one `steer` frame on the worker's
@@ -629,8 +641,8 @@ re-injected if compaction removes it (checked in `before_agent_start`).
 ~5.1k chars before the Operating-discipline and steering bullets, **~6.9k chars with
 both**, with a 4-profile table substituted (≈1.28k → ≈1.7k tokens at 4 chars/token; the
 real tokenizer counts near that). The **Operating discipline** bullet added ~1.15k chars
-(~290 tokens) — justified only because each line prevents a failure that cost real minutes
-in the dogfood plan (defaults accepted blindly, a `done (over turns)` digest believed, an
+(~290 tokens) — justified only because each line prevents a failure mode observed in real
+local-model runs (defaults accepted blindly, a `done (over turns)` digest believed, an
 attach-budget rejection, doc-vs-id drift after a Tier-1 change). The **Mid-task steering**
 bullet adds ~945 chars (~240 tokens): unlike the sizing guidance it names a capability the
 conductor otherwise cannot discover — a correction it is holding is worth a round-trip now,
@@ -642,7 +654,7 @@ lives in `CONDUCTING.md`, which is NOT injected. (The older claim of "~700–800
 was measured against a shorter text and understated the block; do not trust it, measure:
 build `conductorProtocolText()` with a substituted profile table and divide by 4.)
 
-- **Operating discipline** (added after the dogfood plan; terse because it rides every
+- **Operating discipline** (terse because it rides every
   request): size both budgets per task and say what "large" means here; an
   over-turns/NO-RESULT-without-report is not a conclusion; verify with the repo's own gate
   and prefer `git status`/`git diff` over any summary field; prefer report paths over
@@ -681,7 +693,7 @@ build `conductorProtocolText()` with a substituted profile table and divide by 4
   `contextBudgetTokens` (+50–100k) **and** a sharpened mission — never the same
   budget unchanged.
 
-When no plan is active, the session is normal apart from the five always-active tools
+When no plan is active, the session is normal apart from the seven always-active tools
 (§8.1): no protocol message is injected and no guidelines are added until a plan exists.
 
 ### 8.3 Review gate (completion discipline)
@@ -727,8 +739,8 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   running task's **full session transcript** (`~/.pi/plans/<id>/tasks/<t>/
   session.jsonl`; rendered via `transcriptLines()`: assistant text, tool
   lines, one-line tool results, bash executions, and the worker's thinking —
-  shown by default as the raw per-line `◆ …` dump; `T` in the live view
-  collapses each thinking block to one `◆ thinking (N lines)` marker and
+  shown by default as the raw per-line `◆ …` dump; `t` (shown as `T` in the
+  live-view footer) collapses each thinking block to one `◆ thinking (N lines)` marker and
   re-sticks at the tail). The
   parse is size-cached and the word-wrapped output cached per width, so the
   500ms refreshes are pure cache hits unless the session file grew or the
@@ -793,8 +805,8 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
 - **`changedFiles` is a content-based delta** (`taskFileDelta`, `worker.ts`), not a
   porcelain-path diff. Path-presence comparison silently reported **nothing** for a file that
   was already dirty at task start and got rewritten by the worker — and since workers never
-  commit, a dirty baseline is the normal state of a multi-task plan, not an edge case (4 of 10
-  tasks in the dogfood plan printed `changed files: none` for real edits). So each dirty path
+  commit, a dirty baseline is the normal state of a multi-task plan, not an edge case (path-presence
+  comparison reported `changed files: none` for real edits, repeatedly). So each dirty path
   is content-hashed (`git hash-object --no-filters`, read-only, no stash, no worktree
   mutation) in both snapshots: newly dirty → this task; dirty in both with different bytes →
   this task, flagged `alsoTouchedBefore`; dirty in both, byte-identical → NOT this task
@@ -866,45 +878,18 @@ profile uses `off` today: true thinking-off needs a dedicated Lemonade model ent
 tuned parameters (future `*-nt` entries enable off-profiles with no code change). Model
 IDs use the canonical `Lemonade` provider (the local server serves one model at a time).
 
-Rationale (measured against a large multi-chapter book repo): a chapter worker
+Rationale (measured on the workload this was sized for — a documentation repo
+worked one large markdown file per task, ~21KB each): a per-file worker
 starts at ≈13–15k tokens (system + AGENTS.md + mission + 1 attached report +
-a ~21KB chapter); typical end-of-task 40–80k; large chapters can reach
+the file itself); typical end-of-task 40–80k; large files can reach
 90–110k. **131_072** (≈ half the 262k window of local
 models) provides headroom for mid-to-large tasks while keeping context small. All values
-are tunable knobs; the pilot logs `peakContextTokens` per task so we set them from data.
+are tunable knobs; every task records `peakContextTokens`, so they are set from measured
+runs rather than assumptions.
 Per-profile budgets (optional, `contextBudgetTokens` on a profile object) and dispatch-param
 overrides follow: param > profile > global.
 
-## 12. Experiment plan (delegation vs baseline pilot)
-
-**Scope (pilot first):** conventions task + 4 chapter tasks (incl. the largest
-chapter) + a final consistency pass over the four (≈6 tasks). Then, if the
-machinery holds: the full 20-chapter pass on the same book repo.
-
-**Arms (same scope, same model — local Qwen 27B via unsloth server):**
-
-1. **Baseline:** single plain pi session, one prompt, no delegation.
-2. **Delegation (this extension).**
-3. *(optional)* **pi-conductor** off-the-shelf (explicitly supports local providers) —
-   reference/benchmark only.
-
-**Metrics (all from plan.json / session usage / git):**
-- Wall time per arm; per-task peak context (mechanically: the nudge fires at 75% of the
-  effective budget, graceful abort above it — must stay well under the ceiling,
-  target < ~75%).
-- Total tokens (in/out/cache) per arm.
-- Quality: human review of diffs (fixes made, regressions introduced, missed issues).
-- Recovery drill: `kill -9` mid-task in arm 2 → restart → resume → verify clean continuation.
-- Conductor reliability: count of protocol lapses (conductor doing planned work
-  directly, missed
-  dispatches, malformed missions) — informs protocol-prompt iteration.
-
-**Success bar (proposed):** arm 2 finishes the scope with peak contexts under the
-75%-of-budget suggested target on ≥80% of tasks (where the one-shot nudge fires), none
-above the ceiling, quality ≥ baseline on human review, and the recovery drill works
-end-to-end.
-
-## 13. Known Issues
+## 12. Known Issues
 
 1. **pi version drift.** There is no version pin (pi releases too often for a
    pin to be informative). Worker stream parsing is written defensively —
@@ -919,40 +904,37 @@ end-to-end.
    and the watchdog therefore operate on the server's scale: treat
    `peakContextTokens` values as trend data, and calibrate budgets/nudges
    against the server's own numbers rather than assumed context sizes.
-3. **Orphaned workers die of EPIPE on their next stdout write.** A worker's
-   stdout is a pipe to its conductor, so after the conductor dies the orphan
-   survives only while it is stdout-silent (e.g. blocked in a long bash
-   command); R1's recovery-scan kill (§5.4) covers the alive-at-scan case.
+3. **Orphaned workers do not outlive their conductor by much.** A worker's stdout is a
+   pipe to its conductor and its stdin is the conductor's pipe, so once the conductor is
+   gone an orphan exits on its next stdout write (EPIPE/SIGPIPE) and — because pi's RPC mode
+   shuts down when stdin closes — normally within about a second, without writing anything.
+   The recovery scan's orphan kill (§5.4) is the backstop for a worker that is still alive
+   when a later session scans.
 4. **Recovery-scan grace window.** The heartbeat-liveness scan interrupts only
-   tasks whose heartbeat is >30s old or missing (Appendix A): a conductor that
+   tasks whose heartbeat is >30s old or missing (`RECOVERY_GRACE_MS`): a conductor that
    dies *within* the grace window looks live, so its running task is picked up
    by the *next* session start instead of the crash-time one.
 5. **KV re-prefill on conductor session switches.** Switching to a conductor
-   session with a large context re-prefills its KV cache. On the reference
-   machine the root cause (llama.cpp KV cache sized too small → eviction →
-   full re-reads) was found and fixed by enlarging the cache; the residual cost
-   for very large contexts motivates the lean-conductor-context idea (§14).
-6. **Structured outlook fields were silently lost — fixed at the shape level
-   (dogfood item 6), the model-side habit is not.** The dogfood plan passed bare title
-   strings for 9/10 items, so the plan-of-record doc carried no intent. Root cause was
-   the schema, not the model: the item type was `Union([String, Object])` and pi renders
-   a union as its single description line, so the object branch — and with it `detail`
-   and `mission` — was invisible in the prompt; guessing the string form cost the fields
-   with no error and no hint. Now the schema offers the OBJECT form only (all four
-   fields visible), bare strings are still accepted and normalized to `{ title }` on the
-   way in (`plan-store.normalizeOutlook`, so stored outlook is always objects), the doc
-   renders `mission` (§5.5) and the Epic view already did, and the result echo marks
-   title-only items `(title only)` so the conductor can see what it failed to supply.
-   A model can still under-supply intent; it can no longer do it by picking a branch it
-   could not see, and the review doc no longer hides what was supplied. Mangling of the
-   JSON itself remains expected of small local models — the echo (§8.1) is the mitigation.
+   session with a large context re-prefills its KV cache, and a server whose cache is
+   smaller than that context evicts and re-reads from scratch. Sizing the server's cache for
+   the biggest conductor context is the fix; the residual cost for very large contexts is
+   what makes the lean-conductor-context idea (§13) worth having.
+6. **Small models still under-supply outlook intent.** The outlook item schema offers the
+   OBJECT form only (`{title, profile?, detail?, mission?}`), so a model cannot be pushed into
+   a bare-string branch it cannot see: bare strings are accepted at runtime and normalized to
+   `{ title }` (`plan-store.normalizeOutlook`), which keeps `detail`/`mission` from being lost
+   silently by the *shape* of the schema. The habit is the residual risk: a model can still
+   pass titles only, or mangle the JSON, and the mitigation is the result echo that marks
+   title-only items `(title only)` (§8.1) so the conductor sees what it failed to supply and
+   the human sees it in the doc they approve (§5.5).
 7. **`plan_status` after `complete_plan` reports "No active plan" — intended.**
    Terminal plans leave the active set (and are not in the recoverable list);
    `final-report.md` + `plan.json` under `~/.pi/plans/<id>/` are the durable
    record.
 8. **True thinking-`off` needs dedicated model entries.** No profile uses
-   `off` today: it requires a dedicated `-nt` model entry with tuned server
-   parameters — maintainer-only research archive, `local/RESEARCH.md §7`; adding such an entry enables off-profiles
+   `off` today: `thinking: null` means "pass no `--thinking` flag", which is not the same as
+   turning thinking off, and a fixed-thinking local model needs its own server entry with
+   tuned parameters to actually stop thinking. Adding such a `-nt` entry enables off-profiles
    with no code change.
 9. **Deferred footguns (accepted, not fixed):** the mission + attached reports
    ride the worker's stdin as an RPC `prompt` command (not argv — no ARG_MAX bound,
@@ -962,24 +944,24 @@ end-to-end.
    import layering is pragmatic rather than clean; the notification
    console-log fallback in TUI mode.
 10. **The doc-of-record reader is strict — deliberately.** `reviewDocAbs()` resolves
-    `plan.review.file` and nothing else. It used to fall back to the plan-dir mirror
-    (`~/.pi/plans/<id>/plan.md`), and that was a gate-integrity bug rather than a wart: both
-    readers (`reviewDriftCheck` and `manualApproveReview`) resolve through this one function,
-    so with the repo doc deleted an approval could **bind the mirror's bytes** — a file the
-    human never opens, re-synced only at `start_plan`/`resubmit` and therefore possibly older
-    than what they read — while drift compared that same stale copy instead of saying
-    "unreadable". Removed: an unreadable doc is now refused by approval, reported by
-    `plan_status` as `NOT READABLE`, and re-armed-and-blocked by a hard-gate dispatch like
-    drift is, with `contentHash: null` in the evidence line meaning "no bytes to hash".
-    The mirror stays exactly what its name says: the copy a WORKER is pointed at
+    `plan.review.file` and nothing else — no fallback to the plan-dir mirror
+    (`~/.pi/plans/<id>/plan.md`), and that strictness is gate integrity rather than tidiness:
+    both readers (`reviewDriftCheck` and `manualApproveReview`) resolve through this one
+    function, so a mirror fallback would let an approval **bind the mirror's bytes** — a file
+    the human never opens, re-synced only at `start_plan`/`resubmit` and therefore possibly
+    older than what they read — while drift compared that same stale copy instead of saying
+    "unreadable". So "unreadable" is its own case: approval is refused,
+    `plan_status` reports `NOT READABLE`, and a hard-gate dispatch re-arms and blocks exactly
+    as it does on drift, with `contentHash: null` in the evidence line meaning "no bytes to
+    hash". The mirror stays exactly what its name says: the copy a WORKER is pointed at
     (`planContext.planDocPath`). If a "how do I run this" question ever argues for
     reintroducing the fallback, fix `planContext.planDocPath` instead — approval must always
     read the one file the human can edit.
-    **Verified not-a-defect** (dogfood item 7.4): the `/plan` `a` double-press does have a
-    visible affordance (the hint line lists `a approve`, and the first press flashes
-    "press a again to approve (manual evidence)").
+    The `/plan` `a` double-press, incidentally, is not a hidden affordance: the hint line
+    lists `a approve`, and the first press flashes "press a again to approve (manual
+    evidence)".
 
-## 14. Future Direction
+## 13. Future Direction
 
 - **Packaging / sharing (packaged; `npm publish` pending):** the extension is
   used by path (`pi -e …` or project discovery) or a global install **symlink**
@@ -990,53 +972,49 @@ end-to-end.
   so inside this checkout it genuinely conflicts with the project copy
   (`Tool "start_plan" conflicts with …`) and project settings cannot disable a
   user-scope extension, which is why install smokes run from a clean `HOME`.
-  The publish mechanics are no longer a checklist in this document:
-  **`RELEASING.md` is the runbook of record** (battery §2, crash drills §3, pack
-  audit §4, version+changelog §5, name check §6, tag-then-publish §7, clean-`HOME`
-  smoke §8, doc flip §9, rollback §10, next-release hygiene §11). Since this bullet
-  was written, the name `pi-delegation` was verified free on the registry, the
-  `pi` manifest key points at the extension entry (plus the `pi-package` gallery
-  keyword), host packages are declared as `peerDependencies`, `engines` mirrors
-  pi's own, repository metadata and docs are in the tarball, and the pack audit +
-  extracted-tarball install/load proof were run in an isolated `HOME`. What is
-  left is the release itself: tag, publish, smoke, and the doc flip §9 of the
-  runbook lists.
-- **v1.1 — worker interactivity:** interactive mid-task steering of workers
-  from the overlay/user (the RPC transport is delivered and in use by the
-  context-watchdog nudge; user-driven steering is the open part); in-flight
-  `get_state` from a running worker; specialist agent definitions
+  **`RELEASING.md` is the runbook of record** for the release itself (battery §2, crash
+  drills §3, pack audit §4, version+changelog §5, name check §6, tag-then-publish §7,
+  clean-`HOME` smoke §8, doc flip §9, rollback §10, next-release hygiene §11); the
+  `pi` manifest key, the `files` allowlist, the `peerDependencies` declaration and the
+  pack audit are all in place, and nothing here is published yet — what is left is the
+  release: tag, publish, smoke, and the doc flip §9 of the runbook lists.
+- **v1.1 — worker interactivity (rest):** in-flight `get_state` from a running worker
+  (mid-task *input* is delivered — `steer_worker` plus the `/plan` live-view composer, §7.5
+  — but nothing reads back a worker's current state); specialist agent definitions
   (`agents/*.md` with name/model/tools frontmatter, e.g. a local VLM "ocr"
   worker) with `dispatch_task(agent="…")`.
 - **ROLES — named persistent role sessions (deferred):** e.g.
   architect/reviewer back-and-forth loops. `resumeTaskId` covers task
   continuity, but there is no cross-mission role memory; deliberately not
   designed or stubbed in the current scope.
-- **v2 (only if warranted by pilot data):** parallel dispatch (ready-set
+- **v2 (only if warranted by real use):** parallel dispatch (ready-set
   scheduling; outlook gains optional `dependsOn`) — the serial core doesn't
   change; per-task git worktrees; auto-compaction of the conductor when its
   context crosses a threshold (safe: truth is on disk); keep the conductor
-  context lean (complement to the KV re-prefill issue, §13.5); plan telemetry
-  export (CSV/JSONL) for experiment tracking.
+  context lean (complement to the KV re-prefill issue, §12.5); plan telemetry
+  export (CSV/JSONL) for run analysis.
 
-## 15. Risks & mitigations
+## 14. Risks & mitigations
 
 | Risk | Mitigation |
 |---|---|
-| 27B conductor lapses in the tool loop (does work itself, forgets to dispatch, malformed missions) | Protocol message + explicit next-step nudges in every tool result; tool param validation with actionable errors; pilot measures lapse rate and the prompt is iterated |
+| 27B conductor lapses in the tool loop (does work itself, forgets to dispatch, malformed missions) | Protocol message + explicit next-step nudges in every tool result; tool param validation with actionable errors; lapses are counted as they happen and the protocol text is iterated |
 | Worker ignores report format (local-model drift) | Format in *both* system append and mission; executor fallback (derived digest) + flag; failure is never silent |
 | Worker loops / rambles (small-model failure mode) | Loop detector + context watchdog abort with partial report + reason; turn cap is a graceful checkpoint (handoff report; `done`+`overTurns` resumable) |
 | pi JSON-stream shape drift across versions | Defensive parsing (unknown events ignored); run the five no-LLM suites + the load check against the new pi before trusting an upgrade — drift must fail a real test, not a version comparison |
 | Long single tool call (minutes) in TUI | Proven pattern (bundled subagent example streams via `onUpdate`); throttled updates |
-| `--session <path>` creation semantics differ from expectation | Verified against the pi version in use before building on it; fallback: `--session-dir` + session-id capture |
+| `--session <path>` creation semantics differ from expectation | Checked against the running pi, not against documentation — the tools suite's spawn-smoke starts a real `pi --mode rpc --session <file>` child, so a semantics change fails a test; fallback: `--session-dir` + session-id capture |
 | Two plans / stale state confusing the user | One-active-plan-per-session rule; recovery scan surfaces *all* non-terminal plans with repo + age |
 
-## 16. File layout
+## 15. File layout
 
 ```
 PiDelegation/
 ├── README.md                  entry point: what/why, requirements, tests, links
 ├── DESIGN.md                  this document
 ├── AGENTS.md                  dev guidance: layout, tooling, test suites, conventions, gotchas
+├── CONDUCTING.md              operator notes for the conductor session (task sizing, verify, failure playbook)
+├── SECURITY.md                threat model: oversight vs containment, reporting, support policy
 ├── CHANGELOG.md               per-version notes (pi's changelog convention; shipped)
 ├── RELEASING.md               publish/rollback runbook (the release procedure of record)
 ├── LICENSE                    MIT
@@ -1068,7 +1046,7 @@ PiDelegation/
     ├── review.test.mjs        # review gate: doc/hash/evidence/approval-path tests (no LLM)
     ├── transcript.test.mjs    # session transcript reader tests (no LLM)
     ├── overlay.test.mjs       # /plan overlay pager tests (no LLM)
-    └── scripts/               # LLM crash-drill scripts (m4, m6 — need a live model server)
+    └── scripts/               # LLM crash-drill scripts (process-group + conductor-only; need a live model server)
 ```
 
 No build step (jiti loads TS directly) and **no runtime npm dependencies** —
@@ -1081,4 +1059,4 @@ scripts are **checks only** (`typecheck`, `lint`, `test`, `test:load`, and
 (`typescript`, `@biomejs/biome`). Those tools live in this repo: `scripts/`,
 `test/`, `tsconfig.json`, `biome.json` and `package-lock.json` stay out of the
 published tarball, which carries the extension, the example config and the
-docs (README/DESIGN/AGENTS/CHANGELOG/RELEASING/LICENSE).
+docs (README/DESIGN/AGENTS/CONDUCTING/SECURITY/CHANGELOG/RELEASING/LICENSE).

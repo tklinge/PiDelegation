@@ -54,12 +54,12 @@ that report a bounded structured digest instead of a transcript.
   npm:pi-delegation` / `pi install ./pi-delegation-0.1.0.tgz` now
   discovers and loads the extension.
 
-### Fixes from dogfooding (plan `20261126-214654`, 2026-11-27)
+### Fixes from running the tool on its own repository (2026-11-27)
 
 Found by running the extension against this repo with itself in charge.
 
-- **The outlook's intent never reached the human who approves the plan.** 9/10 items in
-  the dogfood plan carried only `title`, because the item schema was
+- **The outlook's intent never reached the human who approves the plan.** In a real plan,
+  9 of 10 outlook items carried only `title`, because the item schema was
   `Union([String, Object])` and pi renders a union as its one-line description — the
   object branch, and with it `detail`/`mission`, was invisible in the prompt, so guessing
   the string form lost those fields with no error and no hint. The plan-of-record doc then
@@ -71,13 +71,13 @@ Found by running the extension against this repo with itself in charge.
   review doc renders `- mission: …` (middle-out cap 2 KiB, one line, never re-flowed) as
   does the doc parser (`- mission:` sub-line → `mission`); the echo marks under-supplied
   items `(title only)`. `/plan`'s Epic view already rendered detail+mission; the Outlook
-  pane stays a one-line list by design (§13.6).
+  pane stays a one-line list by design (§12.6).
 - **The middle-out report cap had a hole for single-line text** (found while testing the
   above): one long line fell back to a head-only cut — the exact tail this cap exists to
   protect was thrown away, and its marker embedded a newline. Single-line text is now
   capped middle-out by code-point walk (never splits a surrogate pair); only a budget too
   small for any head+tail cut falls back to the head cut.
-- **Doc drift was discovered at the worst moment** (dogfood item 7): only inside a
+- **Doc drift was discovered at the worst moment**: only inside a
   `dispatch_task` rejection, after the mission had been composed. `plan_status` now prints
   the gate state from a pure re-hash of the doc of record — `⏸ pending`, `✓ approved, doc
   unchanged`, `⚠ DOC DRIFTED since approval: dispatch will re-arm the gate`, or `✓ approved
@@ -87,11 +87,12 @@ Found by running the extension against this repo with itself in charge.
   actually changes (an identical re-set no longer churns the `reviewed@vN, now vM`
   indicator; a REORDER still does — the list is ordered and the human approved an order),
   and the rendered plan doc now states that step numbers are editorial while `tN` ids come
-  from dispatch order (the divergence the dogfood plan hit). Verified NOT a defect: the
-  `/plan` `a` double-press affordance (§13.10). Flagged, not fixed: the mirror fallback in
-  `reviewDocAbs()` (§13.10).
-- **The conductor had no operational guidance** (dogfood item 8) — the three operator
-  mistakes of the dogfood plan each traced to a fact that existed nowhere a conductor
+  from dispatch order (the divergence a plan hits as soon as outlook items are dropped or
+  reordered). Verified NOT a defect: the
+  `/plan` `a` double-press affordance (§12.10). Flagged, not fixed: the mirror fallback in
+  `reviewDocAbs()` (§12.10).
+- **The conductor had no operational guidance** — the three operator
+  mistakes that motivated this file each traced to a fact that existed nowhere a conductor
   would read it. New **`CONDUCTING.md`** (ships in the tarball, linked from README and
   AGENTS.md): sizing table (mechanical edit 15–25 turns · code+tests 40–60 ·
   code+tests+verification 90–130 · split anything past 130), *task ids are dispatch
@@ -108,9 +109,9 @@ Found by running the extension against this repo with itself in charge.
   default, the sizing bands and what a cut-off task is recorded as; `resumeTaskId` says
   it carries the worker's session and when that is the right move; `attachReports`
   already stated the cap and the path alternative).
-- **Independent verification had no cheap entry point** (dogfood item 4, revised per the
-  owner's steer: criteria stay the conductor's). A verify worker had to re-derive the
-  plan's state from raw git, so the operator re-ran `npm run check` ~8 times instead.
+- **Independent verification had no cheap entry point** (revised per the maintainer's
+  decision: criteria stay the conductor's). A verify worker had to re-derive the
+  plan's state from raw git, so the operator re-ran `npm run check` repeatedly instead.
   Now: every task settle refreshes `~/.pi/plans/<id>/cumulative.diff` — working tree vs
   the plan's baseline sha, gitignored paths out, **untracked paths named** in the
   `cumulative.stat.txt` sidecar (which also carries the diffstat, baseline and any
@@ -164,7 +165,7 @@ Found by running the extension against this repo with itself in charge.
   frame the budget and turn nudges ride), but nothing outside `runWorker()` could reach
   it: a correction spotted mid-run had to wait for the task to end and cost a
   re-dispatch — and the operator watching the live view, the one person positioned to
-  catch a doomed approach early, had **no input at all** (dogfood item 3). New
+  catch a doomed approach early, had **no input at all**. New
   **`steer_worker`** tool (always-active, like the rest) injects one note into the live
   worker; `/plan`'s live view takes **`n`** for the same channel from the human side.
   Both frame what the worker sees — `[conductor note, turn N]` / `[operator note, turn
@@ -189,8 +190,9 @@ Found by running the extension against this repo with itself in charge.
   (1500) — a paragraph fits, a mission does not — and the relay path is fixed at the source
   instead of by growing the UI: a protocol clause and a `steer_worker` guideline require the
   user's words to be quoted inside a relayed note (`[user says]: …`) rather than flattened
-  into the conductor's own framing (§7.5, AGENTS.md gotcha 20; protocol re-measured at ~6.9k
-  chars / ≈1.7k tokens, the steering bullet ~945).
+  into the conductor's own framing (§7.5, AGENTS.md → "Mid-task steering goes through the worker's stdin";
+  the whole injected protocol block re-measured at ~6.9k chars / ≈1.7k tokens, and the single
+  steering bullet alone at ~945 chars — two different measurements, not two accounts of one).
 - **`handoffGraceMs` was a guess, and nothing in the output could prove it right or wrong.**
   A turn-cap stop asked for a handoff report and waited, but neither the wait nor its outcome
   was recorded, so "is 45s enough for a real model?" had no answer. The worker now times the
@@ -210,7 +212,8 @@ Found by running the extension against this repo with itself in charge.
   it: the body is the worker's claim about its work, and the whole point of the labels is that
   input from outside is visible (§7.5).
 
-- **The gate could hash a file the human never sees** (found re-reading the item-7 flag).
+- **The gate could hash a file the human never sees** (found re-reading the mirror-flagged
+  drift item above).
   `reviewDocAbs()` fell back to the plan-dir mirror when the repo doc of record was missing,
   and **both** readers resolve through it — the gate's `reviewDriftCheck` *and*
   `manualApproveReview`. So with the repo doc deleted, an approval bound **the mirror's
@@ -224,9 +227,9 @@ Found by running the extension against this repo with itself in charge.
   ("no bytes to hash", deliberately distinct from "changed") in the evidence log and naming
   the mirror as *not* the doc of record in the error, so the restore path is obvious. The
   mirror keeps the only job its name implies: pointing workers at the plan
-  (`planContext.planDocPath`). Tests assert the strictness from three directions
-  (`f8-mirror-does-not-rescue-a-missing-doc`, `drift-mirror-still-present`,
-  `dispatch-refuses-when-only-the-mirror-exists`) (§5.5, §13.10).
+  (`planContext.planDocPath`). Tests assert the strictness from three directions — the
+  mirror does not rescue a missing doc, drift still names the mirror, and dispatch refuses
+  when only the mirror exists (§5.5, §12.10).
 
 - **Dev gate broken on the managed pi install layout.** The pi/jiti locator only
   understood a plain global npm install; `npm run check` could not start under

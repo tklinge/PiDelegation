@@ -136,7 +136,7 @@ Configuration: `~/.pi/agent/delegation.json` (global) overlaid key-by-key by
 [DESIGN.md §11](./DESIGN.md). Plan state is stored in
 `~/.pi/plans/<plan-id>/` (never inside the target repo).
 
-> **Install shape matters (AGENTS.md, gotcha 12; verified on pi 1.6.1):** pi
+> **Install shape matters (AGENTS.md → "Extension loading is realpath-deduped"):** pi
 > dedupes auto-discovered extensions by **realpath**, so a global **symlink**
 > into `~/.pi/agent/extensions/` loads exactly once — even when you run pi
 > inside this repo, where the project-local copy and the symlink collapse to a
@@ -225,8 +225,10 @@ and what we deliberately do *not* treat as one, is in
 - **pi** (`@earendil-works/pi-coding-agent`) — **no version pin**; pi releases
   too often for a pin to be anything but a recurring false alarm. What has
   actually been run: the battery below (typecheck, lint, the five suites, the
-  load check) is green against **pi 1.6.1** — the install whose types
-  `npm run typecheck` links. The crash drills need a live model server and are
+  load check) — always against the **installed** pi, the one whose types
+  `npm run typecheck` links. Which pi that was is recorded by the run itself
+  (the tools suite prints the version), so keep that output as the evidence
+  rather than pinning a number here. The crash drills need a live model server and are
   the part to re-run by hand after an upgrade. The suites plus the load check
   *are* the compatibility test — the tools suite prints the pi version it ran
   against. The features this extension
@@ -248,7 +250,7 @@ order, and `npm run check` is the full battery — typecheck → lint → the fi
 suites → the load check. That one command is what you run after a pi upgrade.
 
 ```bash
-npm test        # guards, tools, review, transcript, overlay (~20s)
+npm test        # guards, tools, review, transcript, overlay (~25s)
 npm run check   # typecheck + lint + the five suites + the load check
 ```
 
@@ -276,9 +278,9 @@ Two crash-drill scripts exercise crash recovery end-to-end and **require a
 live local model server** (they dispatch a real paced worker, then `kill -9`).
 Both self-preflight in ≤30s when the server is down and are single-instance:
 
-- `test/scripts/m4-crash-drill.sh` — kills the whole process group mid-task;
+- `test/scripts/crash-drill-process-group.sh` — kills the whole process group mid-task;
   verifies recovery-scan + resume with no redo.
-- `test/scripts/m6-crash-drill.sh` — kills the conductor *only*; verifies the
+- `test/scripts/crash-drill-conductor-only.sh` — kills the conductor *only*; verifies the
   orphaned worker is killed by the recovery scan and the task resumes
   cleanly.
 

@@ -321,7 +321,8 @@ section("10. git-state-recording");
 		block.replace(/\n/g, " | ").slice(0, 120),
 	);
 
-	// (f) CONTENT-based per-task delta (dogfood item 5). Baseline: a.txt and
+	// (f) CONTENT-based per-task delta: a diff of the task's own work must be a diff of
+	// its work only. Baseline: a.txt and
 	// keep.txt already dirty (the normal state under "workers never commit"),
 	// gone.txt committed and clean. The "task" rewrites a.txt, adds new.txt,
 	// deletes gone.txt — and leaves keep.txt alone.
@@ -431,7 +432,7 @@ section("10. git-state-recording");
 		check("filedelta-nongit-empty", taskFileDelta(nonGit, post, r.dir).touched.length === 0 && taskFileDelta(pre, nonGit, r.dir).touched.length === 0);
 	}
 
-	// (k) cumulative per-plan delta artifact (dogfood item 4): working tree vs the plan's
+	// (k) cumulative per-plan delta artifact: working tree vs the plan's
 	// baseline — read-only, gitignored paths out, untracked paths NAMED (a diff cannot
 	// carry them), and capped middle-out like reports.
 	{
@@ -763,9 +764,10 @@ section("12. two-tier-context-watchdog");
 		nm.includes("45 of 60 turns") && nm.includes("75%") && nm.includes("handoff report"),
 		nm.slice(0, 60),
 	);
-	// The default cap changed 60 → 120 (dogfood item 1a), so this asserts the
-	// RELATIONSHIP (the exported constant is the 75% nudge of the default cap) plus
-	// the current default's literal shape, instead of pinning 45/60.
+	// The default turn cap is a tuned constant that has moved before and will move
+	// again, so this asserts the RELATIONSHIP (the exported constant is the 75% nudge of
+	// the default cap) plus the current default's literal shape, instead of pinning the
+	// 45/60 pair this suite was written against.
 	check(
 		"turn-nudge-message-default",
 		typeof TURN_NUDGE_MESSAGE === "string" &&
@@ -1091,15 +1093,16 @@ section("15. invocation");
 // --------------------------------------------------- 16. turn-cap handoff window + no-report digest
 // The turn cap used to steer for a handoff report and abort in the same breath —
 // and the rpc `abort` command cancels the very turn the report would be written
-// in, so the "graceful handoff" almost never arrived (dogfood item 1: three tasks
-// ended `done (over turns)` with a mid-sentence digest). Now: steer, wait
+// in, so the "graceful handoff" almost never arrived: the task ended `done (over
+// turns)` with a mid-sentence digest. Now: steer, wait
 // handoffGraceMs (no abort command), and if nothing report-shaped arrives, say
 // so in the log AND make the digest declare itself a non-conclusion.
 section("16. turn-handoff-window");
 {
 	const { noReportDigest: _unused } = { noReportDigest }; // (imported at top of file)
-	// sizing: the 60-turn default was sized for toy tasks; three dogfood tasks
-	// needed ~90-130 and all three were cut at 62
+	// sizing: a 60-turn default was sized for toy tasks — real local-model work here
+	// runs ~90-130 turns, so the default has to sit above that or every long task is
+	// cut mid-flight
 	check(
 		"defaults-turns-and-grace",
 		DEFAULT_CONFIG.maxTurns === 120 && DEFAULT_CONFIG.handoffGraceMs === 45_000,
@@ -1226,7 +1229,7 @@ section("16. turn-handoff-window");
 	);
 }
 
-// --------------------------------------------------- 17. mid-task steering channel (item 3)
+// --------------------------------------------------- 17. mid-task steering channel
 section("17. steer-channel");
 {
 	// A Hanging transport stays live until told otherwise, so a note can be sent while the

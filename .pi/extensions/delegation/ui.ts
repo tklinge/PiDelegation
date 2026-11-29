@@ -259,7 +259,7 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 		? `${run.id} running${run.peakContextTokens ? ` · ctx ${ctxPct(run.peakContextTokens, liveRunning?.budgetTokens)}` : ""}${run.turns != null ? ` · ${turnPct(run.turns, liveRunning?.turnsBudget)}` : ""}`
 		: "idle";
 	lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done) · ${runDesc}`);
-	// verify convention (item 4): show both directions so a scroller can see at a glance
+	// verify convention (DESIGN.md §7.4): show both directions so a scroller can see at a glance
 	// which work has been independently checked
 	const verifiedBy = new Map<string, string[]>();
 	for (const t of plan.tasks) {
@@ -288,7 +288,7 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 // ---------------------------------------------------------------- tool rows (§9.3)
 
 /**
- * Structural subset of pi's `Theme` (pi 1.6.1 exports it as a class with private
+ * Structural subset of pi's `Theme` (pi exports it as a class with private
  * state, so we describe only what the tool rows use — pi's own `Theme` is
  * assignable to this). `fg`'s color parameter is pi's `ThemeColor` token union:
  * declaring it as plain `string` would make pi's Theme NON-assignable here
@@ -339,7 +339,7 @@ export interface DispatchResultDetails {
 	digest?: string;
 	digestDerived?: boolean;
 	changedFiles?: string[];
-	/** Paths already dirty at task start — qualifies the file count (item 5). */
+	/** Paths already dirty at task start — qualifies the file count. */
 	preDirtyCount?: number;
 	/** The delta could not be fully content-compared. */
 	changedFilesUnverified?: boolean;
@@ -425,7 +425,7 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 	const stats = `turns ${d.turns ?? "?"}` +
 		(d.usage ? ` ${formatTokensK(d.usage.input)}↑ ${formatTokensK(d.usage.output)}↓ R${formatTokensK(d.usage.cacheRead)} W${formatTokensK(d.usage.cacheWrite)}` : "") +
 		` · ctx peak ${formatTokensK(d.peakContextTokens ?? 0)} · ${d.changedFiles?.length ?? 0} file(s)` +
-		// an empty list is only "no work" when the baseline was clean (item 5)
+		// an empty list is only "no work" when the baseline was clean
 		(d.preDirtyCount ? ` (baseline already dirty: ${d.preDirtyCount})` : "") +
 		(d.changedFilesUnverified ? " ⚠unverified" : "") +
 		(d.overBudget ? " · ⚠over" : "") +
@@ -493,7 +493,8 @@ type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
  * Keys (report/plan/goal/mission pagers): ↑/↓ scroll · pgup/pgdn page ·
  *              home/end (also ctrl-a/ctrl-e) · esc/ctrl-c back (esc/ctrl-c in
  *              main closes). ctrl-c in a sub-view returns to main.
- * Keys (live): same pager keys; stick-to-tail as described above; `T` toggles
+ * Keys (live): same pager keys; stick-to-tail as described above; `t` (footer
+ *              hint shows it as `T`) toggles
  *              raw thinking (`◆ ` lines, shown by default) vs collapsed
  *              `◆ thinking (N lines)` markers; `n` composes a note to the
  *              running worker (mid-task steering — enter sends, esc discards).
@@ -536,7 +537,7 @@ export class PlanOverlayComponent {
 	/** live-view note composer (mid-task steering, §7.5): null when not composing. */
 	private noteDraft: string | null = null;
 	private liveCache: { path: string; size: number; lines: string[]; wrapped: Map<number, string[]> } | null = null; // size- AND width-cached transcript
-	/** Live view: show raw `◆ ` thinking lines (default) instead of collapsed markers (`T` toggle). */
+	/** Live view: show raw `◆ ` thinking lines (default) instead of collapsed markers (`t` toggle; footer hint shows `T`). */
 	private showThinking = true;
 	// framed feedback input (f) + mission view (m)
 	private missionText = ""; // raw mission text; wrapped at render time
@@ -1261,7 +1262,7 @@ export class PlanOverlayComponent {
 	/**
 	 * transcriptLines with a size cache: stat the file first and skip re-parsing
 	 * when its byte length is unchanged since the last read. Thinking blocks are
-	 * collapsed to marker lines only when `showThinking` is off (`T` in the live
+	 * collapsed to marker lines only when `showThinking` is off (`t` in the live
 	 * view — which also invalidates this cache). Defensive — never throws
 	 * (missing/deleted file → previous lines or []).
 	 */

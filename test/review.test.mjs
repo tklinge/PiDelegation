@@ -107,7 +107,7 @@ section("2. parsePlanFile");
 	check("parse-context-fallback", review.parsePlanFile(ctx).goal === "Ship the gate.", review.parsePlanFile(ctx).goal);
 }
 
-// ------------------------------------------------- 2b. outlook intent fields (dogfood item 6)
+// ------------------------------------------------- 2b. outlook intent fields
 section("2b. outlook-intent-fields");
 {
 	const mission = "Read test/guards.test.mjs, then append a section that asserts X.\nRun the suite. Acceptance: ALL GUARD TESTS PASSED.";
@@ -311,7 +311,7 @@ section("7. buildMissionPrompt planContext");
 	check("mission-pc-empty-omitted", !prompts.buildMissionPrompt({ ...base, planContext: {} }).includes("PLAN OF RECORD"));
 }
 
-// ---------------------------------------------------------------- 8. approval policy (F8)
+// ---------------------------------------------------------------- 8. approval policy
 section("8. applyApprovalEvidence (approval binds the doc as it stands)");
 {
 	const doc = "# Gate\n\n## Steps\n\n- [ ] A\n";

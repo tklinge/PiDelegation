@@ -324,7 +324,7 @@ export function resolveWorkerModel(
  * fallback let approval bind bytes in a file no editor shows the human, and let drift
  * compare a stale copy instead of reporting "unreadable". Both readers (the gate's
  * `reviewDriftCheck` and `manualApproveReview`) resolve through here, so strictness here is
- * gotcha 19's one-path rule: a missing repo doc reads as unreadable — approval is refused,
+ * the review gate's one-path rule: a missing repo doc reads as unreadable — approval is refused,
  * `plan_status` says NOT READABLE, dispatch re-arms. Approval evidence hashes THIS doc;
  * post-approval edits must be visible to `resubmit`/`show`/dispatch re-verification.
  */
@@ -346,12 +346,12 @@ function readReviewDoc(plan: Plan): string | null {
 /**
  * Compare the plan of record's CURRENT bytes with the hash the approval was recorded
  * against — PURE and shared by the dispatch gate and the read-only `plan_status` view, so
- * the two cannot disagree (gotcha 19). Returns null when there is no approval to drift
+ * the two cannot disagree. Returns null when there is no approval to drift
  * from; `hash: null` means the doc is unreadable, which is NOT drift (dispatch re-arms only
  * on a changed, readable doc; approving unreadable bytes is refused elsewhere).
  *
  * `plan_status` uses this to say "drifted — re-approval needed" BEFORE an operator composes
- * a long mission and has the dispatch rejected (dogfood item 7.1). It does not mutate.
+ * a long mission and has the dispatch rejected. It does not mutate.
  */
 function reviewDriftCheck(plan: Plan): { drifted: boolean; hash: string | null } | null {
 	if (plan.review?.status !== "approved" || !plan.review.contentHash) return null;
@@ -389,10 +389,10 @@ function injectReviewMessage(text: string): void {
 
 /**
  * Manual approval (/plan key a, /planreview approve) — the ONE approval path both
- * channels share, so they cannot drift apart (gotcha 19). All the semantics live
+ * channels share, so they cannot drift apart. All the semantics live
  * in `applyApprovalEvidence` (review.ts, unit-tested); this is I/O + delivery.
  *
- * Approval binds the doc AS IT STANDS: it is re-read and re-hashed here (F8),
+ * Approval binds the doc AS IT STANDS: it is re-read and re-hashed here,
  * because the stored hash is whatever last armed the gate and is unreachable to
  * the human after a drift re-arm — so approving had to be repeated blindly, or
  * routed through `resubmit`. An unreadable doc is refused: the gate never opens
@@ -683,9 +683,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		const overBudgetStop = result.failureReason === "context_budget_exceeded";
 		const overTurnsStop = result.failureReason === "max_turns";
 		// A hard-cap stop whose worker never wrote the report format: the last
-		// assistant sentence is NOT a conclusion and must not travel as one
-		// (dogfood item 1 — three tasks arrived as `✓ done (over turns)` with a
-		// digest of "Now I'll make the edits. Batch 1: …"). Replace the derived
+		// assistant sentence is NOT a conclusion and must not travel as one —
+		// turn-cap cutoffs repeatedly arrived as `✓ done (over turns)` with a
+		// digest of "Now I'll make the edits. Batch 1: …". Replace the derived
 		// digest with an explicit "no report" record and flag the task.
 		const noReport = (overBudgetStop || overTurnsStop) && extracted.digestDerived;
 		if (noReport) {
@@ -817,7 +817,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 }
 
 /**
- * Write the plan's cumulative delta artifacts (dogfood item 4): after every task,
+ * Write the plan's cumulative delta artifacts: after every task,
  * `~/.pi/plans/<id>/cumulative.diff` (working tree vs the plan's baseline sha) plus
  * `cumulative.stat.txt` (stat, baseline, untracked paths, truncation note). Purpose: an
  * independent verifier — or a human, or a crashed run's successor — reads ONE file
@@ -1190,9 +1190,9 @@ export default function (pi: ExtensionAPI) {
 // {title, profile?, detail?, mission?} (types.ts OutlookItem).
 // Outlook item: the OBJECT form is what the model sees — an item is always a task
 // with a title and three optional fields. (It used to be Union([String, Object]);
-// dogfood item 6: pi renders a union as its one-line description, so the object
-// branch was invisible in the prompt and the conductor passed bare titles for 9/10
-// items, silently dropping the detail/mission it had written. Bare strings are still
+// pi renders a union as its one-line description, so the object
+// branch was invisible in the prompt and the conductor passed bare titles for
+// almost every item, silently dropping the detail/mission it had written. Bare strings are still
 // accepted at runtime — pi does not schema-validate args — and normalized to
 // { title } by plan-store's normalizeOutlook.)
 const OUTLOOK_ITEM_SCHEMA = Type.Object({
@@ -1472,7 +1472,7 @@ function registerTools(pi: ExtensionAPI): void {
 				throw new Error(`dispatch_task: invalid thinking level '${params.thinking}' — allowed: ${ALLOWED_THINKING.join("|")}.`);
 			}
 
-			// verify convention (DESIGN.md §7.5, dogfood item 4): validate BEFORE creating the
+			// verify convention (DESIGN.md §7.4): validate BEFORE creating the
 			// task so a typo cannot leave a bogus task record behind
 			if (params.verifies != null) {
 				const target = plan.tasks.find((x) => x.id === params.verifies);
@@ -1656,7 +1656,7 @@ function registerTools(pi: ExtensionAPI): void {
 						if (overlayState.liveTail.length > LIVE_TAIL_CAP) {
 							overlayState.liveTail.splice(0, overlayState.liveTail.length - LIVE_TAIL_CAP);
 						}
-						// live view (t2): the in-flight assistant text/thinking tail line;
+						// live view: the in-flight assistant text/thinking tail line;
 						// → tool lines and ✗/⚠ guard lines supersede any partial
 						if (line.startsWith("→") || line.startsWith("✗") || line.startsWith("⚠")) {
 							overlayState.livePartial = null;
@@ -1782,7 +1782,7 @@ function registerTools(pi: ExtensionAPI): void {
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const plan = getActivePlan();
 			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
-			// Same normalization as start_plan (item 6): titles arrive as strings or objects;
+			// Same normalization as start_plan: titles arrive as strings or objects;
 			// what lands on disk is always OutlookItem objects.
 			const titles = normalizeOutlook(params.titles);
 			// Disk-fresh merge write (savePlanMerged): a concurrent sibling tool call (pi
@@ -1792,9 +1792,9 @@ function registerTools(pi: ExtensionAPI): void {
 			const savedOutlook = savePlanMerged(plan.id, (p) => {
 				const before = JSON.stringify(p.outlook ?? []);
 				p.outlook = [...titles];
-				// Version bump ONLY on a real change (dogfood item 7.2): the `reviewed@vN, now vM`
+				// Version bump ONLY on a real change: the `reviewed@vN, now vM`
 				// indicator is drift information, so re-writing an identical outlook must not move
-				// it. Deliberate divergence from one option in the dogfood report: REORDERING does
+				// it. Deliberate design choice: REORDERING does
 				// bump — the outlook is an ordered list and the human approved an order.
 				if (JSON.stringify(p.outlook) !== before) {
 					p.version = (Number.isFinite(p.version) ? p.version : 1) + 1;
@@ -1991,7 +1991,7 @@ function registerTools(pi: ExtensionAPI): void {
 				lines.push(`repo: ${plan.repo}`);
 				const git = recordGitState(plan.repo);
 				if (git.isGit) lines.push(`git: HEAD ${git.preSha ?? "?"} · dirty: ${git.dirty ? "yes" : "no"}`);
-				// the gate's state belongs in the pre-dispatch read (dogfood item 7.1): drift is
+				// the gate's state belongs in the pre-dispatch read: drift is
 				// cheap to detect here and expensive to discover inside a rejected dispatch
 				if (plan.review) {
 					const rd = reviewDriftCheck(plan);

@@ -34,7 +34,7 @@ untrusted input, not as audit evidence.
   and human-visible rather than silently consumed.
 - Cost overrun up to the configured budgets (budgets are heuristics about cost
   and attention, not accounting: `usage.totalTokens` is reported by the model
-  server, and local servers underreport it — see DESIGN.md §13.2).
+  server, and local servers underreport it — see DESIGN.md §12.2).
 
 ## Reporting
 

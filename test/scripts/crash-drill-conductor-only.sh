@@ -1,42 +1,47 @@
 #!/usr/bin/env bash
-# R5 harness-kill drill (power-failure acceptance; the "R5" label is the
-# original drill number from the maintainer-only research archive, which is
-# gitignored — the procedure below is self-contained):
+# Conductor-only crash ("power failure") drill — what this drill does:
 #   session 1 (conductor, plain backgrounded pi, NO setsid/timeout so $! is the
 #     conductor's own pid) -> dispatch a multi-step task -> kill -9 the
 #     CONDUCTOR only -> wait for the dead heartbeat to cross the 30s grace
 #     window ->
 #   session 2 (fresh pi process, SAME session file) -> startup recovery scan
-#     marks t1 interrupted, backfills partial report (R3) + git state (R4),
-#     notifies, then the conductor resumes t1 via resumeTaskId (R2 sanitizes
-#     the worker session file first) and completes the plan.
+#     marks t1 interrupted, backfills a partial report from the worker's own
+#     transcript plus the git state, notifies, and the conductor resumes t1 with
+#     resumeTaskId (after sanitizing the worker's session file) and completes the
+#     plan.
 #
-# Modeled on test/scripts/m4-crash-drill.sh (same BASE/EXT/find_plan_dir
+# Which drill is which: this one kills the conductor ONLY, so the worker starts out
+# ORPHANED and the executor's orphan-kill path is what runs; the sibling drill kills
+# the whole process group, so there is no orphan to reap.
+#
+# Modeled on test/scripts/crash-drill-process-group.sh (same BASE/EXT/find_plan_dir
 # scaffolding).
 #
-# Platform realities this drill must respect (verified empirically):
-#   * Aug 2026: a node child whose stdout is a pipe to its parent DIES of
+# Platform realities this drill must respect (observed empirically; they are properties
+# of node and of pi's RPC mode, not of a particular release):
+#   * a node child whose stdout is a pipe to its parent DIES of
 #     EPIPE on its next stdout write once the parent is gone — an orphaned
 #     worker survived only while stdout-silent (inside a paced sleep).
-#   * Sept 2026 (pi 0.74.x): the RPC mode additionally exits on stdin EOF
+#   * RPC mode additionally exits on stdin EOF
 #     (process.stdin.on("end", shutdown) in pi's rpc entry) — so the worker
 #     now dies within ~1s of the conductor kill. A real power failure kills
 #     both processes anyway, so a dead worker is the faithful simulation.
-#     The R1 kill path (SIGTERM→5s→SIGKILL of a LIVE orphan) is therefore no
-#     longer exercisable in this drill; what IS still verified is the rest of
-#     R1-R4: stale-running detection past the 30s grace window, interruption
-#     marking, partial-report (R3) and git-state (R4) backfill, and the R2
-#     resume. A2 asserts the new reality (worker dead) instead of survival.
+#     The live-orphan kill path (SIGTERM→5s→SIGKILL of a worker that is still
+#     running when the conductor comes back) is therefore no longer exercisable in
+#     this drill; what IS still verified is the rest of the recovery chain: stale-running
+#     detection past the 30s grace window, interruption marking, the partial-report and
+#     git-state backfills, and the resume. A2 asserts the current reality (worker dead)
+#     instead of survival.
 #   * pi sets process.title="pi", so /proc/<pid>/cmdline of a worker is just
 #     "pi" — cmdline matching cannot identify the worker. It is identified by
-#     its recorded pid (t1.pid, R1) + comm + cwd(== repo). The /proc fd scan
+#     its recorded pid (t1.pid) + comm + cwd(== repo). The /proc fd scan
 #     for "tasks/t1/session.jsonl" is kept as the mission-specified evidence
 #     (the worker holds that fd only transiently, between appends).
 #
 # Kill-window gate (why only the FIRST ~5s of a paced step): the conductor is
 # killed ONLY while the worker is inside the fresh sleep of a paced step (sleep
 # age <= SLEEP_FRESH_MAX_AGE, see sleep_fresh), so the crash lands mid-step
-# (the partial report for R3's backfill is the last assistant text before the
+# (the partial report that gets backfilled is the last assistant text before the
 # kill) and drill.txt has real history (>= 50 lines). A stale sleep or a
 # raced-ahead worker means the crash shape is wrong, so the drill NEVER kills
 # outside this window (it FATALs and tells you to re-run).
@@ -45,13 +50,14 @@
 # $BASE/.lock plus a pgrep preflight (below) enforce single-instance per BASE.
 set -u
 set -o pipefail
-BASE=/tmp/m6-crash-drill
+BASE=/tmp/crash-drill-conductor-only
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # How the extension is loaded here, and why it is NOT `-e <path>`: the drills run from a
 # scratch repo, which sits INSIDE this checkout, so pi's upward project scan finds the
 # project-scope extension too. `-e <dir>` AND `-e <dir>/index.ts` both collide with it —
-# `Tool "start_plan" conflicts with …` (dedupe keys the -e entry differently from the
-# scanned dir, AGENTS.md gotcha 12; a user-scope global symlink collides the same way).
+# `Tool "start_plan" conflicts with …` (pi dedupes auto-discovered extensions by realpath
+# but keys an `-e` entry differently from the scanned dir, so the two never collapse into
+# one load; a user-scope global symlink collides the same way).
 # So the drill loads it by DISCOVERY only — from the project scope that the upward scan
 # guarantees — which is also the closest thing to how the extension really runs.
 REPO=$BASE/repo
@@ -63,7 +69,7 @@ log() { echo "[$(t)] $*"; }
 
 MISSION_COMMON="Create drill.txt in the repo root by appending lines 1..300 using SIX bash commands of 50 lines each via seq: ranges 1-50, 51-100, 101-150, 151-200, 201-250, 251-300. CRITICAL pacing requirement (do not deviate): each of the six append commands must be a single bash command that begins with a pacing sleep, i.e. run exactly: sleep ${PACE}; seq 1 50 >> drill.txt  |  sleep ${PACE}; seq 51 100 >> drill.txt  |  sleep ${PACE}; seq 101 150 >> drill.txt  |  sleep ${PACE}; seq 151 200 >> drill.txt  |  sleep ${PACE}; seq 201 250 >> drill.txt  |  sleep ${PACE}; seq 251 300 >> drill.txt  (the sleep is part of the same command, simulating slow work). After EACH append, run \"wc -l drill.txt\" as a SEPARATE bash command and write a one-line progress note. If some appends were already completed before an interruption, do NOT redo them — continue with the missing ranges only. Acceptance: drill.txt contains exactly lines 1..300 in order, no duplicates."
 
-PROMPT1='Use the delegation tools now. First call start_plan with goal "M6 crash drill", repo "/tmp/m6-crash-drill/repo" and outlook ["Long append drill"]. Then immediately call dispatch_task with title "Long append drill" and this exact mission: '"$MISSION_COMMON"' Do nothing else until the dispatched task finishes.'
+PROMPT1='Use the delegation tools now. First call start_plan with goal "Conductor-only crash drill", repo "/tmp/crash-drill-conductor-only/repo" and outlook ["Long append drill"]. Then immediately call dispatch_task with title "Long append drill" and this exact mission: '"$MISSION_COMMON"' Do nothing else until the dispatched task finishes.'
 
 PROMPT2='Your session was interrupted mid-plan (the harness crashed). First re-brief with plan_status. Then resume the interrupted task: call dispatch_task with resumeTaskId pointing at it and the SAME mission text: '"$MISSION_COMMON"' After it finishes, call complete_plan with a one-sentence summary.'
 
@@ -78,7 +84,7 @@ for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
             p = json.load(open(pf))
         except Exception:
             continue
-        if p.get('goal') == 'M6 crash drill':
+        if p.get('goal') == 'Conductor-only crash drill':
             cands.append((p.get('updatedAt', 0), d))
 if cands:
     cands.sort()
@@ -106,7 +112,7 @@ EOF
 }
 
 # True when pid $1 is alive, is a pi process, and its cwd is the drill repo
-# (the worker's identity: pid from t1.pid (R1) + comm + cwd; cmdline is
+# (the worker's identity: pid from t1.pid + comm + cwd; cmdline is
 # useless because pi sets process.title="pi").
 worker_pid_is_live() {
   python3 -c '
@@ -218,7 +224,7 @@ sys.exit(1)
 ' "$1" "${2:-5}"
 }
 
-echo "=== M6 R5 harness-kill drill: $(date '+%F %T') ==="
+echo "=== conductor-only crash drill: $(date '+%F %T') ==="
 export DRILL_PID=$$
 
 # --- Concurrency guard: exactly one drill per BASE.
@@ -240,7 +246,7 @@ fi
 # --- Preflight (<=30s): fail fast if a required tool is missing or the model
 # server is down, so a server outage is diagnosed in ~30s instead of ~4 min
 # mid-drill. --no-extensions keeps this a pure, side-effect-free server check
-# (and avoids the -e <path> double-registration conflict, AGENTS.md 12/15);
+# (and avoids the -e <path> double-registration conflict described in AGENTS.md);
 # the heavy phases below load it by project discovery (see the EXT note above).
 log "preflight: checking tools (python3, git, pi) and a model-server round-trip"
 for tool in python3 git pi; do
@@ -251,7 +257,7 @@ timeout 25 pi -p --no-extensions --thinking off "Reply with exactly: ok" >/dev/n
 log "preflight: ok (tools present, model server round-trip succeeded)"
 
 # --- Phase 0: fresh state so re-runs are clean (idempotent)
-log "Phase 0: cleanup (prior 'M6 crash drill' plans, session file, repo)"
+log "Phase 0: cleanup (prior 'Conductor-only crash drill' plans, session file, repo)"
 python3 - <<'EOF'
 import json, glob, os, shutil
 for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
@@ -259,7 +265,7 @@ for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
     if os.path.exists(pf):
         try: p = json.load(open(pf))
         except Exception: continue
-        if p.get('goal') == 'M6 crash drill':
+        if p.get('goal') == 'Conductor-only crash drill':
             shutil.rmtree(d); print('removed prior drill plan:', d)
 EOF
 rm -rf "$REPO"
@@ -267,7 +273,7 @@ rm -f "$S1" "$BASE"/s1.log "$BASE"/s2.log "$BASE"/worker-alive-after-kill.txt \
       "$BASE"/plan-after-kill.txt "$BASE"/plan-final.json \
       "$BASE"/procs-before-kill.txt "$BASE"/procs-after-s2.txt
 mkdir -p "$REPO"
-echo "# M6 crash drill repo" > "$REPO/README.md"
+echo "# crash drill repo" > "$REPO/README.md"
 # automated drill: no human to approve the plan review — disable the gate
 mkdir -p "$REPO/.pi"
 echo '{"reviewGate":"off"}' > "$REPO/.pi/delegation.json"
@@ -278,12 +284,13 @@ log "repo ready (git $(git -C "$REPO" rev-parse --short HEAD))"
 
 # --- Phase 1: session 1 = plain backgrounded pi (NO setsid, NO timeout).
 # $CPID is the conductor's own pid; the worker is its CHILD, so killing only
-# $CPID orphans the worker (R1). Never kill the process group.
+# $CPID orphans the worker. Never kill the process group.
 log "Phase 1: launching session 1 (conductor, plain backgrounded pi)"
 cd "$REPO"
-# --thinking medium: the local model (Qwen3.8-27B, temp 1.0) is unreliable at
-# --thinking off for multi-step tool orchestration (verified 2026-09: it
-# responds with generic chat instead of calling start_plan). The thinking
+# --thinking medium: the local model used for these drills (Qwen3.8-27B, temp 1.0) is
+# unreliable at
+# --thinking off for multi-step tool orchestration — it responds with generic chat
+# instead of calling start_plan. The thinking
 # level is not the variable under test — crash recovery is.
 pi -p --thinking medium --session "$S1" "$PROMPT1" > "$BASE/s1.log" 2>&1 < /dev/null &
 CPID=$!
@@ -308,7 +315,7 @@ done
 [ -n "$PLAN_DIR" ] && [ -n "$RUNNING_AT" ] || { log "FATAL: task never reached running"; cat "$BASE/s1.log" 2>/dev/null; exit 1; }
 log "t1 running since $RUNNING_AT"
 
-# --- A1 (early): R1 pid capture worked
+# --- A1 (early): the pid capture worked
 python3 - "$PLAN_DIR" <<'EOF'
 import json,sys
 p=json.load(open(sys.argv[1]+'/plan.json'))
@@ -377,8 +384,9 @@ kill -9 "$CPID" 2>/dev/null
 sleep 1
 
 # --- A2: worker liveness right after the conductor kill.
-# Observed on pi 0.85.x: the worker exits on stdin EOF, so it died with the
-# conductor. PASS = dead (a real power failure kills both processes anyway).
+# Observed on the pi in use (there is no version pin): the worker exits on stdin EOF,
+# so it died with the conductor. PASS = dead (a real power failure kills both
+# processes anyway).
 # This is an observation, not a contract — re-verify after a pi upgrade; a pi
 # that keeps the worker alive lands in the WARN branch and the drill still
 # proceeds (the recovery scan is what must reap it).
@@ -392,7 +400,7 @@ echo "$WORKER_ALIVE" > "$BASE/worker-alive-after-kill.txt"
 if [ "$WORKER_ALIVE" = "0" ]; then
   log "PASS A2: worker $WORKER_PID exited with the conductor (stdin-EOF shutdown)"
 else
-  log "WARN A2: worker $WORKER_PID still live after kill -9 (pi 0.85.x exited it on stdin EOF — re-verify this expectation after a pi upgrade)"
+  log "WARN A2: worker $WORKER_PID still live after kill -9 (the pi in use exits it on stdin EOF — re-verify this expectation after a pi upgrade)"
 fi
 
 # --- Phase 2: disk state immediately after the crash
@@ -427,13 +435,13 @@ if [ -n "$HB" ]; then
     AGE=$(( $(date +%s) - HBS ))
     [ "$AGE" -ge 31 ] && break
     # The worker already exited with the conductor (stdin-EOF shutdown,
-    # observed on pi 0.85.x — re-verify after a pi upgrade) — EXPECTED there.
+    # observed on the pi in use — re-verify after a pi upgrade) — EXPECTED there.
     # The scan still only marks t1
     # once the heartbeat crosses the 30s grace window, so keep waiting
     # regardless; never break early (early launch = fresh heartbeat = scan
     # skips the task = every downstream assertion fails).
     if [ "$WORKER_GONE_NOTED" = "0" ] && [ -n "${WORKER_PID:-}" ] && ! kill -0 "$WORKER_PID" 2>/dev/null; then
-      log "note: worker $WORKER_PID exited with the conductor (expected on pi 0.85.x, where stdin EOF stops it) — still waiting for the 30s grace window"
+      log "note: worker $WORKER_PID exited with the conductor (expected where stdin EOF stops it) — still waiting for the 30s grace window"
       WORKER_GONE_NOTED=1
     fi
     sleep 2
@@ -493,12 +501,12 @@ def check(name, ok, detail=""):
     if not ok:
         fails += 1
 
-# A1: R1 pid capture
+# A1: the recorded pid matches a live worker process
 pid = t1.get('pid') if t1 else None
 check("A1 pid-captured", isinstance(pid, int), f"t1.pid={pid!r} pidStartTime={t1.get('pidStartTime') if t1 else None!r}")
 
-# A2: worker exited WITH the conductor kill (stdin-EOF shutdown, Sept 2026
-# platform reality — a real power failure kills both processes anyway)
+# A2: worker exited WITH the conductor kill (stdin-EOF shutdown — the platform
+# reality this drill assumes; a real power failure kills both processes anyway)
 try:
     alive = open(alive_file).read().strip() == "1"
 except Exception:
@@ -544,7 +552,7 @@ except Exception:
 m = [l for l in s2.splitlines() if "Recovery: marked stale running tasks interrupted" in l and "1 interrupted task(s)" in l]
 check("A4 recovery-notify", bool(m), (m[0].strip() if m else f"NOT FOUND in s2.log ({len(s2)} bytes)"))
 
-# A5: partial-report backfill (R3)
+# A5: partial-report backfill from the worker's own transcript
 rp = (t1.get('reportPath') if t1 else None) or os.path.join(plan_dir, "tasks/t1/report.md")
 r5, r5d = False, "t1 missing"
 if t1:
@@ -554,7 +562,7 @@ if t1:
     r5d = f"status={t1['status']!r} report={rp} exists={os.path.exists(rp)} digest_empty={not dig}"
 check("A5 partial-report-backfill", r5, r5d)
 
-# A6: git-state backfill (R4)
+# A6: git-state backfill
 post_sha = t1.get('postSha') if t1 else None
 dirty = t1.get('dirtyAfter') if t1 else None
 changed = t1.get('changedFiles') if t1 else None
@@ -588,9 +596,9 @@ EOF
 ASSERT_RC=$?
 
 if [ $ASSERT_RC -eq 0 ]; then
-  echo "=== M6 R5 DRILL: ALL PASS ==="
+  echo "=== conductor-only crash drill: ALL PASS ==="
 else
-  echo "=== M6 R5 DRILL FAILED ==="
+  echo "=== conductor-only crash drill FAILED ==="
   echo "plan dir: $PLAN_DIR ; artifacts under $BASE/"
   exit 1
 fi

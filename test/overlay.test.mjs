@@ -509,7 +509,7 @@ section("9. turns-bar-helpers");
 	h.ov.dispose();
 }
 
-// ---------------------------------------------------------------- 10. widget review suffix (t6)
+// ---------------------------------------------------------------- 10. widget review suffix
 section("10. widget-review-suffix");
 
 {
@@ -534,7 +534,7 @@ section("10. widget-review-suffix");
 	check("widget-running-with-review", wRun.includes("t1 running") && wRun.includes("\u23f8 review pending"), wRun);
 }
 
-// ---------------------------------------------------------------- 11. live-view note composer (item 3)
+// ---------------------------------------------------------------- 11. live-view note composer
 section("11. live-note-composer");
 {
 	// mkOverlay's default opts have no steerRunning — the `n` key must refuse there, not

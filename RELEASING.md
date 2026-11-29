@@ -6,8 +6,9 @@ tag mapped". Written for someone (including future-you) running this at
 should look like, and what to do if it isn't.
 
 All commands run from the repo root unless stated otherwise. Output
-captures below are real, from the pre-release tree on 2026-11-28
-(pnpm-less; npm 9.2.0, node v22.22.1, pi 1.6.1). Items marked
+captures below are real, from the pre-release tree (pnpm-less; npm 9.x on
+node 22) — the pi in them is whatever was installed then, since the repo
+pins no pi version: record the version *your* run used. Items marked
 **(documented, not captured)** could not be verified without registry
 credentials or a live model server.
 
@@ -23,7 +24,7 @@ inherits an earlier silent failure.
 
 ```bash
 node --version      # expect: v22.19.0 or newer (engines.node >=22.19.0 mirrors pi's own engines)
-pi --version        # expect: a version like `1.6.1` — record it in your release notes
+pi --version        # expect: a version like `1.x.y` — record it in your release notes
 npm --version       # expect: 9.x or 10.x (anything current ships with node 22)
 which pi            # expect: e.g. /home/<you>/.local/bin/pi
 ```
@@ -34,13 +35,13 @@ If `node --version` is older than 22.19.0: install node 22 LTS first
 tested on 22+.
 
 **pi install:** typecheck and tests import pi's own packages; the locator
-(AGENTS.md "Conventions") tries `$PI_JITI`, then `which pi`, then
+(AGENTS.md "Code conventions") tries `$PI_JITI`, then `which pi`, then
 `~/.local/lib/node_modules/@earendil-works/pi-coding-agent`. If none
 exists, `npm run typecheck` fails with
 `cannot locate the pi install (set PI_JITI to pi's bundled jiti, e.g.
 …/pi-coding-agent/node_modules/jiti/lib/jiti.mjs)` → install pi globally
 (`npm i -g @earendil-works/pi-coding-agent`) or export `PI_JITI`. There is
-**no pin** to a specific pi version — DESIGN.md §13.1: this battery run
+**no pin** to a specific pi version — DESIGN.md §12.1: this battery run
 against the *installed* pi **is** the compatibility test.
 
 **npm account (only needed at §7, but fix it now so you're not blocked
@@ -77,7 +78,7 @@ npm run check   # runs, in order: typecheck → lint → test (5 suites) → tes
 these landmarks (in this order):
 
 ```
-[typecheck] pi: /home/<you>/.local/lib/node_modules/@earendil-works/pi-coding-agent (v1.6.1)
+[typecheck] pi: /home/<you>/.local/lib/node_modules/@earendil-works/pi-coding-agent (v<the pi you ran>)
 [typecheck] OK — no type errors
 > biome lint
 Checked 17 files in NNms. No fixes applied.          ← exit 0, zero diagnostics
@@ -89,10 +90,11 @@ ALL OVERLAY TESTS PASSED
 Usage: /delegation-test <mission> | /delegation-test --resume <planId>[:tN]
 ```
 
-(Exact PASS counts drift as suites grow; last verified run: guards 57 ·
-tools 345 · review 52 · transcript 18 · overlay 68, 0 FAIL.) Any `FAIL`
-line or non-zero exit → fix before releasing; do not publish over a red
-suite.
+(Exact PASS counts grow as suites grow — what must hold is one
+`ALL … PASSED` line per suite and **zero** `FAIL` lines. Read the counts
+in your own run; do not compare them against a number copied from here.)
+Any `FAIL` line or non-zero exit → fix before releasing; do not publish
+over a red suite.
 
 **What a pi-drift failure looks like.** pi releases often and moves
 internals. Two signatures:
@@ -111,15 +113,15 @@ internals. Two signatures:
   extension loading or print-mode command dispatch changed) → fix before
   anything else; nothing downstream is trustworthy.
 
-**No CI.** There is deliberately no hosted CI (owner decision 2026-11-27,
-plan doc Decisions §2): this battery is the entire automated gate, and it
+**No CI.** There is deliberately no hosted CI (owner decision, 2026-11-27):
+this battery is the entire automated gate, and it
 runs *here*, right now. Do not "just add a workflow" mid-release.
 
 ## 3. Crash drills (optional, strongly recommended before a release)
 
 ```bash
-bash test/scripts/m4-crash-drill.sh    # kill -9 the WHOLE process group mid-task → recovery resumes it
-bash test/scripts/m6-crash-drill.sh    # kill -9 the CONDUCTOR only → orphan-kill path
+bash test/scripts/crash-drill-process-group.sh   # kill -9 the WHOLE process group mid-task → recovery resumes it
+bash test/scripts/crash-drill-conductor-only.sh  # kill -9 the CONDUCTOR only → orphan-kill path
 ```
 
 These are the **only end-to-end proof** that crash recovery and the
@@ -128,10 +130,10 @@ orphan-kill path work; the no-LLM suites cannot cover them. They need a
 `FATAL: model server unreachable — start it before running the drill`).
 They are **single-instance** (`flock` on `$BASE/.lock` + pgrep preflight —
 `FATAL: another drill instance holds …` / `another drill conductor is
-already running` → kill the other run). **m6's kill is gated to a fresh
+already running` → kill the other run). **The conductor-only drill's kill is gated to a fresh
 pacing-sleep window**: if the worker raced ahead of the pacing sleeps you
-get a `FATAL` telling you to re-run — just re-run; the drill writes to
-`/tmp/m{4,6}-crash-drill` and cleans up its scratch repo state itself.
+get a `FATAL` telling you to re-run — just re-run; the drills write to
+`/tmp/crash-drill-process-group` and `/tmp/crash-drill-conductor-only` and clean up their scratch repo state themselves.
 Both drills finish unattended; expect minutes, not seconds. Pass = script
 exits 0 with its final success line; anything else = not releasable
 without investigation. (Documented, not captured here — no model server
@@ -143,18 +145,20 @@ in the pre-release environment.)
 npm pack --dry-run
 ```
 
-Expect `total files: 18`, ~116 kB packed / ~355 kB unpacked, and exactly:
+Expect `total files: 20` (~160 kB packed / ~485 kB unpacked — sizes drift
+with doc edits, the
+count and the list do not), and exactly:
 
 ```
 .pi/delegation.example.json
 .pi/extensions/delegation/{conductor,config,index,plan-store,prompts,review,transcript,types,ui,worker}.ts   (10 files)
-AGENTS.md  CHANGELOG.md  DESIGN.md  LICENSE  README.md  RELEASING.md  package.json
+AGENTS.md  CHANGELOG.md  CONDUCTING.md  DESIGN.md  LICENSE  README.md  RELEASING.md  SECURITY.md  package.json
 ```
 
 Must **not** appear: `local/`, `test/`, `scripts/`, `biome.json`,
 `tsconfig.json`, `package-lock.json`, `.pi/plan-review/`,
 `node_modules/`. (`RELEASING.md` is in the list — the
-tarball documents itself; if you count 17 without it, `files` in
+tarball documents itself; if you count 19 without it, `files` in
 `package.json` lost the entry.) Wrong count or a stray path → fix the
 `files` allowlist in `package.json` and re-run. (The `pi` manifest key
 points at `./.pi/extensions/delegation/index.ts`; that file must be in
@@ -186,9 +190,9 @@ cd /tmp && HOME=$H pi -p --thinking off "/delegation-test"
 ```
 
 No Usage line → the `pi` manifest / `files` list is broken in the tarball;
-do not publish. (This recipe is t5's, verified green: `pi install` →
+do not publish. (This recipe has been run green: `pi install` →
 `Installed`, `pi list` shows it, Usage line prints, double-load even
-conflicts with `Tool "start_plan" conflicts with …` which proves the five
+conflicts with `Tool "start_plan" conflicts with …` which proves the seven
 tools registered.) Cleanup + proof your real HOME survived:
 
 ```bash
@@ -307,7 +311,8 @@ Failure modes: no delegation tools → auto-discovery broke (pi packaging
 regression; compare §4's `pi list`). `Tool "start_plan" conflicts with …`
 → you are inside *this checkout*: an installed package is a **copy** — a
 different realpath than the project-local `.pi/extensions/delegation`, so
-both load (gotcha 12). That is expected and harmless **outside** this
+both load (AGENTS.md → "Extension loading is realpath-deduped"). That is
+expected and harmless **outside** this
 repo; in-repo, maintainers keep the **symlink** install
 (`ln -s "$PWD/.pi/extensions/delegation" ~/.pi/agent/extensions/delegation`),
 which realpath-dedupes. Package smokes belong in a scratch cwd + scratch
@@ -321,10 +326,14 @@ Commit the docs (they were written pre-publish; now make them true):
   `pi install npm:pi-delegation`" wording with the real line:
   `pi install npm:pi-delegation` (try-once: `pi -e npm:pi-delegation`),
   keeping the symlink instructions as the *dev/in-repo* path and the
-  package copy as the *user* path (gotcha-12 note).
-- `DESIGN.md` §14 first bullet: mark **done**; replace the 6-step TODO
-  checklist with a pointer to this file (`RELEASING.md` is the runbook of
-  record).
+  package copy as the *user* path (the "Extension loading is realpath-deduped"
+  note in `AGENTS.md`).
+- `DESIGN.md` §13 first bullet ("Packaging / sharing"): update its status
+  wording — it currently says the package is packaged but **nothing is
+  published yet**, which is true until this step runs and false after it.
+  It already points at `RELEASING.md` as the runbook of record; keep that
+  pointer, do not re-expand it into a checklist here. (Do *not* pre-apply
+  this: before a real publish the sentence is accurate and must stay.)
 - `CHANGELOG.md` for the *next* release starts fresh with its own
   `## 0.2.0 - Unreleased`-style heading at the first entry after it.
 - `AGENTS.md` "Install" section gains the one line: published users run

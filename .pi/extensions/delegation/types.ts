@@ -97,7 +97,7 @@ export interface Task {
 	 * Paths already dirty when this task started (0 ⇒ clean baseline). The delta
 	 * is content-based (worker.ts `taskFileDelta`), so this only qualifies the
 	 * list: `changedFiles: []` with `preDirtyCount > 0` means "this task changed
-	 * nothing", not "git shows nothing" (dogfood item 5).
+	 * nothing", not "git shows nothing".
 	 */
 	preDirtyCount?: number;
 	/** True when part of the delta could not be content-compared (hashes unavailable). */
@@ -109,7 +109,7 @@ export interface Task {
 	steerings?: SteerNote[];
 	/**
 	 * Task id this task VERIFYs (e.g. "t7" → shown as "t7 verified by t9"). A convention,
-	 * not an engine mode (dogfood item 4): the verifier is an ordinary dispatched worker
+	 * not an engine mode: the verifier is an ordinary dispatched worker
 	 * whose mission is "verify, do not fix", armed with the plan's `cumulative.diff` and
 	 * the repo's own gate commands; the conductor owns the acceptance criteria because it
 	 * is the only place that context exists. Set by `dispatch_task(verifies=…)`, shown in
@@ -218,7 +218,7 @@ export interface DelegationConfig {
 	cumulativeDiffCapBytes: number;
 	/**
 	 * Per-worker turn cap (assistant turns). Sized for a multi-step task that also
-	 * verifies its own work (~90–130 turns observed in this repo's dogfood plan);
+	 * verifies its own work (~90–130 turns observed for such tasks);
 	 * the context budget, not this cap, is what bounds a runaway task's cost, and a
 	 * cap hit is no longer fatal — the worker gets `handoffGraceMs` to write a
 	 * handoff report first.

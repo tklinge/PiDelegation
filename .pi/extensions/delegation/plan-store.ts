@@ -276,11 +276,11 @@ export function listRecoverablePlans(): Plan[] {
 // ---------------------------------------------------------------- mutations
 
 /**
- * Normalize whatever the conductor passed into stored `OutlookItem` objects
- * (dogfood item 6). The tool schema used to be `Union([String, Object])`; a union
+ * Normalize whatever the conductor passed into stored `OutlookItem` objects. The tool
+ * schema used to be `Union([String, Object])`; a union
  * whose object branch is invisible in the rendered prompt means a model that guesses
  * the string form also loses `detail`/`mission` silently — which is what happened in
- * the dogfood plan, where 9/10 outlook items carried only `title`, so the
+ * practice: almost every outlook item carried only `title`, so the
  * plan-of-record doc never held the written intent a human was asked to approve.
  *
  * The schema now lists the OBJECT form only (all four fields visible to the model);
@@ -388,12 +388,12 @@ export const RECOVERY_GRACE_MS = 30_000;
  * nothing; the next session start picks the task up. Returns the plans that
  * were modified.
  *
- * before stamping "interrupted" the scan also (R1) kills
- * an orphaned worker — a task whose recorded pid is alive AND whose /proc
+ * before stamping "interrupted" the scan also kills
+ * an orphaned worker (DESIGN.md §5.4) — a task whose recorded pid is alive AND whose /proc
  * starttime matches the recorded one (a fresh heartbeat already `continue`s
  * above, so a live same-starttime pid is by definition orphaned; absent pid
- * or starttime mismatch → no kill, back-compat); (R3) backfills a partial
- * report + digest from the worker session; (R4) backfills git state so the
+ * or starttime mismatch → no kill, back-compat); it backfills a partial
+ * report + digest from the worker session, and backfills git state so the
  * next dispatch's WORKING STATE preamble is complete after a power loss.
  * onOrphanKilled is invoked once per killed orphan (notify the user).
  */
@@ -445,15 +445,15 @@ export function recoverStalePlans(
 
 /**
  * after stamping a task "interrupted", recover what the
- * sudden death would otherwise have lost — (R3) the last assistant text from
+ * sudden death would otherwise have lost — the last assistant text from
  * the worker session becomes a partial report.md + digest, same shape as the
- * guard-abort partial reports; (R4) a fresh git snapshot (postSha/dirtyAfter/
+ * guard-abort partial reports; plus a fresh git snapshot (postSha/dirtyAfter/
  * changedFiles vs preSha) so WORKING STATE preambles are complete. Never throws.
  */
 function backfillInterruptedTask(plan: Plan, task: Task): void {
 	try {
 		const cfg = loadConfig(plan.repo);
-		// R3: partial-report backfill — the recorded sessionPath is verified
+		// partial-report backfill — the recorded sessionPath is verified
 		// against the plan dir first (a corrupt plan.json must never point the
 		// recovery scan at a file outside the plan dir)
 		const sess = verifyTaskFilePath(plan.id, task.id, task.sessionPath, "session");
@@ -469,7 +469,7 @@ function backfillInterruptedTask(plan: Plan, task: Task): void {
 				task.digestDerived = digestDerived || undefined;
 			}
 		}
-		// R4: git-state backfill
+		// git-state backfill
 		if (cfg.gitRecord) {
 			const post = recordGitState(plan.repo);
 			if (post.isGit) {
@@ -590,7 +590,7 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 	lines.push(summary.trim());
 	lines.push("");
 	lines.push("## Tasks");
-	// verify convention (dogfood item 4): show both directions — which task a task
+	// verify convention (DESIGN.md §7.4): show both directions — which task a task
 	// checked, and who checked each task — so the report answers "was this verified?"
 	const verifiedBy = new Map<string, string[]>();
 	for (const t of plan.tasks) {

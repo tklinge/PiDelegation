@@ -30,7 +30,7 @@
  *   blame. House style is tabs, double quotes, long lines fine; keep diffs
  *   minimal. If a formatter is ever adopted it must be its own isolated commit.
  * - `typecheck` links the INSTALLED pi's types on purpose (see above): that is how
- *   the no-pin compatibility policy (DESIGN.md §13.1) is enforced — pi releases
+ *   the no-pin compatibility policy (DESIGN.md §12.1) is enforced — pi releases
  *   often and there is no version pin, so this run plus the five suites ARE the
  *   compatibility test after a pi upgrade.
  *

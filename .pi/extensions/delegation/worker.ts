@@ -6,7 +6,9 @@
  * context watchdog (one-shot 75% wrap-up nudge / hard-ceiling graceful
  * abort), the turn cap and loop detector, and extracts the mandated report.
  *
- * The transport is behind an interface (RpcTransport today); tests inject
+ * The transport is behind an interface (RpcTransport today, speaking pi's
+ * JSONL RPC protocol — `rpc.md` below means pi's own bundled
+ * `docs/rpc.md`); tests inject
  * fakes via RunWorkerOptions.transport.
  */
 
@@ -712,8 +714,8 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	// Turn-cap stop: ask for the handoff report, then give the worker a real
 	// window to write one. The old shape steered and aborted in the same breath —
 	// and the RPC abort cancels the very turn the report would be written in, so
-	// the "graceful handoff" almost never arrived (3 of 10 tasks in the dogfood
-	// plan ended `done (over turns)` with a mid-sentence digest). Here: no abort
+	// the "graceful handoff" almost never arrived — repeatedly, tasks ended
+	// `done (over turns)` with a mid-sentence digest. Here: no abort
 	// command, and the kill ladder is armed at handoffGraceMs; agent_settled
 	// resolves the run as soon as the report lands.
 	const abortForTurns = () => {
@@ -978,7 +980,7 @@ export function readProcStartTime(pid: number): string | null {
 	}
 }
 
-// ---------------------------------------------------------------- R11: /proc availability
+// ---------------------------------------------------------------- /proc availability
 
 let procUnavailableWarned = false;
 
@@ -993,7 +995,7 @@ export function isProcUnavailable(root: string = "/proc"): boolean {
 }
 
 /**
- * One-time (per process) visibility for the R11 degradation: on non-Linux
+ * One-time (per process) visibility for the /proc-unavailable degradation: on non-Linux
  * systems /proc/<pid>/stat cannot be read, so the recovery scan's PID-reuse
  * guard can never confirm an orphaned worker's identity and will NOT kill it
  * (the task is stamped interrupted, but the worker process may keep running).
@@ -1056,7 +1058,7 @@ export interface GitState {
 	 * makes the per-task delta content-based instead of path-presence-based:
 	 * a path that was already dirty and is byte-identical afterwards was NOT
 	 * touched by this task, and one whose bytes changed was, no matter which
-	 * state it started in (DESIGN.md §10, dogfood item 5).
+	 * state it started in (DESIGN.md §10).
 	 * Absent/empty when hashing was impossible → the delta degrades to path
 	 * presence and marks itself unverified.
 	 */
@@ -1196,7 +1198,7 @@ export interface TaskFileDelta {
 }
 
 /**
- * The honest per-task delta (DESIGN.md §10; dogfood item 5). `taskGitDelta()`
+ * The honest per-task delta (DESIGN.md §10). `taskGitDelta()`
  * answers "which paths became dirty", which silently reports **nothing** for a
  * file that was already dirty when the task started and got rewritten by it —
  * and because "workers never commit" is the rule, a dirty baseline is the normal
@@ -1342,10 +1344,9 @@ export function gitStatusBlock(repo: string): string {
 
 /**
  * The plan's cumulative working-tree delta vs its baseline sha, for the
- * `cumulative.diff` / `cumulative.stat.txt` artifacts (dogfood item 4). An
+ * `cumulative.diff` / `cumulative.stat.txt` artifacts. An
  * independent verifier otherwise has to re-derive which change belongs to which task
- * from raw git — that re-derivation is what cost ~8 `npm run check` runs in the
- * dogfood plan.
+ * from raw git — re-derivation that repeatedly burned whole verification runs.
  *
  * Read-only (porcelain + diff, no stash, no index writes — AGENTS.md), and honest
  * about its limits: `git diff <base>` covers tracked content only, so untracked

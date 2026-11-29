@@ -36,7 +36,7 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 	lines.push("");
 	lines.push("## Steps");
 	lines.push("");
-	// Dogfood item 7.3: the doc numbers steps, the engine numbers tasks, and they are NOT
+	// The doc numbers steps, the engine numbers tasks, and they are NOT
 	// the same numbering (ids come from dispatch order). Say it in the doc the human reads,
 	// rather than re-deriving ids into the doc (which would re-hash an approved doc on every
 	// dispatch).
@@ -54,9 +54,9 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 		if (detail) lines.push(`  - ${detail}`);
 		const mission = typeof item.mission === "string" ? item.mission.replace(/\s+/g, " ").trim() : "";
 		if (mission) {
-			// dogfood item 6b: if the plan-of-record doc does not show the task intent, the human
+			// If the plan-of-record doc does not show the task intent, the human
 			// approves titles while the real intent sits unseen in plan.json. Capped at 2 KiB (the
-			// reviewer asked for a short doc), middle-out so the next step survives the cut.
+			// doc must stay short enough for a human to approve), middle-out so the next step survives the cut.
 			lines.push(`  - mission: ${capToBytes(mission, 2048)[0]}`);
 		}
 	}
@@ -194,7 +194,7 @@ export type ApprovalOutcome =
 
 /**
  * Approval policy of the review gate: approval binds the bytes that exist AT
- * APPROVAL TIME (finding F8). The caller re-reads the doc of record and passes
+ * APPROVAL TIME. The caller re-reads the doc of record and passes
  * it here, so approval can always close the gate whatever re-armed it (drift
  * check at dispatch, `resubmit`, `set_outlook(reReview)`). Inheriting the stored
  * hash instead — the old behavior — left the human approving bytes the gate had

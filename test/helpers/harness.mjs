@@ -1,8 +1,11 @@
 /**
  * PiDelegation — shared test harness (not a test itself; run via the suites).
  *
- * Extracted verbatim from the five test/*.test.mjs suites (finding F5): the
- * pi/jiti locator, the per-suite watchdog, and the check() assertion counter.
+ * One home for the three pieces of plumbing every suite in test/ needs — the
+ * pi/jiti locator, the per-suite watchdog, and the check() assertion counter — so a fix
+ * lands once: a new pi install layout or jiti path only has to be taught to
+ * findPiInstalls() below, and all five suites plus scripts/typecheck.mjs (which imports
+ * this rather than mirroring it) get it together.
  * Plain node, no deps — import from a suite, never run directly.
  *
  *   findJiti() / importCreateJiti() — locate pi's bundled jiti
@@ -15,12 +18,13 @@
  *       so scripts/typecheck.mjs shares ONE locator instead of mirroring it.
  *   createWatchdog({ capMs, counters }) — hard wall-clock cap + section
  *       tracking; turns uncaught exceptions into a labeled, non-stack-only
- *       failure. counters:false reproduces the review suite's leaner message
- *       (no checks=/failed= part, no counter updates).
+ *       failure. A hung await otherwise exits 0 with no final tally, which is
+ *       indistinguishable from green. counters:false reproduces the review
+ *       suite's leaner message (no checks=/failed= part, no counter updates).
  *   createCheck(wd, { dashExtra, trimEnd }) — PASS/FAIL logger wired to the
  *       watchdog's lastCheck/checks/failed tracking; the running failure
- *       count lives on check.failures. Variants reproduce the exact output
- *       shape each suite printed before extraction.
+ *       count lives on check.failures. The variants exist so each suite keeps
+ *       printing exactly its own output shape.
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";

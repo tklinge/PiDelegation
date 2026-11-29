@@ -20,7 +20,7 @@ export const REPORT_FORMAT = `### Digest
  * Worker requirement bullets — SINGLE SOURCE: rendered verbatim
  * in BOTH the system protocol and the mission's REQUIREMENTS block so the two
  * copies can never drift. The report FORMAT deliberately stays in both (recency
- * helps local models; DESIGN.md §13.6) — only the requirement bullets are shared.
+ * helps local models; DESIGN.md §12.6) — only the requirement bullets are shared.
  */
 export const WORKER_REQUIREMENTS: string[] = [
 	"- Work autonomously until the mission's acceptance criteria are met, or you cannot proceed well.",
@@ -165,8 +165,8 @@ ${REPORT_FORMAT}`);
  *
  * The cut is **middle-out, never head-only**. A report's LAST sections are the
  * reviewer-relevant ones — `## Open Issues / Needs Decision`, the hand-off notes
- * for the next task — and head-only capping deleted exactly those: three reports
- * of one dogfood plan came out byte-identical at the 8 KB cap, each minus its
+ * for the next task — and head-only capping deleted exactly those: in one real plan,
+ * three reports came out byte-identical at the 8 KB cap, each minus its
  * Needs Decision section, and the plan's last task had to reconstruct that
  * content from the code. So keep roughly the first 70% (`### Digest` + Summary,
  * what a reader orients on) and the rest as the tail, cut the middle, and NAME

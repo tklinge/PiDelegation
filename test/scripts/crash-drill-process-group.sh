@@ -1,23 +1,28 @@
 #!/usr/bin/env bash
-# M4 crash-recovery drill (DESIGN.md §5.4):
-#   session 1 (conductor, pinned session file) -> kill -9 whole process group mid-task
+# Whole-process-group crash-recovery drill (DESIGN.md §5.4) — what this drill does:
+#   session 1 (conductor, pinned session file) -> kill -9 the WHOLE process group mid-task
 #   -> session 2 (fresh pi process, SAME session file) -> recovery scan + plan_status
 #      -> dispatch_task resumeTaskId=t1 -> complete_plan
-# Extended (M4 part 2): negative live-load-check case — a FRESH second pi window
-# starting while t1 is live must NOT false-stamp it interrupted (heartbeat liveness).
+# Second half — NEGATIVE case: a FRESH second pi window starting while t1 is live must NOT
+# stamp it interrupted (heartbeat liveness).
 # Session 2 starts only after the dead heartbeat crosses the 30s grace window.
+#
+# Which drill is which: this one kills the conductor AND its worker (whole group), so
+# recovery starts from an interrupted worker; the sibling drill kills the conductor only
+# and exercises the orphaned-worker path.
 #
 # Concurrency: DO NOT run two drills against the same BASE — a flock on
 # $BASE/.lock plus a pgrep preflight (below) enforce single-instance per BASE.
 set -u
 set -o pipefail
-BASE=/tmp/m4-crash-drill
+BASE=/tmp/crash-drill-process-group
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # How the extension is loaded here, and why it is NOT `-e <path>`: the drills run from a
 # scratch repo, which sits INSIDE this checkout, so pi's upward project scan finds the
 # project-scope extension too. `-e <dir>` AND `-e <dir>/index.ts` both collide with it —
-# `Tool "start_plan" conflicts with …` (dedupe keys the -e entry differently from the
-# scanned dir, AGENTS.md gotcha 12; a user-scope global symlink collides the same way).
+# `Tool "start_plan" conflicts with …` (pi dedupes auto-discovered extensions by realpath
+# but keys an `-e` entry differently from the scanned dir, so the two never collapse into
+# one load; a user-scope global symlink collides the same way).
 # So the drill loads it by DISCOVERY only — from the project scope that the upward scan
 # guarantees — which is also the closest thing to how the extension really runs.
 REPO=$BASE/repo
@@ -26,7 +31,7 @@ PLANS="$HOME/.pi/plans"
 t() { date '+%H:%M:%S'; }
 log() { echo "[$(t)] $*"; }
 
-PROMPT1='Use the delegation tools now. First call start_plan with goal "M4 crash drill", repo "/tmp/m4-crash-drill/repo" and outlook ["Long append drill"]. Then immediately call dispatch_task with title "Long append drill" and mission: Create drill.txt in the repo root by appending lines 1..400 using EIGHT bash commands of 50 lines each (seq). After EACH append run "wc -l drill.txt" as a separate bash command. Report when done. Do nothing else until the dispatched task finishes.'
+PROMPT1='Use the delegation tools now. First call start_plan with goal "Process-group crash drill", repo "/tmp/crash-drill-process-group/repo" and outlook ["Long append drill"]. Then immediately call dispatch_task with title "Long append drill" and mission: Create drill.txt in the repo root by appending lines 1..400 using EIGHT bash commands of 50 lines each (seq). After EACH append run "wc -l drill.txt" as a separate bash command. Report when done. Do nothing else until the dispatched task finishes.'
 
 PROMPT2='Your session was interrupted mid-plan. Re-brief with plan_status first. Then resume the interrupted task: call dispatch_task with resumeTaskId pointing at it and the same mission text (Create drill.txt in the repo root by appending lines 1..400 using EIGHT bash commands of 50 lines each (seq), with a separate wc -l check after each append). After it finishes, call complete_plan with a one-sentence summary.'
 
@@ -41,7 +46,7 @@ for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
             p = json.load(open(pf))
         except Exception:
             continue
-        if p.get('goal') == 'M4 crash drill':
+        if p.get('goal') == 'Process-group crash drill':
             cands.append((p.get('updatedAt', 0), d))
 if cands:
     cands.sort()
@@ -49,7 +54,7 @@ if cands:
 EOF
 }
 
-echo "=== M4 crash-recovery drill: $(date '+%F %T') ==="
+echo "=== whole-process-group crash-recovery drill: $(date '+%F %T') ==="
 
 # --- Concurrency guard: exactly one drill per BASE.
 # The lock file lives at $BASE/.lock (NOT under $BASE/repo), so the Phase-0
@@ -70,7 +75,7 @@ fi
 # --- Preflight (<=30s): fail fast if a required tool is missing or the model
 # server is down, so a server outage is diagnosed in ~30s instead of ~4 min
 # mid-drill. --no-extensions keeps this a pure, side-effect-free server check
-# (and avoids the -e <path> double-registration conflict, AGENTS.md 12/15);
+# (and avoids the -e <path> double-registration conflict described in AGENTS.md);
 # the heavy phases below load it by project discovery (see the EXT note above).
 log "preflight: checking tools (python3, git, pi) and a model-server round-trip"
 for tool in python3 git pi; do
@@ -80,7 +85,7 @@ timeout 25 pi -p --no-extensions --thinking off "Reply with exactly: ok" >/dev/n
   || { log "FATAL: model server unreachable — start it before running the drill (see AGENTS.md 'Running the tests')"; exit 1; }
 log "preflight: ok (tools present, model server round-trip succeeded)"
 
-# --- Phase 0: remove prior drill plans (goal 'M4 crash drill') so id is unambiguous
+# --- Phase 0: remove prior drill plans (goal 'Process-group crash drill') so id is unambiguous
 python3 - <<'EOF'
 import json, glob, os, shutil
 for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
@@ -88,7 +93,7 @@ for d in glob.glob(os.path.expanduser('~/.pi/plans/*/')):
     if os.path.exists(pf):
         try: p = json.load(open(pf))
         except Exception: continue
-        if p.get('goal') == 'M4 crash drill':
+        if p.get('goal') == 'Process-group crash drill':
             shutil.rmtree(d); print('removed prior drill plan:', d)
 EOF
 rm -f "$S1"
@@ -143,7 +148,7 @@ sleep 15
 } > "$BASE/procs-before-kill.txt" 2>&1
 cat "$BASE/procs-before-kill.txt"
 
-# --- Phase 1b (M4 part 2, NEGATIVE case): a FRESH second pi window starting
+# --- Phase 1b (NEGATIVE case): a FRESH second pi window starting
 # while t1 is live must NOT stamp it interrupted (heartbeat liveness)
 log "Phase 1b: negative case — quick load check from a fresh pi window while t1 is live"
 LC_LOG="$BASE/loadcheck-neg.log"
@@ -171,7 +176,7 @@ sleep 2
 LEFT=$(ps -eo pgid=,pid= -ax | awk -v g="$PGID" '$1==g && $2!=1 && $2!=0 {c++} END{print c+0}')
 HOLDERS=$(for f in /proc/[0-9]*/fd/*; do
   d=$(readlink "$f" 2>/dev/null) || continue
-  case "$d" in *"m4-crash-drill/s1.jsonl"*|*"m4-crash-drill/repo"*|*"tasks/t1/session.jsonl"*)
+  case "$d" in *"crash-drill-process-group/s1.jsonl"*|*"crash-drill-process-group/repo"*|*"tasks/t1/session.jsonl"*)
     pid=$(echo "$f" | cut -d/ -f3)
     [ "$pid" = "$$" ] && continue
     [ "$pid" = "$PPID" ] && continue
@@ -197,8 +202,8 @@ log "worker session file: $WSESS ($(wc -l < "$WSESS") entries)"
 
 # --- Phase 3: session 2 = fresh pi process, SAME session file
 log "Phase 3: launching session 2 (fresh pi process, same session file)"
-# M4 part 2: wait for the dead executor's heartbeat to cross the 30s grace
-# window (last beat is <=10s old at kill time); session 2 starts as a user
+# The dead executor's heartbeat must cross the 30s grace window before session 2
+# starts (last beat is <=10s old at kill time); session 2 comes up as a user
 # "coming back" ~35s after the crash
 HB=$(python3 -c "import json;p=json.load(open('$PLAN_DIR/plan.json'));print(p['tasks'][0].get('heartbeatAt',''))")
 if [ -n "$HB" ]; then

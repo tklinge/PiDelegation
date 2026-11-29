@@ -6,7 +6,7 @@ Guidance for agents (and humans) working **on this repo**. Orientation:
 ## Repo layout
 
 - `.pi/extensions/delegation/` — the extension (10 TS modules; see
-  `DESIGN.md` §16 for per-file notes).
+  `DESIGN.md` §15 for per-file notes).
 - `test/` — 5 no-LLM node test suites, `test/helpers/harness.mjs` (shared
   locator/watchdog/check counter), and `test/scripts/` with 2 LLM
   crash-drill scripts.
@@ -33,11 +33,12 @@ ln -s "$PWD/.pi/extensions/delegation" ~/.pi/agent/extensions/delegation
 ```
 
 Every pi session then loads the working-tree code (no build step; `/reload`
-picks up edits — gotcha 13), and inside this repo the global symlink and the
-project-local copy **dedupe to a single load** because pi keys auto-discovered
-resources by realpath (gotcha 12). A copy — `rsync`, or `pi install npm:/git:`
-after publish — is *not* repo-safe: two realpaths → `Tool "start_plan"
-conflicts with …` in this checkout, and a project `.pi/settings.json`
+picks up edits — see "Extension edits apply only to FRESH pi processes"), and
+inside this repo the global symlink and the project-local copy **dedupe to a
+single load** because pi keys auto-discovered resources by realpath (see
+"Extension loading is realpath-deduped"). A copy — `rsync`, or `pi install
+npm:/git:` after publish — is *not* repo-safe: two realpaths → `Tool
+"start_plan" conflicts with …` in this checkout, and a project `.pi/settings.json`
 `"extensions": ["-<path>"]` entry cannot disable a user-scope extension to
 work around it. Uninstall: `rm ~/.pi/agent/extensions/delegation`.
 
@@ -54,8 +55,9 @@ work around it. Uninstall: `rm ~/.pi/agent/extensions/delegation`.
 - Run the extension for development: auto-discovery inside this repo (project
   trust required), or `pi -e .pi/extensions/delegation/index.ts` — prefer the
   `index.ts` file form over `-e <dir>`, which only loads cleanly alongside the
-  global symlink when paired with `--no-extensions` (gotcha 12). The global
-  install symlink (above) needs no special handling in-repo.
+  global symlink when paired with `--no-extensions` (see "Extension loading is realpath-deduped").
+  The global install symlink (above) needs no special
+  handling in-repo.
 - **Tests** are plain `.mjs` files that import the extension TS through pi's
   bundled jiti. The locator lives in `test/helpers/harness.mjs` — one
   `findPiInstalls()` walks `PI_JITI` → `which pi` (both the npm shim and the
@@ -111,10 +113,11 @@ checks — an npm user installs pi plus the extension, nothing else.
 - `npm test` — the five no-LLM suites in order (guards, tools, review,
   transcript, overlay), each still runnable standalone as
   `node test/<suite>.test.mjs`. This + the load check is the pi-compatibility
-  test (no pi pin — DESIGN.md §13.1).
+  test (no pi pin — DESIGN.md §12.1).
 - `npm run test:load` — `pi -p --no-extensions -e .pi/extensions/delegation
   --thinking off "/delegation-test"`; loads the extension and prints its usage
-  line (gotcha 1/12: the `--no-extensions` form is the safe one).
+  line (the `--no-extensions` form is the safe one — see "Extension loading is realpath-deduped";
+  the load check doubles as a syntax/load check per "Quick dev loop (no LLM)").
 - `npm run typecheck` — `node scripts/typecheck.mjs`: locates the **installed**
   pi through the one shared locator (`findPiInstalls()` in
   `test/helpers/harness.mjs`: `PI_JITI` → `which pi` (npm shim **or** the managed
@@ -124,10 +127,10 @@ checks — an npm user installs pi plus the extension, nothing else.
   `./node_modules`, then runs `tsc --noEmit -p tsconfig.json`. Linking pi's own
   copies instead of installing our own is deliberate: the checked types are then
   identical to the types the running pi ships, which is how the no-pin policy
-  (§13.1) stays honest. A missing package prints
+  (§12.1) stays honest. A missing package prints
   `[typecheck] note: missing … — skipped …` and is not fatal in itself, but the
   run then dies in `tsc` on the unresolved import — loud by consequence, never a
-  silent green (same "verify against reality" posture as §13.1). Not finding pi
+  silent green (same "verify against reality" posture as §12.1). Not finding pi
   at all is a hard error. `tsconfig.json` keeps `strict`, `noEmit`,
   `allowImportingTsExtensions`, `module`/`moduleResolution: nodenext`.
 - `npm run lint` — bare `biome lint`; the **scope lives in `biome.json`**
@@ -186,21 +189,27 @@ bogus model), **kill-ladder** ordering tests, and a **per-suite watchdog** (hard
 wall-clock cap that fails the suite on an async hang).
 
 LLM crash drills (**need a live local model server**; shape drill missions
-multi-step — gotcha 9). Both **self-preflight in ≤30s** (fail fast when the model
+multi-step — see "Local models are fast"). Both **self-preflight in ≤30s** (fail fast when the model
 server is down) and are **single-instance** (`flock` on `$BASE/.lock` + a pgrep
 preflight):
 
 ```bash
-bash test/scripts/m4-crash-drill.sh   # kill -9 the whole process group mid-task
-bash test/scripts/m6-crash-drill.sh   # kill -9 the conductor only (orphan-kill path); the kill is gated to a fresh pacing-sleep window (FATAL outside it — re-run the drill)
+bash test/scripts/crash-drill-process-group.sh   # kill -9 the whole process group mid-task
+bash test/scripts/crash-drill-conductor-only.sh  # kill -9 the conductor only (orphan-kill path); the kill is gated to a fresh pacing-sleep window (FATAL outside it — re-run the drill)
 ```
 
 They load the extension by **project discovery** (no `-e`): their scratch repo lives under
 `/tmp`, inside this checkout, so the upward scan always finds the project copy — and any
 `-e` of it (`<dir>` or `<dir>/index.ts`) collides with the scanned dir and pi refuses to
-start (`Tool "start_plan" conflicts with …`, gotcha 12).
+start (`Tool "start_plan" conflicts with …`, see "Extension loading is realpath-deduped").
 
 ## Operational gotchas (learned the hard way — read before debugging)
+
+Entries are **named**, and that name is the citation: quote it
+(`AGENTS.md` → "Extension loading is realpath-deduped"). Do **not** cite an
+entry by its position — the numbers below are list artifacts, they shift on
+any insert or remove, and a positional citation then points at the wrong
+thing without warning.
 
 1. **Quick dev loop (no LLM):** the load check above loads the extension and
    doubles as a syntax/load check. Commands *do dispatch* in print mode; with
@@ -226,7 +235,7 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
    run directly (`npm test` names the five files, so a file under `helpers/`
    cannot become a suite), and each suite still runs standalone from any cwd.
    Don't guess; read the test headers.
-5. **TUI vs print:** `ctx.model` / `ctx.thinkingLevel` exist in both;
+5. **TUI vs print context:** `ctx.model` / `ctx.thinkingLevel` exist in both;
    `ctx.hasUI` is false in print/json; `ctx.ui.setStatus/notify/setWidget`
    work in TUI (and RPC) — guard them behind `ctx.hasUI`.
 6. **Extension API — read the docs, don't guess:** the installed
@@ -235,8 +244,8 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
    `sendMessage`/`sendUserMessage`, `before_agent_start` injection, widgets)
    and the bundled `examples/extensions/subagent/index.ts` (the worker-spawn
    pattern this extension is built on).
-7. **pi internals (observed on the pi in use — currently 1.6.1; re-check after
-   an upgrade, there is no pin):** `setActiveTools`
+7. **pi internals observed on the installed pi (re-check after an upgrade —
+   there is no pin):** `setActiveTools`
    updates `agent.state.tools`, re-sliced for every LLM call (tools enabled
    mid-run are callable in the same agent run), but the system prompt's
    "Available tools" text is NOT re-rendered mid-run.
@@ -256,7 +265,7 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
   that stale copy instead of reporting "unreadable". Do not reintroduce a fallback — if a
   worker needs the doc, fix the pointer. An unreadable doc must stay a three-way no: approval
   refused, `plan_status` says `NOT READABLE`, hard-gate dispatch re-arms and blocks
-  (evidence line `contentHash: null` = "no bytes to hash", not "changed"). DESIGN.md §13.10.
+  (evidence line `contentHash: null` = "no bytes to hash", not "changed"). DESIGN.md §12.10.
 8. **`ctx.ui.custom` facts:** the factory gets `(tui, theme, keybindings,
    done)`; return a Component whose `render(width)` returns string lines (pi
    wraps it; the editor is hidden while open, `done()` restores it). Parse
@@ -271,14 +280,14 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
 10. **`kill -9` of the conductor ORPHANS the worker** (it is a child
     process). Any drill that simulates a crash must kill the **whole process
     group**: launch under `setsid`, kill with `kill -9 -- -PGID`, then
-    `pgrep`-check that no worker survived (what `m4-crash-drill.sh` does).
-    `m6-crash-drill.sh` deliberately does the *inverse* (plain
+    `pgrep`-check that no worker survived (what `crash-drill-process-group.sh` does).
+    `crash-drill-conductor-only.sh` deliberately does the *inverse* (plain
     `kill -9 <pid>` on the conductor only) to exercise the orphan-kill path.
 11. **Provider `totalTokens` underreports** real context size on local
     servers (see DESIGN.md Known Issues) — budget metrics are trend data; do
     not calibrate anything against assumed context sizes.
 12. **Extension loading is realpath-deduped — `pi -e <dir>` is the one unsafe
-    form** (verified on pi 1.6.1). pi dedupes auto-discovered extensions by
+    form.** pi dedupes auto-discovered extensions by
     **realpath** (`getResourcePathKey` → `realpathSync`, with project scope
     winning the dedupe), so the global install symlink (see "Install") and this
     repo's project-local copy collapse to **one** load — even when running pi
@@ -294,7 +303,7 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
 13. **Extension edits apply only to FRESH pi processes** — a running session
     keeps its in-memory copy. Restart pi to pick up changes (or `/reload` in a
     live TUI).
-14. **Git noise:** any `git` call in a non-repo dir must be spawned with
+14. **Git noise in non-repo dirs:** any `git` call in a non-repo dir must be spawned with
     `stdio: ["ignore","pipe","ignore"]` on `execFileSync` to silence
     `fatal: not a git repository` (worker.ts does this).
 15. **Workers are child `pi --mode rpc` processes driven over a JSONL stdio channel**
@@ -344,7 +353,7 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
     drift (hard blocks, advisory warns), so an edit made after approval still
     blocks. Keep the two approval channels equivalent — they are one code path by
     construction, and `tools.test.mjs` asserts the evidence they record has the
-    same shape (`f8-approval-paths-identical-shape`), so a forked channel fails a
+    same shape (`approval-channels-record-identical-shape`), so a forked channel fails a
     test rather than surprising a human. Approval calls `injectReviewMessage` —
     without that the conductor sits idle after a human approves, because nothing
     else tells it the gate opened. An earlier revision bridged a third-party browser
@@ -373,7 +382,7 @@ start (`Tool "start_plan" conflicts with …`, gotcha 12).
 
 ## Known issues & future direction
 
-See **DESIGN.md §13 (Known Issues)** and **§14 (Future Direction)** — the
+See **DESIGN.md §12 (Known Issues)** and **§13 (Future Direction)** — the
 single source of truth (pi-version drift, `totalTokens` underreport, orphan
 EPIPE window, recovery-scan grace, KV re-prefill, structured-outlook
 compliance, deferred footguns; packaging, v1.1 steering, ROLES, v2 ideas).
@@ -383,13 +392,13 @@ compliance, deferred footguns; packaging, v1.1 steering, ROLES, v2 ideas).
 Rerun to regression-test the overlay (needs a live model server):
 
 ```bash
-rm -rf /tmp/m3-hand && mkdir -p /tmp/m3-hand && cd /tmp/m3-hand
+rm -rf /tmp/plan-overlay-drill && mkdir -p /tmp/plan-overlay-drill && cd /tmp/plan-overlay-drill
 git init -q -b main && git config user.email t@t && git config user.name t
 echo hi > README.md && git add -A && git commit -qm init
-# from the scratch repo, load the extension by path (mind gotcha 12 — with the
-# global install symlink present, `-e <dir>` needs --no-extensions, or point -e
-# at index.ts):
-cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation/index.ts --thinking off
+# from the scratch repo, load the extension by path (mind "Extension loading is realpath-deduped"
+# — with the global install symlink present, `-e <dir>` needs
+# --no-extensions, or point -e at index.ts):
+cd /tmp/plan-overlay-drill && pi -e <this-repo>/.pi/extensions/delegation/index.ts --thinking off
 ```
 
 1. **Start a plan (review gate):** ask the conductor to call `start_plan`
@@ -403,12 +412,12 @@ cd /tmp/m3-hand && pi -e <this-repo>/.pi/extensions/delegation/index.ts --thinki
    drill.txt by appending lines 1..400 in EIGHT 50-line seq commands, each
    followed by a `wc -l` check"). Expect: start notification, widget
    `⏳ … · t1 running …`, live tool row.
-3. **While it runs:** `/plan` (double-Enter — gotcha 2) → overlay: review
+3. **While it runs:** `/plan` (double-Enter — see "TUI automation quirks") → overlay: review
    line (`review: approved …`), tasks pane `⏳ t1 …`, outlook, hint line
    (adds `a approve` while a review is pending). `l` → live transcript view
    (word-wrapped, stick-to-tail; `↑`/`k` releases, `↓`/`end` re-sticks; the
    worker's thinking is shown raw per-line with a `◆ ` prefix by default —
-   `T` collapses each thinking block to one `◆ thinking (N lines)` marker). In the live
+   `t` (shown as `T` in the footer hint) collapses each thinking block to one `◆ thinking (N lines)` marker). In the live
 view, `n` opens a note composer — type a correction, Enter sends it (Esc discards): the
 worker gets `[operator note, turn N]` and the task row later shows `steered ×1`. `p` → plan
    "Epic" view, `g` →

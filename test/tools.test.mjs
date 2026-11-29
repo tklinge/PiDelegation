@@ -148,7 +148,7 @@ const sentMessages = [];
 const sentUserMessages = [];
 // review-evidence sink: the evidence store persists every lifecycle entry through
 // pi's appendEntry, so capturing it here is the only observation channel for the
-// gate's evidence log (and how the two approval channels are compared, F8)
+// gate's evidence log (and how the two approval channels are compared)
 const evidenceEntries = [];
 // pi makes freshly registered tools active by default and the extension
 // never trims them — all five delegation tools stay active for the session
@@ -338,10 +338,10 @@ let planId;
 // actual behavior: no fresh plan appears on disk and the first plan is untouched.
 {
 	const planDirs = fs.readdirSync(path.join(tmpHome, ".pi", "plans"));
-	check("r9-refused-start-leaves-one-plan", planDirs.length === 1 && planDirs[0] === planId, planDirs.join(","));
+	check("refused-start-leaves-one-plan", planDirs.length === 1 && planDirs[0] === planId, planDirs.join(","));
 	const untouched = readPlan(planId);
 	check(
-		"r9-original-plan-untouched",
+		"refused-start-leaves-original-plan-untouched",
 		untouched.status === "active" && untouched.goal === "Tools unit test" && untouched.outlook.length === 2,
 		JSON.stringify({ status: untouched.status, goal: untouched.goal, outlook: untouched.outlook }),
 	);
@@ -419,8 +419,9 @@ let planId;
 			threw = e.message;
 		}
 		check("dispatch-attach-overflow", /exceeding maxAttachedReportBytes 32768/.test(threw ?? ""), threw ?? "no throw");
-		// the rejection must also name the way out (dogfood item 2: five attachments
-		// was a dead end — passing report paths is what actually works on long plans)
+		// the rejection must also name the way out: on a long plan five attached
+		// reports overflow the cap, so the message has to say that writing report
+		// PATHS into the mission text is what actually works
 		check(
 			"dispatch-attach-overflow-names-path-alternative",
 			/report paths in the mission|report PATHS/i.test(threw ?? "") && (threw ?? "").includes("tasks/<id>/report.md"),
@@ -837,7 +838,7 @@ section("resumeTaskId continuity");
 	// non-resume dispatch is unchanged: fresh session file for its own task id
 	// (repo restored to clean so the preamble carries no git block)
 	execSync(`git checkout -- seed.txt`, { cwd: scratchRepo, stdio: ["ignore", "pipe", "ignore"] });
-	await tools.dispatch_task.execute("tr3", { mission: "fresh m3", title: "Fresh t3" }, new AbortController().signal, () => {}, fakeCtx);
+	await tools.dispatch_task.execute("tr3", { mission: "fresh mission", title: "Fresh t3" }, new AbortController().signal, () => {}, fakeCtx);
 	const new3 = readPlan(secondPlanId).tasks.at(-1);
 	check(
 		"fresh-dispatch-session-path",
@@ -1101,7 +1102,7 @@ section("graceful-finish-turns");
 	const trtask = readPlan(secondPlanId).tasks.at(-1);
 	check("turn-cap-resume-overturns-ok", trtask.status === "done", JSON.stringify({ id: trtask.id, status: trtask.status }));
 
-	// (d) the REAL failure mode (dogfood item 1): cut off at the cap with NO report
+	// (d) the REAL failure mode: cut off at the cap with NO report
 	// format — mid-sentence text must never travel as a conclusion
 	workerMod.runWorker = async (_opts) => {
 		return turnResult("Now I'll make the edits. Batch 1: `biome.json` (useTemplate exception) + `index.ts`:");
@@ -1335,7 +1336,7 @@ section("graceful-finish-turns");
 	// capToBytes truncation carries an in-text marker with the byte count
 	const { capToBytes } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
 	// a realistic over-cap report: digest + summary, a fat middle, and the
-	// reviewer-relevant tail (dogfood item 2 is about that tail). Short markdown
+	// reviewer-relevant tail (that tail is what a reviewer reads). Short markdown
 	// lines, as workers actually write them — so the line-boundary cuts can fill
 	// the budget instead of wasting it on one enormous line.
 	const longReport = ["### Digest", "- shipped the widget", "", "## Summary", ...Array.from({ length: 300 }, (_, i) => `- summary line ${i}: did the thing and checked it`), "", "## Verification", ...Array.from({ length: 300 }, (_, i) => `- npm run check pass ${i}`), "", "## Notes", ...Array.from({ length: 300 }, (_, i) => `- note ${i}`), "", "## Open Issues / Needs Decision", "- the flaky overlay suite needs an owner — decide before the next task"].join("\n") + "\n";
@@ -1371,7 +1372,7 @@ section("graceful-finish-turns");
 				!c2.includes("\ufffd"),
 			`removed=${r2} tail=${JSON.stringify(c2.slice(-30))}`,
 		);
-		// MIDDLE-OUT (dogfood item 2): a report's tail is the reviewer-relevant part
+		// MIDDLE-OUT: a report's tail is the reviewer-relevant part
 		// (`## Open Issues / Needs Decision`, hand-off notes) — head-only capping used
 		// to delete exactly that. Head + tail are kept, the middle is cut on line
 		// boundaries, and the marker names the sections that fell in the cut.
@@ -1749,18 +1750,19 @@ section("graceful-finish-turns");
 	t0.thinking = "high";
 	fs.writeFileSync(pj2, JSON.stringify(p2, null, 2));
 	for (const h of eventHandlers.session_start ?? []) await h({}, fakeCtx); // rebind active plan for fakeCtx
-	const psRes = await tools.plan_status.execute("tc-m6pre3", {}, new AbortController().signal, () => {}, fakeCtx);
+	const psRes = await tools.plan_status.execute("tc-plan-status", {}, new AbortController().signal, () => {}, fakeCtx);
 	const psText = psRes.content[0].text;
 	const t0Line = psText.split("\n").find((l) => l.includes(`[${t0.status}] ${t0.title}`)) ?? "";
 	check("plan-status-profile", t0Line.includes(` · coder`), t0Line.slice(0, 120));
 }
-// ---------------------------------------------------------------- interruption resilience (R1–R4, no LLM)
+// ---------------------------------------------------------------- interruption resilience (recovery paths, no LLM)
 section("interruption resilience");
 //
-// (a) /proc liveness helpers sanity; (b) R1 REAL orphan kill of a throwaway
-// `sleep 300`; (c) R1 back-compat: no pid (old plan) / dead pid → interrupted,
-// never killed; (d) R2 session-file sanitization; (e) R3+R4 partial-report +
-// git-state backfill in a real scratch git repo. Fake plan dirs are cleaned up
+// (a) /proc liveness helpers sanity; (b) REAL orphan kill of a throwaway
+// `sleep 300`; (c) back-compat for a task with no pid recorded (an old plan) or a
+// dead pid → interrupted, never killed; (d) resume-time session-file sanitization;
+// (e) partial-report + git-state backfill in a real scratch git repo. Fake plan dirs
+// are cleaned up
 // as we go so they never leak into other assertions.
 {
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
@@ -1772,7 +1774,7 @@ section("interruption resilience");
 	const nowMs4 = Date.now();
 	const iso4 = (msAgo) => new Date(nowMs4 - msAgo).toISOString();
 	const mkTask4 = (extra = {}) => ({
-		id: "t1", title: "m6 task", mission: "m", attachedReports: [],
+		id: "t1", title: "recovery task", mission: "m", attachedReports: [],
 		status: "running", failureReason: null, ...extra,
 	});
 	const writeFakePlan4 = (id, goal, task, repo) => {
@@ -1787,24 +1789,24 @@ section("interruption resilience");
 	// (a) /proc helpers sanity: pid 1 is alive with a starttime; a freshly
 	// exited child is a confirmed-dead pid (robust against pid_max quirks)
 	const st1 = readProcStartTime(1);
-	check("r1-proc-starttime-pid1", typeof st1 === "string" && st1.length > 0, String(st1));
-	check("r1-pid1-alive", isPidAlive(1) === true);
+	check("proc-starttime-readable-for-pid1", typeof st1 === "string" && st1.length > 0, String(st1));
+	check("pid-alive-true-for-pid1", isPidAlive(1) === true);
 	const deadProc = cpSpawn(process.execPath, ["-e", "setTimeout(()=>{},50)"]);
 	await new Promise((res) => deadProc.on("exit", res));
 	const deadPid = deadProc.pid;
-	check("r1-dead-pid-not-alive", isPidAlive(deadPid) === false, `pid ${deadPid}`);
+	check("pid-alive-false-for-exited-child", isPidAlive(deadPid) === false, `pid ${deadPid}`);
 
-	// (b) R1 orphan kill (REAL): a live `sleep 300` recorded as the worker pid of
+	// (b) orphan kill (REAL): a live `sleep 300` recorded as the worker pid of
 	// a stale-running task must be killed by the scan + reported via callback
 	const sleepProc = cpSpawn("sleep", ["300"]);
 	await new Promise((res) => setTimeout(res, 200)); // let the child exec so /proc/<pid>/stat exists
 	const sleepPid = sleepProc.pid;
 	const sleepStart = readProcStartTime(sleepPid);
-	writeFakePlan4("m6-kill-test", "m6 orphan kill", mkTask4({ heartbeatAt: iso4(60_000), pid: sleepPid, pidStartTime: sleepStart }), scratchRepo);
+	writeFakePlan4("orphan-kill-test", "orphan kill", mkTask4({ heartbeatAt: iso4(60_000), pid: sleepPid, pidStartTime: sleepStart }), scratchRepo);
 	const killed = [];
 	const changed4 = recoverStalePlans(nowMs4, 30_000, (info) => killed.push(info));
-	const killPlan = readPlan("m6-kill-test");
-	check("r1-orphan-interrupted", killPlan.tasks[0].status === "interrupted" && !!killPlan.tasks[0].endedAt, killPlan.tasks[0].status);
+	const killPlan = readPlan("orphan-kill-test");
+	check("recovery-scan-stamps-orphan-task-interrupted", killPlan.tasks[0].status === "interrupted" && !!killPlan.tasks[0].endedAt, killPlan.tasks[0].status);
 	// the SIGTERM'd child may linger as a zombie until libuv reaps it — poll briefly
 	let aliveAfter = true;
 	// poll first, sleep only while the child lives: same poll/sleep counts and
@@ -1814,36 +1816,36 @@ section("interruption resilience");
 		if (!aliveAfter) break;
 		await new Promise((r) => setTimeout(r, 250));
 	}
-	check("r1-orphan-killed", !aliveAfter, `pid ${sleepPid} still alive=${aliveAfter}`);
+	check("recovery-scan-kills-matching-orphan", !aliveAfter, `pid ${sleepPid} still alive=${aliveAfter}`);
 	check(
-		"r1-orphan-kill-callback",
-		killed.length === 1 && killed[0].pid === sleepPid && killed[0].planId === "m6-kill-test" && killed[0].taskId === "t1",
+		"orphan-kill-callback-reports-pid-plan-task",
+		killed.length === 1 && killed[0].pid === sleepPid && killed[0].planId === "orphan-kill-test" && killed[0].taskId === "t1",
 		JSON.stringify(killed),
 	);
-	check("r1-changed-list", changed4.map((p) => p.id).sort().join(",") === "m6-kill-test", changed4.map((p) => p.id).join(","));
-	fs.rmSync(path.join(tmpHome, ".pi", "plans", "m6-kill-test"), { recursive: true, force: true });
+	check("orphan-kill-plan-in-changed-list", changed4.map((p) => p.id).sort().join(",") === "orphan-kill-test", changed4.map((p) => p.id).join(","));
+	fs.rmSync(path.join(tmpHome, ".pi", "plans", "orphan-kill-test"), { recursive: true, force: true });
 
-	// (c) R1 back-compat: (c1) old plan with NO pid field → interrupted, no callback;
+	// (c) back-compat: (c1) old plan with NO pid field → interrupted, no callback;
 	// (c2) recorded pid already dead → interrupted, NOT killed, no callback
-	writeFakePlan4("m6-kill-nopid", "m6 nopid", mkTask4({ heartbeatAt: iso4(60_000) }), scratchRepo);
-	writeFakePlan4("m6-kill-deadpid", "m6 deadpid", mkTask4({ heartbeatAt: iso4(60_000), pid: deadPid, pidStartTime: "12345" }), scratchRepo);
+	writeFakePlan4("orphan-kill-nopid", "orphan kill, no pid recorded", mkTask4({ heartbeatAt: iso4(60_000) }), scratchRepo);
+	writeFakePlan4("orphan-kill-deadpid", "orphan kill, dead pid", mkTask4({ heartbeatAt: iso4(60_000), pid: deadPid, pidStartTime: "12345" }), scratchRepo);
 	const killed2 = [];
 	const changed5 = recoverStalePlans(nowMs4, 30_000, (info) => killed2.push(info));
-	const c1 = readPlan("m6-kill-nopid");
-	const c2 = readPlan("m6-kill-deadpid");
-	check("r1-nopid-backcompat-interrupted", c1.tasks[0].status === "interrupted", c1.tasks[0].status);
-	check("r1-deadpid-interrupted", c2.tasks[0].status === "interrupted", c2.tasks[0].status);
+	const c1 = readPlan("orphan-kill-nopid");
+	const c2 = readPlan("orphan-kill-deadpid");
+	check("orphan-kill-backcompat-when-no-pid", c1.tasks[0].status === "interrupted", c1.tasks[0].status);
+	check("orphan-kill-dead-pid-still-interrupted-not-killed", c2.tasks[0].status === "interrupted", c2.tasks[0].status);
 	check(
-		"r1-no-kill-callback-fires",
-		killed2.length === 0 && changed5.map((p) => p.id).sort().join(",") === "m6-kill-deadpid,m6-kill-nopid",
+		"orphan-kill-no-callback-for-nopid-or-deadpid",
+		killed2.length === 0 && changed5.map((p) => p.id).sort().join(",") === "orphan-kill-deadpid,orphan-kill-nopid",
 		`killed=${JSON.stringify(killed2)} changed=${changed5.map((p) => p.id).join(",")}`,
 	);
-	for (const id of ["m6-kill-nopid", "m6-kill-deadpid"]) {
+	for (const id of ["orphan-kill-nopid", "orphan-kill-deadpid"]) {
 		fs.rmSync(path.join(tmpHome, ".pi", "plans", id), { recursive: true, force: true });
 	}
 
-	// (d) R2 sanitize: 3 valid JSONL lines + a truncated final line
-	const sessCorrupt = path.join(tmpHome, "m6-sess-corrupt.jsonl");
+	// (d) sanitize at resume: 3 valid JSONL lines + a truncated final line
+	const sessCorrupt = path.join(tmpHome, "sess-corrupt.jsonl");
 	const validLines = [
 		JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "do the thing" }] } }),
 		JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "working..." }] } }),
@@ -1851,26 +1853,26 @@ section("interruption resilience");
 	];
 	fs.writeFileSync(sessCorrupt, validLines.join("\n") + "\n{" + '"type":"message","mess', { encoding: "utf8" });
 	const sRes = sanitizeSessionFile(sessCorrupt);
-	check("r2-sanitize-dropped-bytes", !!sRes && sRes.droppedBytes > 0, JSON.stringify(sRes));
+	check("sanitize-reports-dropped-trailing-bytes", !!sRes && sRes.droppedBytes > 0, JSON.stringify(sRes));
 	const sLines = fs.readFileSync(sessCorrupt, "utf8").split("\n");
 	const sNonEmpty = sLines.filter((l) => l.trim() !== "");
 	const allParse = sNonEmpty.every((l) => { try { JSON.parse(l); return true; } catch { return false; } });
-	check("r2-sanitize-3-valid-lines", sNonEmpty.length === 3 && allParse, `${sNonEmpty.length} non-empty line(s), allParse=${allParse}`);
-	check("r2-sanitize-last-assistant-intact", readLastAssistantText(sessCorrupt) === "sanitized text", readLastAssistantText(sessCorrupt));
+	check("sanitize-leaves-three-parseable-lines", sNonEmpty.length === 3 && allParse, `${sNonEmpty.length} non-empty line(s), allParse=${allParse}`);
+	check("sanitize-preserves-last-assistant-text", readLastAssistantText(sessCorrupt) === "sanitized text", readLastAssistantText(sessCorrupt));
 	// clean file → 0 dropped, content untouched
-	const sessClean = path.join(tmpHome, "m6-sess-clean.jsonl");
+	const sessClean = path.join(tmpHome, "sess-clean.jsonl");
 	const cleanContent = validLines.join("\n") + "\n";
 	fs.writeFileSync(sessClean, cleanContent, { encoding: "utf8" });
 	const cRes = sanitizeSessionFile(sessClean);
-	check("r2-clean-file-unchanged", !!cRes && cRes.droppedBytes === 0 && fs.readFileSync(sessClean, "utf8") === cleanContent, JSON.stringify(cRes));
+	check("sanitize-clean-file-zero-dropped-unchanged", !!cRes && cRes.droppedBytes === 0 && fs.readFileSync(sessClean, "utf8") === cleanContent, JSON.stringify(cRes));
 	// missing file → null
-	check("r2-missing-file-null", sanitizeSessionFile(path.join(tmpHome, "nope.jsonl")) === null);
+	check("sanitize-missing-file-returns-null", sanitizeSessionFile(path.join(tmpHome, "nope.jsonl")) === null);
 	fs.rmSync(sessCorrupt, { force: true });
 	fs.rmSync(sessClean, { force: true });
 
-	// (d2) R2 sanitize MID-file corruption (not only trailing): a non-JSON line
+	// (d2) sanitize MID-file corruption (not only trailing): a non-JSON line
 	// in the middle of the file is dropped too, and the exact survivors survive
-	const sessMid = path.join(tmpHome, "m6-sess-mid.jsonl");
+	const sessMid = path.join(tmpHome, "sess-mid.jsonl");
 	const midGarbage = "{mid-file-garbage-not-json";
 	fs.writeFileSync(sessMid, [validLines[0], midGarbage, validLines[1], validLines[2]].join("\n") + "\n", { encoding: "utf8" });
 	const mRes = sanitizeSessionFile(sessMid);
@@ -1878,13 +1880,13 @@ section("interruption resilience");
 	// the drop of the mid-garbage line, so the rewritten file ends with a blank
 	// line ("\n\n")
 	const mExpected = validLines.join("\n") + "\n\n";
-	check("r2-mid-corruption-dropped-bytes", !!mRes && mRes.droppedBytes === Buffer.byteLength(midGarbage, "utf8"), JSON.stringify(mRes));
-	check("r2-mid-corruption-survivors-exact", fs.readFileSync(sessMid, "utf8") === mExpected, fs.readFileSync(sessMid, "utf8").split("\n").join(" | "));
-	check("r2-mid-corruption-last-assistant", readLastAssistantText(sessMid) === "sanitized text", readLastAssistantText(sessMid));
+	check("sanitize-mid-corruption-drops-garbage-bytes", !!mRes && mRes.droppedBytes === Buffer.byteLength(midGarbage, "utf8"), JSON.stringify(mRes));
+	check("sanitize-mid-corruption-survivors-exact", fs.readFileSync(sessMid, "utf8") === mExpected, fs.readFileSync(sessMid, "utf8").split("\n").join(" | "));
+	check("sanitize-mid-corruption-last-assistant-intact", readLastAssistantText(sessMid) === "sanitized text", readLastAssistantText(sessMid));
 	fs.rmSync(sessMid, { force: true });
 
-	// (e) R3+R4 backfill: REAL scratch git repo with uncommitted changes
-	const bbRepo = path.join(tmpHome, "m6-backfill-repo");
+	// (e) report + git-state backfill: REAL scratch git repo with uncommitted changes
+	const bbRepo = path.join(tmpHome, "backfill-repo");
 	fs.mkdirSync(bbRepo, { recursive: true });
 	{
 		const git = (args) => execSync(`git ${args}`, { cwd: bbRepo, stdio: ["ignore", "pipe", "ignore"] });
@@ -1900,29 +1902,29 @@ section("interruption resilience");
 	const bbHead = execSync(`git rev-parse HEAD`, { cwd: bbRepo, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }).trim();
 	// session file at its STANDARD location (<planDir>/tasks/t1/session.jsonl):
 	// the recovery scan verifies recorded paths against the plan dir, so a session outside the plan dir is refused
-	const bbSession = path.join(tmpHome, ".pi", "plans", "m6-backfill-test", "tasks", "t1", "session.jsonl");
+	const bbSession = path.join(tmpHome, ".pi", "plans", "backfill-test", "tasks", "t1", "session.jsonl");
 	fs.mkdirSync(path.dirname(bbSession), { recursive: true });
 	fs.writeFileSync(bbSession, [
 		JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "do it" }] } }),
 		JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "I got partway done." }] } }),
 	].join("\n") + "\n", { encoding: "utf8" });
-	writeFakePlan4("m6-backfill-test", "m6 backfill", mkTask4({ heartbeatAt: iso4(60_000), sessionPath: bbSession, preSha: bbHead }), bbRepo);
+	writeFakePlan4("backfill-test", "report backfill", mkTask4({ heartbeatAt: iso4(60_000), sessionPath: bbSession, preSha: bbHead }), bbRepo);
 	const changed6 = recoverStalePlans(nowMs4, 30_000);
-	const eb = readPlan("m6-backfill-test");
+	const eb = readPlan("backfill-test");
 	const t = eb.tasks[0];
-	check("r3r4-interrupted", t.status === "interrupted", t.status);
-	const rp = path.join(tmpHome, ".pi", "plans", "m6-backfill-test", "tasks", "t1", "report.md");
+	check("recovery-stamps-stale-task-interrupted", t.status === "interrupted", t.status);
+	const rp = path.join(tmpHome, ".pi", "plans", "backfill-test", "tasks", "t1", "report.md");
 	const reportOk = fs.existsSync(rp) && fs.readFileSync(rp, "utf8").includes("I got partway done.") && fs.readFileSync(rp, "utf8").includes("recovered on restart");
-	check("r3-partial-report-written", t.reportPath === rp && reportOk, t.reportPath ?? "(no reportPath)");
-	check("r3-digest-set", typeof t.digest === "string" && t.digest.includes("I got partway done."), (t.digest ?? "").slice(0, 60));
-	check("r4-postsha-populated", t.postSha === bbHead && t.dirtyAfter === true, `postSha=${t.postSha} dirtyAfter=${t.dirtyAfter}`);
+	check("recovery-writes-partial-report-from-session", t.reportPath === rp && reportOk, t.reportPath ?? "(no reportPath)");
+	check("recovery-derives-digest-from-session", typeof t.digest === "string" && t.digest.includes("I got partway done."), (t.digest ?? "").slice(0, 60));
+	check("recovery-backfills-postsha-and-dirty", t.postSha === bbHead && t.dirtyAfter === true, `postSha=${t.postSha} dirtyAfter=${t.dirtyAfter}`);
 	check(
-		"r4-changed-files-populated",
+		"recovery-backfills-changed-files",
 		Array.isArray(t.changedFiles) && t.changedFiles.includes("a.txt") && t.changedFiles.includes("b.txt"),
 		JSON.stringify(t.changedFiles),
 	);
-	check("r3r4-changed-list", changed6.map((p) => p.id).sort().join(",") === "m6-backfill-test", changed6.map((p) => p.id).join(","));
-	fs.rmSync(path.join(tmpHome, ".pi", "plans", "m6-backfill-test"), { recursive: true, force: true });
+	check("recovery-backfill-plan-in-changed-list", changed6.map((p) => p.id).sort().join(",") === "backfill-test", changed6.map((p) => p.id).join(","));
+	fs.rmSync(path.join(tmpHome, ".pi", "plans", "backfill-test"), { recursive: true, force: true });
 	fs.rmSync(bbSession, { force: true });
 	fs.rmSync(bbRepo, { recursive: true, force: true });
 }
@@ -1997,7 +1999,7 @@ section("interruption resilience");
 // file exists (SIGTERM actually delivered at the first delay) and the child is
 // DEAD within ~1s total (the ladder completed). This asserts the real
 // ordering/scheduling logic in <1s. Note: abort()'s rpc-graceful-first step
-// remains drill-only (covered by m6, which needs a live model server).
+// remains drill-only (covered by the conductor-only crash drill, which needs a live model server).
 {
 	const { spawn: cpSpawn } = await import("node:child_process");
 	const workerModT4b = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
@@ -2089,7 +2091,7 @@ section("KV-stable always-active");
 	const realRunWorker = workerMod.runWorker;
 	workerMod.runWorker = async () => ({
 		exitCode: 0,
-		finalText: "### Digest\n- m8 ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+		finalText: "### Digest\n- kv ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
 		turns: 1,
 		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
 		peakContextTokens: 100,
@@ -2097,42 +2099,42 @@ section("KV-stable always-active");
 		stderrTail: "",
 	});
 
-	const m8Ctx = {
+	const kvCtx = {
 		...fakeCtx,
 		sessionManager: {
-			getSessionFile: () => path.join(tmpHome, "sessions", "m8-session.jsonl"),
+			getSessionFile: () => path.join(tmpHome, "sessions", "kv-session.jsonl"),
 			buildContextEntries: () => [],
 		},
 	};
-	for (const h of eventHandlers.session_start ?? []) await h({}, m8Ctx);
+	for (const h of eventHandlers.session_start ?? []) await h({}, kvCtx);
 	const allFive = () => ["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n));
-	check("m8-active-after-load", allFive() && setActiveCalls.length === 0, activeTools.join(","));
+	check("kv-active-after-load", allFive() && setActiveCalls.length === 0, activeTools.join(","));
 
-	const m8Start = await tools.start_plan.execute("tm8a", { goal: "always-active lifecycle", outlook: ["t"] }, new AbortController().signal, () => {}, m8Ctx);
-	check("m8-active-after-start", allFive() && setActiveCalls.length === 0, `plan ${m8Start.details.planId} · setActiveTools calls: ${setActiveCalls.length}`);
+	const kvStart = await tools.start_plan.execute("tkv-a", { goal: "always-active lifecycle", outlook: ["t"] }, new AbortController().signal, () => {}, kvCtx);
+	check("kv-active-after-start", allFive() && setActiveCalls.length === 0, `plan ${kvStart.details.planId} · setActiveTools calls: ${setActiveCalls.length}`);
 
-	await tools.dispatch_task.execute("tm8b", { mission: "m8 trivial task", title: "m8 trivial" }, new AbortController().signal, () => {}, m8Ctx);
-	check("m8-active-after-dispatch", allFive() && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
+	await tools.dispatch_task.execute("tkv-b", { mission: "kv trivial task", title: "kv trivial" }, new AbortController().signal, () => {}, kvCtx);
+	check("kv-active-after-dispatch", allFive() && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
 
-	await tools.complete_plan.execute("tm8c", { summary: "m8 done" }, new AbortController().signal, () => {}, m8Ctx);
-	check("m8-active-after-complete", allFive() && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
+	await tools.complete_plan.execute("tkv-c", { summary: "kv done" }, new AbortController().signal, () => {}, kvCtx);
+	check("kv-active-after-complete", allFive() && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
 
 	// with no active plan the plan-driving tools refuse at RUNTIME (guard is
 	// the execute-time check, not tool hiding) — exact message must be unchanged
 	let noPlanErr = null;
 	try {
-		await tools.set_outlook.execute("tm8d", { titles: ["x"] }, new AbortController().signal, () => {}, m8Ctx);
+		await tools.set_outlook.execute("tkv-d", { titles: ["x"] }, new AbortController().signal, () => {}, kvCtx);
 	} catch (e) {
 		noPlanErr = e.message;
 	}
-	check("m8-no-plan-guard-set-outlook", noPlanErr === "No active plan in this session — call start_plan first.", noPlanErr ?? "no throw");
+	check("kv-no-plan-guard-set-outlook", noPlanErr === "No active plan in this session — call start_plan first.", noPlanErr ?? "no throw");
 	let noPlanErr2 = null;
 	try {
-		await tools.dispatch_task.execute("tm8e", { mission: "m" }, new AbortController().signal, () => {}, m8Ctx);
+		await tools.dispatch_task.execute("tkv-e", { mission: "m" }, new AbortController().signal, () => {}, kvCtx);
 	} catch (e) {
 		noPlanErr2 = e.message;
 	}
-	check("m8-no-plan-guard-dispatch", noPlanErr2 === "No active plan in this session — call start_plan first.", noPlanErr2 ?? "no throw");
+	check("kv-no-plan-guard-dispatch", noPlanErr2 === "No active plan in this session — call start_plan first.", noPlanErr2 ?? "no throw");
 
 	workerMod.runWorker = realRunWorker;
 }
@@ -2200,7 +2202,7 @@ section("KV-stable always-active");
 	for (const h of eventHandlers.session_start ?? []) await h({}, t4Ctx);
 	const t4Start = await tools.start_plan.execute("t4s", { goal: "Outlook enrichment", outlook: mixed }, new AbortController().signal, () => {}, t4Ctx);
 	const t4PlanId = t4Start.details.planId;
-	// (item 6) what lands on disk is the normalized OBJECT form — a bare title becomes
+	// what lands on disk is the normalized OBJECT form — a bare title becomes
 	// { title }, which is what lets the review doc show intent at all. Nothing is lost:
 	// every field of `mixed` is present.
 	check(
@@ -2383,7 +2385,7 @@ section("KV-stable always-active");
 
 // ---------------------------------------------------------------- start_plan / set_outlook result echo (self-correction affordance)
 //
-// t7 Needs Decision item 1, option (ii): the tool results echo back the
+// The tool results echo back the
 // STORED outlook shape — one line per item, compact form + a field-presence
 // suffix for object items — so the conductor can check what actually landed.
 // Mixed string/object outlook; suffixes must be exact; and the FULL
@@ -3025,7 +3027,8 @@ section("concurrency-outlook-vs-complete");
 // (Promise.all over toolUseBlocks in pi-coding-agent). Tool handlers used to
 // write back the plan.json snapshot they loaded at entry (getActivePlan), so
 // an interleaved sibling write (entry-load A → entry-load B → save A → save B)
-// let the later save clobber the earlier sibling's fields (README risk R3).
+// let the later save clobber the earlier sibling's fields. The rule that prevents it is
+// DESIGN.md §6.4 (Concurrency rule).
 // The tool-side write sites now merge against the current on-disk state at
 // write time (plan-store savePlanMerged; completePlan is disk-fresh), so
 // concurrent tool-side writes merge instead of clobber.
@@ -3142,19 +3145,19 @@ section("serial-busy-rejection");
 	check("serial-busy-rejection-task-finished", busyPlanDone.tasks?.[0]?.status === "done", `status=${busyPlanDone.tasks?.[0]?.status}`);
 }
 
-// ---------------------------------------------------------------- R11: /proc degradation warning
-section("r11: /proc availability warning");
+// ---------------------------------------------------------------- /proc degradation warning (liveness when /proc is absent)
+section("proc-availability-warning");
 {
 	const workerMod11 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
 	const { isProcUnavailable, warnProcUnavailableOnce, readProcStartTime } = workerMod11;
 
 	// the root probe must agree with the filesystem (platform-agnostic)
 	check(
-		"r11-proc-probe-matches-fs",
+		"proc-probe-agrees-with-filesystem",
 		isProcUnavailable("/proc") === !fs.existsSync("/proc"),
 		`probe=${isProcUnavailable("/proc")} exists=${fs.existsSync("/proc")}`,
 	);
-	check("r11-missing-root-unavailable", isProcUnavailable("/nonexistent-r11-root") === true, "expected true");
+	check("proc-probe-missing-root-unavailable", isProcUnavailable("/nonexistent-probe-root") === true, "expected true");
 
 	// one-time emission for an unavailable root (fresh module instance → flag unset)
 	const warnings = [];
@@ -3163,21 +3166,21 @@ section("r11: /proc availability warning");
 	let emitted = null;
 	let second = null;
 	try {
-		emitted = warnProcUnavailableOnce("/nonexistent-r11-root");
-		second = warnProcUnavailableOnce("/nonexistent-r11-root");
+		emitted = warnProcUnavailableOnce("/nonexistent-probe-root");
+		second = warnProcUnavailableOnce("/nonexistent-probe-root");
 	} finally {
 		console.warn = origWarn;
 	}
 	check(
-		"r11-warn-emitted-once",
+		"proc-warning-emitted-only-once",
 		emitted === true && second === false && warnings.length === 1 && /\/proc/.test(warnings[0]) && /PID-reuse/.test(warnings[0]),
 		JSON.stringify({ emitted, second, warnings }),
 	);
 	// an available root never emits, even after the flag is already set
-	check("r11-warn-suppressed-when-proc-present", warnProcUnavailableOnce("/proc") === false && warnings.length === 1, `count=${warnings.length}`);
+	check("proc-warning-suppressed-when-root-present", warnProcUnavailableOnce("/proc") === false && warnings.length === 1, `count=${warnings.length}`);
 
 	// production path: readProcStartTime on a confirmed-dead pid warns exactly
-	// when /proc is absent (the R11 degradation), never on an ordinary Linux death
+	// when /proc is absent (the degradation this section covers), never on an ordinary Linux death
 	const { spawn: cpSpawn11 } = await import("node:child_process");
 	const deadProc11 = cpSpawn11(process.execPath, ["-e", "setTimeout(()=>{},50)"]);
 	await new Promise((res) => deadProc11.on("exit", res));
@@ -3191,7 +3194,7 @@ section("r11: /proc availability warning");
 	} finally {
 		console.warn = origWarn2;
 	}
-	check("r11-dead-pid-warning-matches-platform", st11 === null && prodWarns === expectWarn, `st=${st11} warns=${prodWarns} expect=${expectWarn}`);
+	check("proc-warning-for-dead-pid-matches-platform", st11 === null && prodWarns === expectWarn, `st=${st11} warns=${prodWarns} expect=${expectWarn}`);
 }
 
 // ---------------------------------------------------------------- T2 review gate
@@ -3361,7 +3364,7 @@ section("t2-review-gate");
 	check("gate-dispatch-after-drift-reapprove", gateErr === null, gateErr ?? "");
 	check("gate-dispatch-after-drift-reapprove-spawned-worker", gateWorkerCalls.length === 2, JSON.stringify(gateWorkerCalls));
 
-	// F12: a SYNCHRONOUS sendUserMessage throw (pi-version-dependent) must not
+	// A SYNCHRONOUS sendUserMessage throw (pi-version-dependent) must not
 	// break manual approval — injectReviewMessage swallows it (notify already
 	// surfaced the event)
 	await commands.planreview.handler("resubmit", fakeCtx); // pending again
@@ -3421,7 +3424,7 @@ section("t2-review-gate");
 	fs.rmSync(gateCfgFile, { force: true });
 }
 
-// ---------------------------------------------------------------- F8: approval binds the doc as it stands
+// ---------------------------------------------------------------- approval binds the doc as it stands
 //
 // The one intentional behavior change of this plan (DESIGN.md §5.5, Decisions §6):
 // approval re-reads and re-hashes the doc of record, so a gate re-armed by drift
@@ -3430,18 +3433,18 @@ section("t2-review-gate");
 // Evidence entries are observed through pi's appendEntry sink (the store's only
 // persistence channel), which is also what makes the two approval channels
 // comparable.
-section("t8-f8-approval-binds-doc");
+section("approval-binds-current-doc");
 {
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 	const realRunWorker = workerMod.runWorker;
 	const reviewMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/review.ts"));
 	const sha = (s) => reviewMod.sha256Hex(s);
-	const f8Cfg = path.join(scratchRepo, ".pi", "delegation.json");
-	fs.writeFileSync(f8Cfg, JSON.stringify({ reviewGate: "hard" }));
+	const gateCfg = path.join(scratchRepo, ".pi", "delegation.json");
+	fs.writeFileSync(gateCfg, JSON.stringify({ reviewGate: "hard" }));
 
 	workerMod.runWorker = async () => ({
 		exitCode: 0,
-		finalText: "### Digest\n- f8 ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+		finalText: "### Digest\n- gate ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
 		turns: 1,
 		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
 		peakContextTokens: 100,
@@ -3449,62 +3452,62 @@ section("t8-f8-approval-binds-doc");
 		stderrTail: "",
 	});
 
-	let f8Seq = 0;
-	const startF8 = async (goal) => {
-		const res = await tools.start_plan.execute(`tf8a${f8Seq++}`, { goal, outlook: ["F8 step"] }, new AbortController().signal, () => {}, fakeCtx);
+	let gateSeq = 0;
+	const startGatePlan = async (goal) => {
+		const res = await tools.start_plan.execute(`tgate-a${gateSeq++}`, { goal, outlook: ["Review gate step"] }, new AbortController().signal, () => {}, fakeCtx);
 		return res.details.planId;
 	};
-	const f8DocPath = (id) => path.join(scratchRepo, readPlan(id).review.file);
-	const f8DiskHash = (id) => sha(fs.readFileSync(f8DocPath(id), "utf8"));
-	const f8Dispatch = async (mission) => {
+	const gateDocPath = (id) => path.join(scratchRepo, readPlan(id).review.file);
+	const gateDiskHash = (id) => sha(fs.readFileSync(gateDocPath(id), "utf8"));
+	const gateDispatch = async (mission) => {
 		try {
-			await tools.dispatch_task.execute(`tf8b${f8Seq++}`, { mission }, new AbortController().signal, () => {}, fakeCtx);
+			await tools.dispatch_task.execute(`tgate-b${gateSeq++}`, { mission }, new AbortController().signal, () => {}, fakeCtx);
 			return null;
 		} catch (e) {
 			return e.message;
 		}
 	};
-	const f8Done = async () => {
-		await tools.complete_plan.execute(`tf8c${f8Seq++}`, { summary: "F8 drill complete." }, new AbortController().signal, () => {}, fakeCtx);
+	const gateDone = async () => {
+		await tools.complete_plan.execute(`tgate-c${gateSeq++}`, { summary: "Review-gate drill complete." }, new AbortController().signal, () => {}, fakeCtx);
 	};
 	const approvals = () => evidenceEntries.filter((e) => e.data.event === "approved");
 
 	try {
 		// ---- direction 1: approval closes the gate; an edit AFTER approval re-arms it
-		const id1 = await startF8("F8 approval binds doc");
+		const id1 = await startGatePlan("Approval binds doc");
 		await commands.planreview.handler("approve", fakeCtx);
 		const p1 = readPlan(id1);
 		check(
-			"f8-approve-hashes-current-doc",
-			p1.review.status === "approved" && p1.review.contentHash === f8DiskHash(id1),
-			`${String(p1.review.contentHash).slice(0, 12)} vs disk ${f8DiskHash(id1).slice(0, 12)}`,
+			"approve-rehashes-current-doc",
+			p1.review.status === "approved" && p1.review.contentHash === gateDiskHash(id1),
+			`${String(p1.review.contentHash).slice(0, 12)} vs disk ${gateDiskHash(id1).slice(0, 12)}`,
 		);
 		check(
-			"f8-approve-evidence-binds-doc-hash",
-			approvals().at(-1)?.data.contentHash === f8DiskHash(id1) && approvals().at(-1)?.data.source === "manual",
+			"approve-evidence-binds-doc-hash",
+			approvals().at(-1)?.data.contentHash === gateDiskHash(id1) && approvals().at(-1)?.data.source === "manual",
 			JSON.stringify(approvals().at(-1)?.data ?? null),
 		);
-		check("f8-dispatch-after-approve", (await f8Dispatch("unchanged doc")) === null, "guard: unchanged doc dispatches");
+		check("dispatch-allowed-after-approve", (await gateDispatch("unchanged doc")) === null, "guard: unchanged doc dispatches");
 
 		// an edit AFTER approval: the drift check keeps its teeth
 		const evidBefore = evidenceEntries.length;
-		fs.appendFileSync(f8DocPath(id1), "\nLate human edit.\n");
-		const driftedHash = f8DiskHash(id1);
-		const driftErr = await f8Dispatch("edited doc");
+		fs.appendFileSync(gateDocPath(id1), "\nLate human edit.\n");
+		const driftedHash = gateDiskHash(id1);
+		const driftErr = await gateDispatch("edited doc");
 		const p2 = readPlan(id1);
 		const pendingEvidence = evidenceEntries.slice(evidBefore).map((e) => e.data).filter((d) => d.event === "pending");
 		check(
-			"f8-edit-after-approval-blocks",
+			"doc-edit-after-approval-blocks-dispatch",
 			/dispatch_task blocked.*changed after approval/.test(driftErr ?? "") && p2.review.status === "pending" && p2.review.approvedAt === undefined,
 			driftErr ?? JSON.stringify(p2.review),
 		);
 		check(
-			"f8-drift-rearm-records-pending-evidence",
+			"drift-rearm-records-pending-evidence",
 			pendingEvidence.length === 1 && pendingEvidence[0].contentHash === driftedHash,
 			JSON.stringify(pendingEvidence),
 		);
 		check(
-			"f8-drift-message-says-approve-the-changed-doc",
+			"drift-block-message-says-approve-changed-doc",
 			/read it first/.test(driftErr ?? "") && /re-approve the changed doc/.test(driftErr ?? "") && /\/planreview approve/.test(driftErr ?? ""),
 			driftErr ?? "no throw",
 		);
@@ -3512,12 +3515,12 @@ section("t8-f8-approval-binds-doc");
 		await commands.planreview.handler("approve", fakeCtx);
 		const p3 = readPlan(id1);
 		check(
-			"f8-approve-after-drift-unblocks",
-			p3.review.status === "approved" && p3.review.contentHash === driftedHash && (await f8Dispatch("re-approved")) === null,
+			"approve-closes-drift-re-armed-gate",
+			p3.review.status === "approved" && p3.review.contentHash === driftedHash && (await gateDispatch("re-approved")) === null,
 			JSON.stringify(readPlan(id1).review),
 		);
 		check(
-			"f8-approve-after-drift-evidence",
+			"approve-after-drift-evidence-binds-new-hash",
 			approvals().at(-1)?.data.contentHash === driftedHash && approvals().at(-1)?.data.source === "manual",
 			JSON.stringify(approvals().at(-1)?.data ?? null),
 		);
@@ -3528,54 +3531,54 @@ section("t8-f8-approval-binds-doc");
 		const notesBefore = notifications.length;
 		await commands.planreview.handler("approve", fakeCtx);
 		check(
-			"f8-reapprove-unchanged-noop",
+			"reapprove-unchanged-is-noop",
 			readPlan(id1).review.approvedAt === approvedAt1 && approvals().length === approvalsBefore,
 			`approvedAt ${readPlan(id1).review.approvedAt} vs ${approvedAt1}, evidence ${approvals().length} vs ${approvalsBefore}`,
 		);
 		check(
-			"f8-reapprove-unchanged-notifies",
+			"reapprove-unchanged-still-notifies",
 			notifications.length > notesBefore && /already approved/.test(notifications.at(-1)[0]),
 			JSON.stringify(notifications.at(-1) ?? null),
 		);
-		await f8Done();
+		await gateDone();
 
 		// ---- a conductor edit BEFORE any approval: the approval must bind it
-		const id2 = await startF8("F8 edit before approval");
-		fs.appendFileSync(f8DocPath(id2), "\nConductor edit while pending.\n");
-		const editedHash = f8DiskHash(id2);
+		const id2 = await startGatePlan("Edit before approval");
+		fs.appendFileSync(gateDocPath(id2), "\nConductor edit while pending.\n");
+		const editedHash = gateDiskHash(id2);
 		await commands.planreview.handler("approve", fakeCtx);
-		check("f8-approve-binds-pre-approval-edit", readPlan(id2).review.contentHash === editedHash, JSON.stringify(readPlan(id2).review.contentHash));
-		check("f8-first-dispatch-after-pre-approval-edit", (await f8Dispatch("first task")) === null, "approval must bind the edited doc");
-		await f8Done();
+		check("approve-binds-pre-approval-edit", readPlan(id2).review.contentHash === editedHash, JSON.stringify(readPlan(id2).review.contentHash));
+		check("dispatch-allowed-after-pre-approval-edit", (await gateDispatch("first task")) === null, "approval must bind the edited doc");
+		await gateDone();
 
 		// ---- an absent doc must never satisfy the gate, NOT EVEN via the plan-dir mirror:
 		// the mirror is worker-facing and re-synced only at start/resubmit, so approving its
-		// bytes would bind approval to a file the human never opens (DESIGN.md §13.10).
-		const id3 = await startF8("F8 missing doc");
-		fs.rmSync(f8DocPath(id3));
+		// bytes would bind approval to a file the human never opens (DESIGN.md §12.10).
+		const id3 = await startGatePlan("Missing doc");
+		fs.rmSync(gateDocPath(id3));
 		check(
-			"f8-mirror-does-not-rescue-a-missing-doc",
+			"mirror-does-not-rescue-a-missing-doc",
 			fs.existsSync(path.join(tmpHome, ".pi", "plans", id3, "plan.md")),
 			"the mirror must still be present for this to prove anything",
 		);
 		const missingNotes = notifications.length;
 		await commands.planreview.handler("approve", fakeCtx);
 		check(
-			"f8-missing-doc-refuses-approval",
+			"missing-doc-refuses-approval",
 			readPlan(id3).review.status === "pending" && readPlan(id3).review.approvedAt === undefined,
 			JSON.stringify(readPlan(id3).review),
 		);
 		check(
-			"f8-missing-doc-names-the-path",
+			"missing-doc-refusal-names-the-path",
 			notifications.length > missingNotes && /not readable on disk/.test(notifications.at(-1)[0]) && notifications.at(-1)[0].includes(readPlan(id3).review.file),
 			JSON.stringify(notifications.at(-1) ?? null),
 		);
-		await f8Done();
+		await gateDone();
 
 		// ---- the /plan overlay `a` path produces the SAME evidence shape
-		const id4 = await startF8("F8 overlay approval");
-		fs.appendFileSync(f8DocPath(id4), "\nEdit before overlay approval.\n");
-		const overlayHash = f8DiskHash(id4);
+		const id4 = await startGatePlan("Overlay approval");
+		fs.appendFileSync(gateDocPath(id4), "\nEdit before overlay approval.\n");
+		const overlayHash = gateDiskHash(id4);
 		let overlayComp = null;
 		const overlayCtx = {
 			...fakeCtx,
@@ -3595,7 +3598,7 @@ section("t8-f8-approval-binds-doc");
 		};
 		await commands.plan.handler("", overlayCtx);
 		const approvalsBeforeOverlay = approvals().length;
-		check("f8-overlay-opened", overlayComp != null, String(overlayComp));
+		check("overlay-approval-flow-opens", overlayComp != null, String(overlayComp));
 		if (overlayComp) {
 			try {
 				overlayComp.handleInput("a"); // arms the double-press confirm
@@ -3607,50 +3610,50 @@ section("t8-f8-approval-binds-doc");
 		const overlayEntry = approvals().at(-1)?.data;
 		const cmdEntry = approvals()[approvalsBeforeOverlay - 1]?.data;
 		check(
-			"f8-overlay-approve-records-evidence",
+			"overlay-approve-records-manual-evidence",
 			approvals().length === approvalsBeforeOverlay + 1 && overlayEntry?.source === "manual" && overlayEntry?.contentHash === overlayHash,
 			JSON.stringify(overlayEntry ?? null),
 		);
 		check(
-			"f8-approval-paths-identical-shape",
+			"approval-channels-record-identical-shape",
 			JSON.stringify(Object.keys(overlayEntry ?? {}).sort()) === JSON.stringify(Object.keys(cmdEntry ?? {}).sort()) &&
 				cmdEntry?.source === overlayEntry?.source &&
 				cmdEntry?.event === overlayEntry?.event &&
 				typeof overlayEntry?.contentHash === "string" && /^[0-9a-f]{64}$/.test(String(overlayEntry?.contentHash)),
 			`overlay=${JSON.stringify(overlayEntry ?? null)} cmd=${JSON.stringify(cmdEntry ?? null)}`,
 		);
-		check("f8-overlay-approve-unblocks", (await f8Dispatch("approved via key a")) === null, "key-a approval must close the gate");
-		await f8Done();
+		check("overlay-approve-closes-gate", (await gateDispatch("approved via key a")) === null, "key-a approval must close the gate");
+		await gateDone();
 
 		// ---- advisory is unchanged: drift warns and dispatches
-		fs.writeFileSync(f8Cfg, JSON.stringify({ reviewGate: "advisory" }));
-		const id5 = await startF8("F8 advisory drift");
+		fs.writeFileSync(gateCfg, JSON.stringify({ reviewGate: "advisory" }));
+		const id5 = await startGatePlan("Advisory drift");
 		await commands.planreview.handler("approve", fakeCtx);
-		fs.appendFileSync(f8DocPath(id5), "\nAdvisory drift edit.\n");
+		fs.appendFileSync(gateDocPath(id5), "\nAdvisory drift edit.\n");
 		const advisoryNotes = notifications.length;
-		check("f8-advisory-drift-dispatches", (await f8Dispatch("advisory drifted")) === null, "advisory must still dispatch");
+		check("advisory-drift-still-dispatches", (await gateDispatch("advisory drifted")) === null, "advisory must still dispatch");
 		check(
-			"f8-advisory-drift-warns",
+			"advisory-drift-warns",
 			notifications.length > advisoryNotes && notifications.slice(advisoryNotes).some(([t]) => /changed after approval/.test(t)),
 			JSON.stringify(notifications.slice(advisoryNotes).map(([t]) => t.slice(0, 60))),
 		);
 		// advisory re-arms on drift too (status back to pending), and a re-approval there
 		// binds the doc exactly as in hard mode
-		check("f8-advisory-drift-rearms", readPlan(id5).review.status === "pending", JSON.stringify(readPlan(id5).review));
+		check("advisory-drift-rearms-gate", readPlan(id5).review.status === "pending", JSON.stringify(readPlan(id5).review));
 		await commands.planreview.handler("approve", fakeCtx);
 		check(
-			"f8-advisory-reapprove-binds-doc",
-			readPlan(id5).review.status === "approved" && readPlan(id5).review.contentHash === f8DiskHash(id5) && (await f8Dispatch("advisory re-approved")) === null,
+			"advisory-reapprove-binds-doc",
+			readPlan(id5).review.status === "approved" && readPlan(id5).review.contentHash === gateDiskHash(id5) && (await gateDispatch("advisory re-approved")) === null,
 			JSON.stringify(readPlan(id5).review),
 		);
-		await f8Done();
-		fs.rmSync(f8Cfg, { force: true });
+		await gateDone();
+		fs.rmSync(gateCfg, { force: true });
 	} finally {
 		workerMod.runWorker = realRunWorker;
 	}
 }
 
-// ---------------------------------------------------------------- Item 5: changedFiles on a dirty baseline
+// ---------------------------------------------------------------- changedFiles on a dirty baseline
 // The bug this repo shipped with: the per-task delta was porcelain-path
 // presence, so a task that rewrote a file which was ALREADY dirty reported
 // `changed files: none` — and under "workers never commit" a dirty baseline is
@@ -3832,7 +3835,7 @@ section("t4-agile-review");
 	check("t4-supersede-result-hint", /start_plan\(planFile=local\/next\.md\)/.test(resB2.content[0].text), resB2.content[0].text.slice(0, 240));
 }
 
-// ------------------------------------------------- intent reaches the human (dogfood item 6)
+// ------------------------------------------------- intent reaches the human
 section("outlook-intent-reaches-reviewer");
 {
 	// The gate's whole premise is that a human reads the plan doc. A pre-drafted mission
@@ -3889,7 +3892,7 @@ section("outlook-intent-reaches-reviewer");
 	await tools.complete_plan.execute("tintentc", { summary: "intent check done" }, new AbortController().signal, () => {}, intentCtx);
 }
 
-// ------------------------------------------- cumulative artifact + verify convention (item 4)
+// ------------------------------------------- cumulative artifact + verify convention
 section("cumulative-and-verify");
 {
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
@@ -4005,7 +4008,7 @@ section("cumulative-and-verify");
 	fs.rmSync(cRepo, { recursive: true, force: true });
 }
 
-// -------------------------------------- ergonomics: pre-dispatch drift, version churn (item 7)
+// -------------------------------------- ergonomics: pre-dispatch drift, version churn
 section("ergonomics-drift-and-version");
 {
 	const reviewMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/review.ts"));
@@ -4095,7 +4098,7 @@ section("ergonomics-drift-and-version");
 	fs.rmSync(cfgFile, { force: true });
 }
 
-// ------------------------------------------------- mid-task steering end-to-end (item 3)
+// ------------------------------------------------- mid-task steering end-to-end
 section("steer-while-running");
 {
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));

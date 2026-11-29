@@ -3,7 +3,9 @@
 Operator notes for the **conductor** session — the one that owns the plan and dispatches
 workers. Design and rationale: `DESIGN.md` (§7.4 verification, §8.2 protocol, §5.5 review
 gate). This file is about *running* a plan without shooting yourself; it was written after
-a plan that shot itself three times (`DOGFOODING` report, plan `20261126-214654`).
+one real plan hit all three of its own failure modes in a row — a task cut off mid-work by
+the turn cap, a doc-vs-engine task-id mismatch, and a verification pass that cost more than
+the work it checked.
 
 The short version: **the tool reports what it observed, not what is true.** Every summary
 field is a hint. Your own `git status`, the repo's own gate, and the task's report file on
@@ -16,14 +18,15 @@ Set both budgets per task; do not accept the defaults reflexively. `maxTurns` de
 profile says otherwise; the worker is nudged at 75% and stops gracefully above the
 ceiling).
 
-Observed on this repo's own dogfood plan (local model, ~15–30s for a trivial task):
+Turn budgets are what bite on local models, where a trivial task runs in 15–30s — the
+work is cheap, the *context* is not:
 
 | Task shape | Turns | Notes |
 |---|---|---|
 | Scan / read-only research | 5–15 | usually better as `dispatch_scout` |
 | Mechanical edit (rename, add a field, config key) | 15–25 | |
 | Code + its tests, one file or two | 40–60 | |
-| Code + tests + run the repo gate + fix fallout | 90–130 | three such tasks here needed ~90–130 |
+| Code + tests + run the repo gate + fix fallout | 90–130 | the repo-gate run and its fallout are what cost the turns |
 | Cross-cutting refactor with verification | 130+ | split it instead |
 
 The context budget, not the turn cap, is the real cost governor: a 120-turn ceiling that
@@ -38,9 +41,12 @@ directly and note it.
 ## Task ids are dispatch order
 
 `nextTaskId` assigns `t1, t2, …` **in the order tasks are dispatched** — never by outlook
-position. Drop or reorder an outlook item mid-plan (a Tier-1 scope change) and the doc's
-numbered list and the engine's ids diverge permanently: the doc said "Task 4" while the
-engine said `t5`.
+position. (Mid-plan changes come in two tiers, and only the first keeps the plan: **Tier 1**
+= the approach holds but the scope changed, so you edit the plan doc and re-open review;
+**Tier 2** = the approach itself is infeasible, so you supersede the plan and start a fresh
+one — `DESIGN.md` §5.5.) Drop or reorder an outlook item mid-plan (a Tier-1 scope change)
+and the doc's numbered list and the engine's ids diverge permanently: the doc said "Task 4"
+while the engine said `t5`.
 
 So: after any Tier-1 change, edit the plan doc → `set_outlook(reReview: true)` →
 re-read `plan_status` **before** dispatching, and refer to tasks by engine id
