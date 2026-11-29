@@ -739,8 +739,8 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   running task's **full session transcript** (`~/.pi/plans/<id>/tasks/<t>/
   session.jsonl`; rendered via `transcriptLines()`: assistant text, tool
   lines, one-line tool results, bash executions, and the worker's thinking —
-  shown by default as the raw per-line `◆ …` dump; `t` (shown as `T` in the
-  live-view footer) collapses each thinking block to one `◆ thinking (N lines)` marker and
+  shown by default as the raw per-line `◆ …` dump; `t` collapses each thinking block to one
+  `◆ thinking (N lines)` marker and
   re-sticks at the tail). The
   parse is size-cached and the word-wrapped output cached per width, so the
   500ms refreshes are pure cache hits unless the session file grew or the

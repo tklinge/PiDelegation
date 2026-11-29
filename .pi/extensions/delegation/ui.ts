@@ -493,8 +493,7 @@ type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
  * Keys (report/plan/goal/mission pagers): ↑/↓ scroll · pgup/pgdn page ·
  *              home/end (also ctrl-a/ctrl-e) · esc/ctrl-c back (esc/ctrl-c in
  *              main closes). ctrl-c in a sub-view returns to main.
- * Keys (live): same pager keys; stick-to-tail as described above; `t` (footer
- *              hint shows it as `T`) toggles
+ * Keys (live): same pager keys; stick-to-tail as described above; `t` toggles
  *              raw thinking (`◆ ` lines, shown by default) vs collapsed
  *              `◆ thinking (N lines)` markers; `n` composes a note to the
  *              running worker (mid-task steering — enter sends, esc discards).
@@ -537,7 +536,7 @@ export class PlanOverlayComponent {
 	/** live-view note composer (mid-task steering, §7.5): null when not composing. */
 	private noteDraft: string | null = null;
 	private liveCache: { path: string; size: number; lines: string[]; wrapped: Map<number, string[]> } | null = null; // size- AND width-cached transcript
-	/** Live view: show raw `◆ ` thinking lines (default) instead of collapsed markers (`t` toggle; footer hint shows `T`). */
+	/** Live view: show raw `◆ ` thinking lines (default) instead of collapsed markers. Toggled by `t`; the footer hint renders it lowercase like the other single-key hints (single keys arrive lowercased, so shift-T works too). */
 	private showThinking = true;
 	// framed feedback input (f) + mission view (m)
 	private missionText = ""; // raw mission text; wrapped at render time
@@ -1326,7 +1325,7 @@ export class PlanOverlayComponent {
 		}
 		lines.push(
 			this.liveStick
-				? f("dim", `  ${total} line(s) · at tail${running ? " · live" : ""} · T thinking ${this.showThinking ? "on" : "off"} · n note · esc/q back`)
+				? f("dim", `  ${total} line(s) · at tail${running ? " · live" : ""} · t thinking ${this.showThinking ? "on" : "off"} · n note · esc/q back`)
 				: f("warning", `  line ${Math.min(total, top + 1)} of ${total} · scrolled back — ↓/end to return to tail`),
 		);
 		return lines;

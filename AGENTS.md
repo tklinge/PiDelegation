@@ -417,7 +417,7 @@ cd /tmp/plan-overlay-drill && pi -e <this-repo>/.pi/extensions/delegation/index.
    (adds `a approve` while a review is pending). `l` → live transcript view
    (word-wrapped, stick-to-tail; `↑`/`k` releases, `↓`/`end` re-sticks; the
    worker's thinking is shown raw per-line with a `◆ ` prefix by default —
-   `t` (shown as `T` in the footer hint) collapses each thinking block to one `◆ thinking (N lines)` marker). In the live
+   `t` collapses each thinking block to one `◆ thinking (N lines)` marker). In the live
 view, `n` opens a note composer — type a correction, Enter sends it (Esc discards): the
 worker gets `[operator note, turn N]` and the task row later shows `steered ×1`. `p` → plan
    "Epic" view, `g` →
