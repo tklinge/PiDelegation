@@ -3889,6 +3889,186 @@ section("t3-dispatch-scout");
 	workerMod.runWorker = realRunWorker;
 }
 
+// ---------------------------------------------------------------- T9 scout operator surface
+// Widget + notifications are CONDUCTOR-side state, so they are asserted through the harness's
+// captured widget/notify records (the same channel t7's `resubmit-widget-pending` uses) — the
+// stubbed worker is observed from inside, where the scout's widget line is provably live.
+section("t9-scout-surface");
+{
+	const workerMod9 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "worker.ts"));
+	const real9 = workerMod9.runWorker;
+	const ok9 = (title) => ({
+		exitCode: 0,
+		finalText: `### Digest\n- scouted: ${title}\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone`,
+		turns: 4,
+		usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 },
+		peakContextTokens: 4000,
+		failureReason: null,
+		stderrTail: "",
+	});
+	const surfRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-scout9-surf-"));
+	const scoutRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-scout9-"));
+	const otherRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-scout9-other-"));
+	// the widget/notify scouts run in their OWN repo so their scratch plans cannot join the
+	// recent-scouts list below (which is proven against hand-written plans only)
+	const wCtx = {
+		...fakeCtx,
+		cwd: surfRepo,
+		sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "scout9-surf-session.jsonl"), buildContextEntries: () => [] },
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, wCtx);
+	const sCtx = {
+		...fakeCtx,
+		cwd: scoutRepo,
+		sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "scout9-session.jsonl"), buildContextEntries: () => [] },
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, sCtx);
+
+	// ---- no active plan: widget set while the scout runs, cleared after; start + finish notify
+	let widgetInsideRun = null;
+	workerMod9.runWorker = async () => {
+		widgetInsideRun = widgetCalls.at(-1)?.[1] ?? null;
+		return ok9("alive");
+	};
+	const w9 = widgetCalls.length;
+	const n9 = notifications.length;
+	const s1 = await tools.dispatch_scout.execute("ts9a", { mission: "Check X", title: "Surface probe" }, new AbortController().signal, () => {}, wCtx);
+	check(
+		"scout-widget-set-while-running",
+		Array.isArray(widgetInsideRun) && /^⏳ scout Surface-probe — running \d+s/.test(widgetInsideRun[0] ?? ""),
+		JSON.stringify(widgetInsideRun),
+	);
+	check("scout-widget-cleared-after", s1.details.status === "done" && widgetCalls.slice(w9).at(-1)?.[1] === undefined, JSON.stringify(widgetCalls.slice(w9).at(-1)));
+	check(
+		"scout-notifies-start",
+		notifications.slice(n9).some(([t, l]) => l === "info" && t.startsWith("\u25b6 scout \"Surface probe\" started (cwd ") && t.includes(surfRepo)),
+		JSON.stringify(notifications.slice(n9).map(([t, l]) => [l, t.slice(0, 50)])),
+	);
+	check(
+		"scout-notifies-finish-done",
+		notifications.slice(n9).some(([t, l]) => l === "info" && t.startsWith("\u2713 scout \"Surface probe\" done") && /report: .*report\.md$/.test(t)),
+		JSON.stringify(notifications.slice(n9).map(([t, l]) => [l, t.slice(0, 50)])),
+	);
+
+	// ---- non-done finish → warning, and the scout still reports its scratch plan
+	workerMod9.runWorker = async () => ({ ...ok9("dead"), exitCode: 137, failureReason: "crashed" });
+	const n9b = notifications.length;
+	const s2 = await tools.dispatch_scout.execute("ts9b", { mission: "Crash", title: "Crash probe" }, new AbortController().signal, () => {}, wCtx);
+	check(
+		"scout-notify-warning-on-not-done",
+		s2.details.status !== "done" && notifications.slice(n9b).some(([t, l]) => l === "warning" && t.startsWith("Scout ") && t.includes(s2.details.scratchPlan)),
+		JSON.stringify(notifications.slice(n9b).map(([t, l]) => [l, t.slice(0, 60)])),
+	);
+	check("scout-finish-not-info-on-failure", !notifications.slice(n9b).some(([t, l]) => l === "info" && t.startsWith("\u2713 scout")), JSON.stringify(notifications.slice(n9b).map(([t, l]) => [l, t.slice(0, 40)])));
+
+	// ---- recent scouts: repo filter, cap, newest-first, corrupt plan.json, empty omission
+	workerMod9.runWorker = async () => ok9("ok");
+	const plansRoot = path.join(tmpHome, ".pi", "plans");
+	const mkScoutPlan = (id, repo, createdAt, status) => {
+		fs.mkdirSync(path.join(plansRoot, id), { recursive: true, mode: 0o700 });
+		const report = path.join(plansRoot, id, "t1", "report.md");
+		fs.mkdirSync(path.dirname(report), { recursive: true, mode: 0o700 });
+		fs.writeFileSync(report, "### Digest\n- ok\n");
+		fs.writeFileSync(path.join(plansRoot, id, "plan.json"), JSON.stringify({ id, version: 1, goal: `scout: probe ${id}`, repo, createdAt, updatedAt: createdAt, status: "complete", outlook: [], tasks: [{ id: "t1", title: `probe ${id}`, mission: "m", attachedReports: [], status, failureReason: null, reportPath: report }] }, null, 2));
+		return report;
+	};
+	// 3 matching + 1 other-repo + 1 corrupt, written out of id/created order so order is proven
+	const rA = mkScoutPlan("20260101-000003-c", scoutRepo, "2026-01-01T00:00:03.000Z", "done");
+	mkScoutPlan("20260101-000001-a", scoutRepo, "2026-01-01T00:00:01.000Z", "done");
+	mkScoutPlan("20260101-000002-b", scoutRepo, "2026-01-01T00:00:02.000Z", "failed");
+	mkScoutPlan("20260101-000004-foreign", otherRepo, "2026-01-01T00:00:04.000Z", "done");
+	fs.mkdirSync(path.join(plansRoot, "20260101-000005-corrupt"), { recursive: true });
+	fs.writeFileSync(path.join(plansRoot, "20260101-000005-corrupt", "plan.json"), "{not json at all");
+	// 3 more matching, so the repo holds 6 → the cap must bite
+	for (const [i, id] of ["20260101-000006-d", "20260101-000007-e", "20260101-000008-f"].entries()) mkScoutPlan(id, scoutRepo, `2026-01-01T00:00:0${6 + i}.000Z`, "done");
+
+	const p9 = await tools.start_plan.execute("ts9c", { goal: "Scout surface drill", outlook: ["A"] }, new AbortController().signal, () => {}, sCtx);
+	const p9id = p9.details.planId;
+	const st9 = await tools.plan_status.execute("ts9d", {}, new AbortController().signal, () => {}, sCtx);
+	const st9text = st9.content[0].text;
+	const scoutBlock = st9text.split("Recent scouts for this repo")[1]?.split("\n").filter((l) => l.startsWith("  ")) ?? [];
+	check(
+		"recent-scouts-block-present-and-shaped",
+		scoutBlock.length === 5 && scoutBlock.every((l) => /\s\[(done|failed)\] — report: \S+report\.md$/.test(l)),
+		JSON.stringify(scoutBlock.map((l) => l.trim().slice(0, 40))),
+	);
+	check(
+		"recent-scouts-caps-at-five-of-six",
+		scoutBlock.length === 5 && !scoutBlock.some((l) => l.includes("20260101-000001-a")),
+		`${scoutBlock.length} lines: ${scoutBlock.map((l) => l.trim().split(" ")[0]).join(",")}`,
+	);
+	check(
+		"recent-scouts-newest-first",
+		scoutBlock[0].includes("20260101-000008-f") && scoutBlock[1].includes("20260101-000007-e") && scoutBlock[2].includes("20260101-000006-d") && scoutBlock[3].includes("20260101-000003-c"),
+		scoutBlock.map((l) => l.trim().split(" ")[0]).join(","),
+	);
+	check(
+		"recent-scouts-filter-by-repo",
+		!st9text.includes("20260101-000004-foreign"),
+		st9text.split("Recent scouts")[1]?.slice(0, 200).replace(/\n/g, " | ") ?? "(no block)",
+	);
+	check(
+		"recent-scouts-skips-corrupt-plan-json",
+		!st9text.includes("20260101-000005-corrupt") && st9text.includes(`Active plan: ${p9id}`),
+		"plan_status returned its normal output despite an unparseable plan.json",
+	);
+	check("recent-scouts-line-carries-report-path", st9text.includes(rA), st9text.split("\n").find((l) => l.includes("20260101-000003-c")) ?? "(missing)");
+	await tools.complete_plan.execute("ts9z", { summary: "surface drill host done" }, new AbortController().signal, () => {}, sCtx);
+
+	// ---- empty case: a repo with no scouts gets NO block (no noise)
+	const emptyRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-scout9-empty-"));
+	const eCtx = {
+		...fakeCtx,
+		cwd: emptyRepo,
+		sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "scout9-empty-session.jsonl"), buildContextEntries: () => [] },
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, eCtx);
+	const eStart = await tools.start_plan.execute("ts9e", { goal: "No scouts here", outlook: ["A"] }, new AbortController().signal, () => {}, eCtx);
+	const emptyPlanId = eStart.details.planId;
+	const stEmpty = await tools.plan_status.execute("ts9f", {}, new AbortController().signal, () => {}, eCtx);
+	check("recent-scouts-omitted-when-empty", !stEmpty.content[0].text.includes("Recent scouts for this repo"), stEmpty.content[0].text.slice(0, 120).replace(/\n/g, " | "));
+
+	// ---- cross-repo scout must NOT copy into the active plan's artifacts, and must say so.
+	// The active plan is the emptyRepo one (one active plan per session); the scout below runs
+	// with cwd = scoutRepo. Before the fix the copy went in regardless of repo, so repo A's plan
+	// ended up listing a probe of repo B it never asked for.
+	workerMod9.runWorker = async () => ok9("cross");
+	const sCross = await tools.dispatch_scout.execute("ts9g", { mission: "Probe the wrong repo", title: "Cross repo" }, new AbortController().signal, () => {}, sCtx);
+	workerMod9.runWorker = real9;
+	const crossText = sCross.content[0].text;
+	check(
+		"scout-artifact-copy-skipped-cross-repo",
+		sCross.details.artifactCopy === undefined && /no artifact copy/.test(crossText) && /different repo/.test(crossText),
+		crossText.split("\n").find((l) => l.startsWith("no artifact copy")) ?? crossText.split("\n").join(" | ").slice(0, 160),
+	);
+	const eArt = path.join(plansRoot, emptyPlanId, "artifacts");
+	check(
+		"scout-cross-repo-wrote-nothing-into-plan-artifacts",
+		!(fs.existsSync(eArt) ? fs.readdirSync(eArt) : []).some((n) => n.startsWith("scout-")),
+		fs.existsSync(eArt) ? fs.readdirSync(eArt).join(",") : "(no artifacts dir — as intended)",
+	);
+	// and the same scout under a plan of its OWN repo still copies (no over-correction)
+	await tools.complete_plan.execute("ts9h", { summary: "empty host done" }, new AbortController().signal, () => {}, eCtx);
+	await tools.start_plan.execute("ts9i", { goal: "Same repo host", outlook: ["A"] }, new AbortController().signal, () => {}, sCtx);
+	workerMod9.runWorker = async () => ok9("same");
+	const sSame = await tools.dispatch_scout.execute("ts9j", { mission: "Probe my own repo", title: "Same repo" }, new AbortController().signal, () => {}, sCtx);
+	workerMod9.runWorker = real9;
+	check(
+		"scout-artifact-copy-still-works-same-repo",
+		typeof sSame.details.artifactCopy === "string" && fs.existsSync(sSame.details.artifactCopy) && /artifact copy \(active plan/.test(sSame.content[0].text),
+		sSame.content[0].text.split("\n").find((l) => l.startsWith("artifact copy")) ?? "(no copy line)",
+	);
+	// widget hand-back: with a plan active the scout's line is replaced by the plan's own line
+	// (not by nothing — the plan is still there), and completion clears the widget entirely
+	check(
+		"scout-widget-handed-back-to-plan",
+		!(widgetCalls.at(-1)?.[1] ?? []).some((l) => l.startsWith("⏳ scout")) && (widgetCalls.at(-1)?.[1] ?? []).some((l) => l.startsWith("⏳")),
+		JSON.stringify(widgetCalls.at(-1)?.[1]),
+	);
+	await tools.complete_plan.execute("ts9k", { summary: "scout surface drill" }, new AbortController().signal, () => {}, sCtx);
+	check("scout-widget-cleared-on-complete", widgetCalls.at(-1)?.[1] === undefined, JSON.stringify(widgetCalls.at(-1)?.[1]));
+}
+
 // ---------------------------------------------------------------- T4 agile re-review + supersede
 section("t4-agile-review");
 {

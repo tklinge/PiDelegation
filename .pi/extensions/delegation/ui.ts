@@ -174,6 +174,28 @@ export function setPlanWidget(ctx: UiCtx, plan: Plan, running: RunningInfo | nul
 	}
 }
 
+/**
+ * Scout widget line (PROPOSAL §9): `⏳ scout api-scan — running 12s · ctx 4k/131k`. A scout has
+ * no plan of its own to show, so the line names itself instead of a plan. The point is
+ * visibility *while it runs*: before this a wandering scout had no widget line and no budget in
+ * the UI while burning the same inference server an approved plan was queued behind.
+ */
+export function scoutWidgetLines(slug: string, running: RunningInfo): string[] {
+	const elapsed = formatDuration(Date.now() - new Date(running.startedAt).getTime());
+	const ctx = running.peakContextTokens > 0 ? ` · ctx ${ctxPct(running.peakContextTokens, running.budgetTokens)}` : "";
+	const turns = running.turns != null ? ` · ${turnPct(running.turns, running.turnsBudget)}` : "";
+	return [`⏳ scout ${slug} — running ${elapsed}${ctx}${turns}`];
+}
+
+export function setScoutWidget(ctx: UiCtx, slug: string, running: RunningInfo): void {
+	if (!ctx.hasUI || !ctx.ui) return;
+	try {
+		ctx.ui.setWidget("delegation", scoutWidgetLines(slug, running));
+	} catch {
+		/* UI must never break a run */
+	}
+}
+
 export function clearPlanWidget(ctx: UiCtx): void {
 	if (!ctx.hasUI || !ctx.ui) return;
 	try {

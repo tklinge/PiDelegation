@@ -32,6 +32,7 @@ import {
 	ensureTaskDir,
 	formatDirListing,
 	listDirListing,
+	listPlans,
 	listRecoverablePlans,
 	loadPlan,
 	nextTaskId,
@@ -80,6 +81,7 @@ import {
 	planSummaryText,
 	renderOutlookItem,
 	setPlanWidget,
+	setScoutWidget,
 	usageString,
 	PlanOverlayComponent,
 	type DispatchResultDetails,
@@ -967,6 +969,54 @@ export function writeCumulativeArtifacts(plan: Plan, task: Task, cfg: Delegation
 
 // ---------------------------------------------------------------- scout → active-plan artifact copy
 
+/** Slug for a scout's artifact dir / widget line (shared so the two always agree). */
+function scoutSlug(title: string): string {
+	return (
+		title
+			.replace(/[^A-Za-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.slice(0, 40)
+			.replace(/-+$/, "") || "scout"
+	);
+}
+
+/**
+ * Realpath compare of two repo paths (scouts ↔ plans, §7.4 + §9): equal after realpath resolve
+ * means the same working tree. Any failure to resolve (path gone, not a dir) is "different" —
+ * these comparisons only ever *grant* an attribution, so an error must fall closed.
+ */
+function sameRepo(a: string | undefined, b: string | undefined): boolean {
+	if (!a || !b) return false;
+	try {
+		return fs.realpathSync(a) === fs.realpathSync(b);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Recent scout reports for one repo, newest first (PROPOSAL §9 — the discoverability half: a
+ * previous scout's report being FINDABLE is what turns a throwaway probe into a reusable input).
+ * Scans the plan store for scratch plans (`goal` starts with `scout:`) whose repo matches
+ * `repo` (realpath). `listPlans()` already skips an unreadable/corrupt plan.json and never
+ * throws, so this cannot throw out of `plan_status`. Cap 5; empty array = omit the block.
+ */
+const RECENT_SCOUTS_CAP = 5;
+function recentScoutReports(repo: string): { id: string; status: string; reportPath: string }[] {
+	const found: { id: string; createdAt: string; status: string; reportPath: string }[] = [];
+	for (const p of listPlans()) {
+		if (typeof p.goal !== "string" || !p.goal.startsWith("scout:")) continue;
+		if (!sameRepo(p.repo, repo)) continue;
+		const last = p.tasks[p.tasks.length - 1];
+		if (!last?.reportPath) continue;
+		found.push({ id: p.id, createdAt: p.createdAt ?? "", status: last.status, reportPath: last.reportPath });
+	}
+	// createdAt (ms precision) because plan ids are only second-granular and get a `-N` collision
+	// suffix, so id order is not reliably time order for scouts dispatched in the same second.
+	found.sort((a, b) => (b.createdAt < a.createdAt ? -1 : b.createdAt > a.createdAt ? 1 : b.id < a.id ? -1 : 1));
+	return found.slice(0, RECENT_SCOUTS_CAP).map(({ id, status, reportPath }) => ({ id, status, reportPath }));
+}
+
 /**
  * Copy a scout's report into the ACTIVE plan's artifact dir (§7.4): the scratch plan
  * is terminal and absent from `plan_status`/the recovery scan, so without this copy a
@@ -974,6 +1024,11 @@ export function writeCumulativeArtifacts(plan: Plan, task: Task, cfg: Delegation
  * beside the per-task dirs as `artifacts/scout-<n>-<slug>/`. Pure convenience —
  * wrapped in try/catch by the caller, exactly like `writeCumulativeArtifacts`, so a
  * copy failure can never fail a scout.
+ *
+ * The CALLER must first verify the active plan's repo matches the scout's (realpath) — a scout
+ * run in repo B must not be attributed to a plan in repo A, because the recent-scouts list,
+ * the artifacts listing and `final-report.md` all have to agree about which plan a scout
+ * belongs to. Consistency beats convenience here.
  */
 function copyScoutReportToActivePlan(activePlanId: string, reportSrc: string | undefined, title: string): string | null {
 	if (!reportSrc || !fs.existsSync(reportSrc)) return null;
@@ -984,12 +1039,7 @@ function copyScoutReportToActivePlan(activePlanId: string, reportSrc: string | u
 	} catch {
 		/* no artifacts dir yet */
 	}
-	const slug =
-		title
-			.replace(/[^A-Za-z0-9]+/g, "-")
-			.replace(/^-+|-+$/g, "")
-			.slice(0, 40)
-			.replace(/-+$/, "") || "scout";
+	const slug = scoutSlug(title);
 	const dir = path.join(root, `scout-${existing.length + 1}-${slug}`);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	try {
@@ -2332,6 +2382,15 @@ function registerTools(pi: ExtensionAPI): void {
 					lines.push("Outlook → tasks:");
 					lines.push(...outlookTaskMapLines(plan, "      "));
 				}
+				// Recent scouts for this repo (PROPOSAL §9): scout scratch plans are terminal and
+				// excluded from the recovery scan, so until now a probe's report was findable only
+				// if the transcript that named it was still in context. Listing them is what makes a
+				// previous scout a reusable input. Omitted entirely when there are none.
+				const scouts = recentScoutReports(plan.repo);
+				if (scouts.length > 0) {
+					lines.push(`Recent scouts for this repo (${scouts.length}):`);
+					for (const s of scouts) lines.push(`  ${s.id} [${s.status}] — report: ${s.reportPath}`);
+				}
 				lines.push(nextStepNudge(plan));
 			} else {
 				lines.push("No active plan in this session (start one with start_plan).");
@@ -2407,6 +2466,20 @@ function registerTools(pi: ExtensionAPI): void {
 						standingRules: scoutPlan.notes,
 						})
 					: undefined;
+			// Operator surface (PROPOSAL §9): a scout used to be invisible — no widget line, no
+			// notification, nothing while it burned the same inference server a gated plan waited
+			// behind. Same affordance as dispatch_task, prefixed "scout" so a reader never mistakes
+			// it for a plan task.
+			const startedAtMs = Date.now();
+			const budget = resolveEffectiveBudget(cfg, resolved.selectedProfile, params.contextBudgetTokens);
+			const turnsBudget = params.maxTurns ?? cfg.maxTurns;
+			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile, budgetTokens: budget, turnsBudget };
+			const slug = scoutSlug(task.title);
+			let lastWidgetUpdate = 0;
+			setScoutWidget(ctx, slug, running);
+			notifyUser(ctx, `▶ scout "${task.title}" started (cwd ${repo})`, "info");
+
+			runningPlans.add(plan.id);
 			try {
 				const { task: doneTask } = await executeTask({
 					plan,
@@ -2417,6 +2490,15 @@ function registerTools(pi: ExtensionAPI): void {
 					profile: resolved.profile,
 					selectedProfile: resolved.selectedProfile,
 					signal,
+					onStats: (stats) => {
+						running.peakContextTokens = stats.peakContextTokens;
+						running.turns = stats.turns;
+						const now = Date.now();
+						if (now - lastWidgetUpdate >= 2000) {
+							lastWidgetUpdate = now;
+							setScoutWidget(ctx, slug, running);
+						}
+					},
 					overrides: {
 						contextBudgetTokens: params.contextBudgetTokens,
 						maxTurns: params.maxTurns,
@@ -2426,23 +2508,37 @@ function registerTools(pi: ExtensionAPI): void {
 				// it must never surface in the recovery scan (listRecoverablePlans)
 				const firstBullet = doneTask.digest?.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 				completePlan(plan, `Scout [${doneTask.status}] ${doneTask.title} — ${firstBullet ?? "(no digest)"}`);
-				// when a plan is active for this session, its artifacts dir gets a copy (§7.4):
-				// the scratch plan is terminal and invisible, so the copy is what makes the
-				// scout's findings reachable by plan. Best-effort — never fails the scout.
+				// when a plan is active for this session AND belongs to this scout's repo, its
+				// artifacts dir gets a copy (§7.4): the scratch plan is terminal and invisible, so
+				// the copy is what makes the scout's findings reachable by plan. The repo check is
+				// not politeness — a scout run in repo B attributed to a plan in repo A makes the
+				// artifacts listing, the recent-scouts block and final-report.md disagree. When it
+				// does not match the copy is skipped and the result says so. Best-effort otherwise:
+				// a copy failure must never fail the scout.
 				let scoutCopyPath: string | null = null;
 				let scoutCopyPlanId: string | null = null;
+				let scoutCopySkippedRepo: string | null = null;
 				try {
 					const active = getActivePlan();
-					if (active) {
+					if (active && sameRepo(active.repo, repo)) {
 						const copy = copyScoutReportToActivePlan(active.id, doneTask.reportPath, doneTask.title);
 						if (copy) {
 							scoutCopyPath = copy;
 							scoutCopyPlanId = active.id;
 						}
+					} else if (active) {
+						scoutCopySkippedRepo = active.id;
 					}
 				} catch {
 					/* the copy is a convenience; a failure must not fail the scout */
 				}
+				notifyUser(
+					ctx,
+					doneTask.status === "done"
+						? `✓ scout "${doneTask.title}" done — report: ${doneTask.reportPath}`
+						: `Scout ${doneTask.status}${doneTask.failureReason ? ` (${doneTask.failureReason})` : ""} — ${plan.id}`,
+					doneTask.status === "done" ? "info" : "warning",
+				);
 				return {
 					content: [
 						{
@@ -2452,6 +2548,7 @@ function registerTools(pi: ExtensionAPI): void {
 								doneTask.digest ? `digest:\n${doneTask.digest.trim()}` : "digest: (none)",
 								`report: ${doneTask.reportPath}`,
 								scoutCopyPath ? `artifact copy (active plan ${scoutCopyPlanId}): ${scoutCopyPath}` : null,
+								scoutCopySkippedRepo ? `no artifact copy (active plan ${scoutCopySkippedRepo} belongs to a different repo than this scout's cwd)` : null,
 								`turns ${doneTask.turns ?? 0} · ctx peak ${doneTask.peakContextTokens ?? 0}`,
 							]
 								.filter(Boolean)
@@ -2461,7 +2558,12 @@ function registerTools(pi: ExtensionAPI): void {
 					details: { status: doneTask.status, reportPath: doneTask.reportPath, scratchPlan: plan.id, artifactCopy: scoutCopyPath ?? undefined },
 				};
 			} finally {
+				// the scout owns the widget line only while it runs: hand it back to the active
+				// plan (its own idle/running line) or clear it outright when there is no plan
 				runningPlans.delete(plan.id);
+				const restore = getActivePlan();
+				if (restore) setPlanWidget(ctx, restore, null);
+				else clearPlanWidget(ctx);
 			}
 		},
 	});

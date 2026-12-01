@@ -747,8 +747,8 @@ While a plan is active, the extension ensures one persistent custom message
 re-injected if compaction removes it (checked in `before_agent_start`).
 
 **Size (measured, not estimated — this text rides every request of an active plan):**
-**7693 chars of protocol body**; a substituted profile table adds 1065, so the
-4-profile example renders **8760 chars ≈ 2.19k tokens** at 4 chars/token (the real
+**7678 chars of protocol body**; a substituted profile table adds 1065, so the
+4-profile example renders **8745 chars ≈ 2.19k tokens** at 4 chars/token (the real
 tokenizer counts near that). Cite the **body** figure: the table-substituted number
 moves whenever a profile description is reworded, which is how a size claim goes stale
 without anyone touching the protocol. Body was 6275 chars before the
@@ -760,7 +760,13 @@ discipline** bullet gained one sentence — a lesson true of every remaining tas
 `set_plan_notes`, not retyped into each mission — **+151 chars (+~38 tokens/request)**,
 accepted against a measured failure (a 19-task run re-typed two paragraphs into every late
 mission by hand, and the one the conductor forgot leaked an interpreter that ate ~4 core-hours).
-The **Operating discipline** bullet accounts for ~1.09k chars
+The **Scout** bullet was then replaced by a trigger — *before writing a mission whose first steps
+are "find / where / which files / how many", scout it and put its report path in the missions that
+follow; the audit is not the task's first 30 turns* — **−15 chars (−~4 tokens/request)**, accepted
+against a measured adoption failure (the category-list phrasing had produced **zero** recorded
+scout dispatches across 35 plans on this machine, while the bullet rode every request anyway; see
+§9 of `local/PROPOSAL-run-friction-2026-11-30.md` and §13's measure-or-delete rule). The
+**Operating discipline** bullet accounts for ~1.09k chars
 (~290 tokens) — justified only because each line prevents a failure mode observed in real
 local-model runs (defaults accepted blindly, a `done (over turns)` digest believed, an
 attach-budget rejection, doc-vs-id drift after a Tier-1 change). The **Mid-task steering**
@@ -1140,6 +1146,19 @@ overrides follow: param > profile > global.
   — but nothing reads back a worker's current state); specialist agent definitions
   (`agents/*.md` with name/model/tools frontmatter, e.g. a local VLM "ocr"
   worker) with `dispatch_task(agent="…")`.
+- **Scout: measure or delete (decision point: at the next release).** `dispatch_scout` shipped
+  with an operator surface (widget line, start/finish notify, `plan_status` "Recent scouts for
+  this repo", artifact copy) and a mission-writing trigger in the protocol, because before that
+  it had **zero recorded uses**: `grep -l '"goal": "scout:' ~/.pi/plans/*/plan.json | wc -l` →
+  **0** across 35 plan dirs on this machine (2026-08 ×24, 09 ×5, 11 ×6) — and a scout creates its
+  scratch plan dir *before* the worker spawns, so zero dirs means zero dispatches, not failed
+  runs. Its registration text alone costs ~440 tokens per request. Re-run that one-liner at the
+  next release: **still zero after another quarter of real use means the honest move is to delete
+  `dispatch_scout` and document read-only audits as ordinary tasks** — which is what the run's own
+  report argued for audits whose findings feed several later tasks (a task gets a widget line, a
+  budget, a report, a place in the plan, and review-gate coverage for free). Keeping a tool nobody
+  uses is not free; the surface is the last chance, not a reason to keep it. Details:
+  `local/PROPOSAL-run-friction-2026-11-30.md` §9.
 - **ROLES — named persistent role sessions (deferred):** e.g.
   architect/reviewer back-and-forth loops. `resumeTaskId` covers task
   continuity, but there is no cross-mission role memory; deliberately not

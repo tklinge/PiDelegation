@@ -383,3 +383,25 @@ follow-up. Each entry names the failure the run actually paid for.
   budgets, the review gate, or acceptance criteria. Injected-protocol body cost:
   **7542 → 7693 chars (+151, ~38 tokens/request)**, both quoting sites updated (§6.1,
   §8.2).
+- **A scout was invisible, and its findings had no home.** `dispatch_scout` had **zero recorded
+  uses** on this machine (35 plan dirs, `grep '"goal": "scout:"'` → 0; a scout writes its scratch
+  plan before the worker spawns, so zero dirs means zero dispatches) while its registration text
+  cost ~440 tokens per request — and an operator had nothing to look at: no widget line, no
+  notification, no `plan_status` entry, nothing in `ui.ts`. The sharp edge: a scout that wanders
+  shows no line and no budget while it burns the same inference server an approved plan is queued
+  behind. It now sets the widget (`⏳ scout <slug> — running Ns · ctx …`, updated on the same
+  2s cadence as `dispatch_task`, handed back to the active plan's line — or cleared — in the
+  existing `finally`) and notifies at start and finish (`info`, `warning` on a non-`done`
+  status), with `scout` in the wording so it is never mistaken for a plan task. `plan_status`
+  gained a **Recent scouts for this repo** block (≤5, newest first, realpath-matched, a corrupt
+  `plan.json` skipped silently — the block is absent when empty): a previous scout's report being
+  *findable* is what turns a throwaway probe into a reusable input. The protocol's Scout bullet
+  swapped its category list for a trigger (*before writing a mission whose first steps are
+  "find / where / which files / how many", scout it and put its report path in the missions that
+  follow — the audit is not the task's first 30 turns*); body **7693 → 7678 chars (−15, ~−4
+  tokens/request)**, both quoting sites updated (§8.2). Measure-or-delete now sits in §13 with
+  the one-liner and the release as decision point. **Fix, same area:** the scout → active-plan
+  artifact copy did not check that the plan's repo matched the scout's cwd, so a scout run in
+  repo B was copied into a plan belonging to repo A; the copy now requires the realpath match and
+  says so in the result text when it skips, because the recent-scouts list, the artifacts listing
+  and `final-report.md` must agree about which plan a scout belongs to (§7.4).
