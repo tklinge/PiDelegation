@@ -4388,6 +4388,208 @@ section("steer-while-running");
 	workerMod.runWorker = realRunWorker;
 }
 
+// ---------------------------------------------------------------- resume back-link + outlook→task map
+section("Resume back-link + outlook map");
+//
+// (a) a resume sets `resumedFrom` on the successor and back-patches `resumedBy` onto the
+// predecessor, and BOTH survive a plan.json reload (the executor's disk-fresh merge write is the
+// only thing that can persist the predecessor's new field); (b) the completion warning stops
+// counting a cleanly-resumed thread twice and never undercounts when the successor also died or
+// the back-link dangles; (c) the Outlook → tasks map renders exact / nearest / unmapped and names
+// an unconsumed outlook item; (d) an OLD plan.json without the fields loads unchanged.
+{
+	const workerModL = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const planStoreL = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/plan-store.ts"));
+	const realRunWorkerL = workerModL.runWorker;
+	const okWorker = async () => ({
+		exitCode: 0,
+		finalText: "### Digest\n- link ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+		turns: 1,
+		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+		peakContextTokens: 100,
+		failureReason: null,
+		stderrTail: "",
+	});
+	workerModL.runWorker = okWorker;
+	const sig = new AbortController().signal;
+	const rlCtx = {
+		...fakeCtx,
+		sessionManager: {
+			getSessionFile: () => path.join(tmpHome, "sessions", "resume-link-session.jsonl"),
+			buildContextEntries: () => [],
+		},
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, rlCtx);
+	const rlPj = (id) => path.join(tmpHome, ".pi", "plans", id, "plan.json");
+	const writePlan = (id, mut) => {
+		const p = readPlan(id);
+		mut(p);
+		fs.writeFileSync(rlPj(id), JSON.stringify(p, null, 2) + "\n");
+	};
+
+	const rlStart = await tools.start_plan.execute("rl1", { goal: "resume back-link drill", outlook: ["Outlook one", "Outlook two"] }, sig, () => {}, rlCtx);
+	const rlId = rlStart.details.planId;
+	await tools.dispatch_task.execute("rl2", { mission: "first mission", title: "Outlook one" }, sig, () => {}, rlCtx); // t1 done
+	// kill t1 on disk so the resume is legal (the stub worker always succeeds)
+	writePlan(rlId, (p) => {
+		p.tasks[0].status = "failed";
+		p.tasks[0].failureReason = "max_turns";
+	});
+	await tools.dispatch_task.execute("rl3", { mission: "resume of t1", title: "Outlook one resumed", resumeTaskId: "t1" }, sig, () => {}, rlCtx); // t2 done
+
+	// (a) both halves of the link, from disk (raw JSON) and through the normalizing loader
+	const rlDisk = readPlan(rlId);
+	check(
+		"resume-backlink-on-disk",
+		rlDisk.tasks[1].resumedFrom === "t1" && rlDisk.tasks[0].resumedBy === "t2",
+		JSON.stringify(rlDisk.tasks.map((t) => [t.id, t.status, t.resumedFrom, t.resumedBy])),
+	);
+	const rlLoaded = planStoreL.loadPlan(rlId);
+	check(
+		"resume-backlink-loader-roundtrip",
+		rlLoaded.tasks[1].resumedFrom === "t1" && rlLoaded.tasks[0].resumedBy === "t2",
+		JSON.stringify(rlLoaded?.tasks?.map((t) => [t.id, t.resumedFrom, t.resumedBy])),
+	);
+	// the merged write, not just the snapshot: the successor's push and the predecessor's
+	// back-patch are ONE disk write, so a plan.json re-read shows both
+	check("resume-predecessor-status-untouched", rlLoaded.tasks[0].status === "failed" && rlLoaded.tasks[1].status === "done", `${rlLoaded.tasks[0].status}/${rlLoaded.tasks[1].status}`);
+
+	// (b) the link renders on the not-done row and the counts line splits the thread
+	const rlPs = await tools.plan_status.execute("rl4", {}, sig, () => {}, rlCtx);
+	const rlPsText = rlPs.content[0].text;
+	const rlT1Line = rlPsText.split("\n").find((l) => l.startsWith("  t1 ")) ?? "";
+	check("plan-status-row-shows-resumed-by", rlT1Line.includes("→ resumed by t2"), rlT1Line.slice(0, 160));
+	const rlT2Line = rlPsText.split("\n").find((l) => l.startsWith("  t2 ")) ?? "";
+	check("plan-status-row-shows-resumes", rlT2Line.includes("resumes t1"), rlT2Line.slice(0, 160));
+	const rlCounts = rlPsText.split("\n").find((l) => l.startsWith("tasks:")) ?? "";
+	check(
+		"plan-status-counts-closed-by-resume",
+		rlCounts.includes("0 genuinely open") && rlCounts.includes("1 closed by resume (t1→t2)"),
+		rlCounts,
+	);
+
+	// (c) Outlook → tasks: exact (t1), nearest (t2), unconsumed item; an unmapped task later
+	const rlMap = rlPsText.slice(rlPsText.indexOf("Outlook → tasks:"));
+	check(
+		"plan-status-outlook-map-exact",
+		/\bt1 Outlook one$/m.test(rlMap),
+		rlMap.split("\n").slice(0, 4).join(" | ").slice(0, 200),
+	);
+	check("plan-status-outlook-map-nearest", /\bt2 Outlook one \(nearest match\?\)/m.test(rlMap), rlMap.split("\n").slice(0, 4).join(" | ").slice(0, 200));
+	check("plan-status-outlook-map-unconsumed", /— Outlook two \(no task yet\)/m.test(rlMap), rlMap.split("\n").slice(0, 6).join(" | ").slice(0, 240));
+
+	// the /plan text summary renders the link too
+	const rlSum = ui.planSummaryText(rlLoaded, null);
+	check("plan-summary-row-shows-resumed-by", rlSum.includes("→ resumed by t2"), rlSum.split("\n").find((l) => l.includes("t1 ")) ?? "");
+
+	// (b2) completion warning: nothing open, one thread closed by resume
+	const rlDone = await tools.complete_plan.execute("rl5", { summary: "resume chain drill" }, sig, () => {}, rlCtx);
+	check(
+		"complete-warn-closed-by-resume",
+		rlDone.content[0].text.includes("0 task(s) genuinely open; 1 closed by resume (t1→t2)") && !rlDone.content[0].text.includes("ended in a non-done state"),
+		rlDone.content[0].text.split("\n")[2] ?? rlDone.content[0].text,
+	);
+	check("complete-details-split", rlDone.details.notDone === 1 && rlDone.details.openTasks === 0 && rlDone.details.closedByResume === 1, JSON.stringify(rlDone.details));
+	// the final report renders the link AND the map
+	const rlFinal = fs.readFileSync(rlDone.details.finalReport, "utf8");
+	const rlT1Meta = rlFinal.split("### t1")[1]?.split("\n").find((l) => l.startsWith("_")) ?? "";
+	check("final-report-resumed-by", rlT1Meta.includes("→ resumed by t2"), rlT1Meta.slice(0, 200));
+	check("final-report-outlook-map", rlFinal.includes("## Outlook → tasks") && rlFinal.includes("t1 Outlook one") && rlFinal.includes("— Outlook two (no task yet)"), rlFinal.split("## Outlook → tasks")[1]?.split("\n").slice(1, 6).join(" | ").slice(0, 200));
+
+	// (b3) NEVER UNDERCOUNT: a chain whose successor also died → 1 genuinely open + 1 closed.
+	// Hand-written plans here (the counting is what is under test, not the executor).
+	const rlCtx2 = {
+		...fakeCtx,
+		sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "resume-link-session2.jsonl"), buildContextEntries: () => [] },
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, rlCtx2);
+	const chainStart = await tools.start_plan.execute("rl6", { goal: "resume counting", outlook: ["Chain work"] }, sig, () => {}, rlCtx2);
+	const chainId = chainStart.details.planId;
+	const T = (id, status, extra = {}) => ({ id, title: `Task ${id}`, mission: "m", attachedReports: [], status, failureReason: status === "done" ? null : "max_turns", ...extra });
+	writePlan(chainId, (p) => {
+		p.tasks = [T("t1", "failed", { resumedBy: "t2" }), T("t2", "failed")];
+	});
+	const chainRes = await tools.complete_plan.execute("rl7", { summary: "dead chain" }, sig, () => {}, rlCtx2);
+	check(
+		"complete-warn-successor-also-failed",
+		chainRes.content[0].text.includes("1 task(s) genuinely open; 1 closed by resume (t1→t2)"),
+		chainRes.content[0].text.split("\n")[2] ?? chainRes.content[0].text,
+	);
+
+	// (b4) a DANGLING back-link (successor absent from the plan) is open, never closed — the link
+	// can only ever move a task from open to closed when it points at real work.
+	const rlCtx3 = {
+		...fakeCtx,
+		sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "resume-link-session3.jsonl"), buildContextEntries: () => [] },
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, rlCtx3);
+	const dangStart = await tools.start_plan.execute("rl8", { goal: "dangling back-link", outlook: [] }, sig, () => {}, rlCtx3);
+	const dangId = dangStart.details.planId;
+	writePlan(dangId, (p) => {
+		p.tasks = [T("t1", "failed", { resumedBy: "t99" })];
+	});
+	const dangRes = await tools.complete_plan.execute("rl9", { summary: "dangling" }, sig, () => {}, rlCtx3);
+	check(
+		"complete-warn-dangling-backlink-is-open",
+		dangRes.content[0].text.includes("1 task(s) ended in a non-done state") && !dangRes.content[0].text.includes("closed by resume") && dangRes.details.openTasks === 1 && dangRes.details.closedByResume === 0,
+		`${dangRes.content[0].text.split("\n")[2] ?? dangRes.content[0].text} | ${JSON.stringify(dangRes.details)}`,
+	);
+
+	// (b5) NO resume anywhere → the ORIGINAL wording, byte-identical
+	const rlCtx4 = {
+		...fakeCtx,
+		sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "resume-link-session4.jsonl"), buildContextEntries: () => [] },
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, rlCtx4);
+	const oldStart = await tools.start_plan.execute("rl10", { goal: "no resume here", outlook: [] }, sig, () => {}, rlCtx4);
+	const oldId = oldStart.details.planId;
+	writePlan(oldId, (p) => {
+		p.tasks = [T("t1", "failed")];
+	});
+	const oldRes = await tools.complete_plan.execute("rl11", { summary: "plain failure" }, sig, () => {}, rlCtx4);
+	check(
+		"complete-warn-legacy-wording",
+		oldRes.content[0].text.includes("1 task(s) ended in a non-done state — make sure the user knows what that means for the goal."),
+		oldRes.content[0].text.split("\n")[2] ?? oldRes.content[0].text,
+	);
+
+	// (d) BACK-COMPAT: a task object with no resumedFrom/resumedBy keys at all (an older writer)
+	// loads with the fields undefined, and a non-string value is DROPPED, never trusted or thrown on
+	const legacyId = "20261201-000000-legacy-resume";
+	fs.mkdirSync(path.join(tmpHome, ".pi", "plans", legacyId, "tasks"), { recursive: true });
+	fs.writeFileSync(
+		rlPj(legacyId),
+		JSON.stringify({
+			id: legacyId,
+			version: 1,
+			goal: "old plan",
+			repo: scratchRepo,
+			createdAt: new Date(0).toISOString(),
+			updatedAt: new Date(0).toISOString(),
+			status: "active",
+			outlook: ["Old item"],
+			tasks: [{ id: "t1", title: "Old item", mission: "m", attachedReports: [], status: "failed", failureReason: "error" }, { id: "t2", title: "Junk link", mission: "m", attachedReports: [], status: "done", failureReason: null, resumedBy: 42 }],
+		}),
+	);
+	const legacyPlan = planStoreL.loadPlan(legacyId);
+	check(
+		"legacy-plan-resume-fields-undefined",
+		legacyPlan !== null && legacyPlan.tasks.length === 2 && legacyPlan.tasks[0].resumedFrom === undefined && legacyPlan.tasks[0].resumedBy === undefined,
+		JSON.stringify(legacyPlan?.tasks?.[0] ? [legacyPlan.tasks[0].resumedFrom, legacyPlan.tasks[0].resumedBy] : null),
+	);
+	check("malformed-resumedby-dropped", legacyPlan.tasks[1].resumedBy === undefined, String(legacyPlan?.tasks?.[1]?.resumedBy));
+	// and such a plan renders: no arrow appears, and the map still prints
+	const legacyFinal = planStoreL.buildFinalReport(legacyPlan, "legacy");
+	check(
+		"legacy-final-report-renders",
+		!legacyFinal.includes("resumed by") && legacyFinal.includes("## Outlook → tasks") && legacyFinal.includes("t1 Old item") && legacyFinal.includes("t2 —"),
+		legacyFinal.split("## Outlook → tasks")[1]?.split("\n").slice(1, 4).join(" | ").slice(0, 160),
+	);
+
+	fs.rmSync(path.join(tmpHome, ".pi", "plans", legacyId), { recursive: true, force: true });
+	workerModL.runWorker = realRunWorkerL;
+}
+
 // ---------------------------------------------------------------- cleanup
 section("cleanup");
 

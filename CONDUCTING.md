@@ -52,6 +52,13 @@ So: after any Tier-1 change, edit the plan doc → `set_outlook(reReview: true)`
 re-read `plan_status` **before** dispatching, and refer to tasks by engine id
 (`t5`), not by document position. Doc numbers are editorial; `tN` is the truth.
 
+And you no longer have to hold the bridge in your head: `plan_status` prints an
+`Outlook → tasks:` block (each `tN` paired with the outlook item it came from, `(nearest
+match?)` when the title only approximately matches, `—` when nothing matches, and any
+outlook item no task consumed listed last), and `final-report.md` carries the same list as
+`## Outlook → tasks`. Read that instead of re-deriving the mapping from commit messages —
+it is computed at render time, so nothing is ever written back into the hashed plan doc.
+
 ## Resume or re-run
 
 - **Resume** (`resumeTaskId="t7"`) when the worker's own context is what you need: it

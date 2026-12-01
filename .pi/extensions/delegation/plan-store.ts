@@ -249,6 +249,11 @@ export function loadPlan(planId: string): Plan | null {
 				if (typeof t.peakContextTokens !== "number") t.peakContextTokens = undefined;
 				if (typeof t.turns !== "number") t.turns = undefined;
 				if (t.usage !== null && typeof t.usage !== "object") t.usage = undefined;
+				// resume back-link (types.ts `resumedFrom`/`resumedBy`): optional, so a plan written
+				// before the field existed loads untouched; a non-string (hand-torn/corrupt) value is
+				// dropped rather than trusted — completion accounting dereferences these ids.
+				if (typeof t.resumedFrom !== "string" || !t.resumedFrom) t.resumedFrom = undefined;
+				if (typeof t.resumedBy !== "string" || !t.resumedBy) t.resumedBy = undefined;
 				return t;
 			});
 		return parsed as Plan;
@@ -627,6 +632,69 @@ export function aggregateOpenIssues(plan: Plan): { taskId: string; lines: string
 	return out;
 }
 
+/**
+ * Resume back-link resolution (types.ts `resumedBy`). Returns the successor's id when this
+ * not-done task was CLEANLY continued — it has `resumedBy` AND that task exists in the plan —
+ * otherwise null (a dangling id is treated as open, so the link can only ever REDUCE the
+ * open count when it is real).
+ *
+ * Why the chain is never followed: a successor that itself died is counted as open on its own
+ * row, so following the chain would either double-count or hide a genuine dead end. One link,
+ * evaluated per task, is the whole rule (DESIGN.md §8.1).
+ */
+export function resumedInto(t: Task, plan: Plan): string | null {
+	if (!t.resumedBy) return null;
+	return plan.tasks.some((x) => x.id === t.resumedBy) ? t.resumedBy : null;
+}
+
+/**
+ * The outlook↔`tN` map (DESIGN.md §6.1). Two namespaces exist: the plan doc/outlook use
+ * editorial titles, the engine assigns ids in DISPATCH order, and after any Tier-1 scope change
+ * they diverge. This is the read-only bridge — computed, never persisted, and never written into
+ * the plan-of-record doc (whose hash is the review gate's anchor). Matching: exact title, else
+ * best-effort substring (marked `nearest`), else unmapped; outlook items no task consumed are
+ * returned separately because THAT is the direction a conductor actually needs.
+ */
+export interface OutlookTaskMap {
+	/** One entry per task, in task order. `outlook` null = no plausible outlook item. */
+	tasks: { taskId: string; outlook: string | null; nearest: boolean }[];
+	/** Rendered outlook items no task matched (the unconsumed remainder). */
+	unconsumed: string[];
+}
+
+export function outlookTaskMap(plan: Plan): OutlookTaskMap {
+	const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+	const items = plan.outlook.map((it) => (typeof it === "string" ? it : it.title)).filter((s) => s.trim() !== "");
+	const consumed = new Set<number>();
+	const tasks: OutlookTaskMap["tasks"] = [];
+	for (const t of plan.tasks) {
+		const tt = norm(t.title);
+		let idx = tt ? items.findIndex((o) => norm(o) === tt) : -1;
+		let nearest = false;
+		if (idx === -1 && tt.length >= 4) {
+			// best-effort only, and only on a non-trivial title: substring either way, flagged
+			idx = items.findIndex((o) => {
+				const oo = norm(o);
+				return oo.length >= 4 && (oo.includes(tt) || tt.includes(oo));
+			});
+			nearest = idx !== -1;
+		}
+		if (idx >= 0) consumed.add(idx);
+		tasks.push({ taskId: t.id, outlook: idx >= 0 ? items[idx] : null, nearest });
+	}
+	return { tasks, unconsumed: items.filter((_, i) => !consumed.has(i)) };
+}
+
+/** Compact one-line-per-pair rendering of outlookTaskMap (shared by plan_status and final-report.md). */
+export function outlookTaskMapLines(plan: Plan, indent = "  "): string[] {
+	const m = outlookTaskMap(plan);
+	const lines: string[] = [];
+	for (const e of m.tasks) lines.push(`${indent}${e.taskId} ${e.outlook === null ? "—" : `${e.outlook}${e.nearest ? " (nearest match?)" : ""}`}`);
+	for (const o of m.unconsumed) lines.push(`${indent}— ${o} (no task yet)`);
+	if (lines.length === 0) lines.push(`${indent}(no outlook items, no tasks)`);
+	return lines;
+}
+
 /** Build final-report.md content (DESIGN.md §8.1). */
 export function buildFinalReport(plan: Plan, summary: string, opts?: { supersededReason?: string; successorPlanFile?: string }): string {
 	const lines: string[] = [];
@@ -680,6 +748,10 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 			handoffLabel(t.handoffMs, t.reportMissing),
 			t.verifies ? `verifies ${t.verifies}` : null,
 			verifiedBy.get(t.id)?.length ? `verified by ${verifiedBy.get(t.id)?.join(", ")}` : null,
+			// resume back-link: the arrow reads as "this thread continued as tN", which is what
+			// makes a failed predecessor and its done successor one thread of work
+			t.resumedBy ? `→ resumed by ${t.resumedBy}` : null,
+			t.resumedFrom ? `resumes ${t.resumedFrom}` : null,
 			t.steerings?.length ? `steered ×${t.steerings.length} (${t.steerings.map((n) => `${n.source}@t${n.turnAtSend ?? "?"}`).join(", ")})` : null,			// content-based delta, qualified when the baseline was already dirty
 			changedFilesSummary(t) !== "none" ? `files: ${changedFilesSummary(t)}` : null,
 			durationLabel(t),
@@ -689,6 +761,17 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 		if (t.digest) lines.push(t.digest);
 		lines.push("");
 	}
+	// The editorial outlook and the engine's `tN` ids are two namespaces; the mapping is
+	// printed here so nobody has to hold the bridge in their head (or in commit messages).
+	// Read-only: nothing is written back to the plan doc, whose hash is the review gate.
+	lines.push("## Outlook → tasks");
+	if (plan.outlook.length === 0) {
+		lines.push("No outlook items — nothing to map.");
+	} else {
+		lines.push(...outlookTaskMapLines(plan, "- "));
+		lines.push("Task ids are assigned in dispatch order; the left column is the task, the right the outlook item it came from (`—` = no outlook match, `(nearest match?)` = best-effort title match).");
+	}
+	lines.push("");
 	lines.push("## Open Issues / Needs Decision");
 	const issues = aggregateOpenIssues(plan);
 	if (issues.length === 0) lines.push("None");

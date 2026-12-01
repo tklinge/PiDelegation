@@ -274,6 +274,8 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
 			t.verifies ? `verifies ${t.verifies}` : null,
 			verifiedBy.get(t.id)?.length ? `verified by ${verifiedBy.get(t.id)?.join(", ")}` : null,
+			// resume back-link: the closed-by-resume rows must not read as open failures
+			t.resumedBy ? `→ resumed by ${t.resumedBy}` : null,
 			taskDurationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,
 		]
@@ -990,6 +992,7 @@ export class PlanOverlayComponent {
 				const hints: string[] = [];
 				if (t.reportPath) hints.push("r:report");
 				if (t.verifies) hints.push(`verifies ${t.verifies}`);
+				if (t.resumedBy) hints.push(`→ resumed by ${t.resumedBy}`); // closed-by-resume row (types.ts)
 				if (t.steerings?.length) hints.push(`steered ×${t.steerings.length}`); // mid-task notes (§7.5)
 				if (t.status === "running") hints.push("l:live");
 				if (t.failureReason) hints.push(t.failureReason);

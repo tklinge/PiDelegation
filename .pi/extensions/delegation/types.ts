@@ -116,6 +116,23 @@ export interface Task {
 	 * `/plan`, `plan_status` and `final-report.md`.
 	 */
 	verifies?: string;
+	/**
+	 * Task id this task RESUMES ("I continue t16's work"), set by `dispatch_task(resumeTaskId=…)`.
+	 * The link exists because a resumed thread is ONE thread of work and a post-hoc reader has no
+	 * way to know it otherwise: `t16 ✗ max_turns` followed by `t17 ✓` reads as a failure plus an
+	 * unrelated success, so the final report overstates the risk of a clean run. Only the successor
+	 * knows who it continued, so the successor records it; `resumedBy` is the mirror written back
+	 * onto the predecessor at the same moment (index.ts, dispatch path).
+	 */
+	resumedFrom?: string;
+	/**
+	 * Task id that cleanly CONTINUED this task ("closed as t17"). This is what lets completion
+	 * separate a dead end from a thread that was picked up: a not-done task with a live `resumedBy`
+	 * successor is `closed by resume`, not an open problem. Back-patched through the same disk-fresh
+	 * merged write that persists the successor, so a plan.json written by an older version simply
+	 * has no link and counts as before (back-compat).
+	 */
+	resumedBy?: string;
 	// telemetry
 	peakContextTokens?: number;
 	turns?: number;

@@ -36,11 +36,13 @@ import {
 	nextTaskId,
 	normalizeOutlook,
 	openIssuesInReport,
+	outlookTaskMapLines,
 	handoffLabel,
 	planDir,
 	readLastAssistantText,
 	recoverStalePlans,
 	reportPath,
+	resumedInto,
 	sanitizeSessionFile,
 	savePlan,
 	savePlanMerged,
@@ -1621,6 +1623,9 @@ function registerTools(pi: ExtensionAPI): void {
 				mission: params.mission,
 				attachedReports: attached.map((a) => a.taskId),
 				verifies: params.verifies ?? undefined,
+				// resume back-link: the successor records what it continues; the mirror
+				// (`resumedBy` on the predecessor) is written in the same merged save below.
+				resumedFrom: resumedTask?.id,
 				status: "running",
 				failureReason: null,
 				reportPath: reportPath(plan.id, taskId),
@@ -1640,9 +1645,18 @@ function registerTools(pi: ExtensionAPI): void {
 			// runs sibling calls in parallel) may have written the plan since the entry
 			// snapshot was loaded — merge the new task against the current on-disk state
 			// instead of clobbering its fields with this entry snapshot.
+			const resumeId = resumedTask?.id;
 			const savedTask = savePlanMerged(plan.id, (p) => {
 				p.tasks.push(task);
+				// the back-link is written through THIS write, not a second one and not only on the
+				// in-memory snapshot: pi runs sibling tool calls in parallel, so the merge is the only
+				// place where persisting the predecessor's new field cannot clobber a concurrent edit.
+				if (resumeId) {
+					const prev = p.tasks.find((x) => x.id === resumeId);
+					if (prev) prev.resumedBy = taskId;
+				}
 			});
+			if (resumedTask) resumedTask.resumedBy = taskId; // keep the in-memory snapshot's mirror row in sync
 			if (savedTask) {
 				plan.tasks.push(task); // keep the entry snapshot in sync (widget, executor context, result formatting)
 			} else {
@@ -2005,20 +2019,35 @@ function registerTools(pi: ExtensionAPI): void {
 			activePlanId = null;
 			clearPlanWidget(ctx);
 			notifyUser(ctx, `Plan ${plan.id} completed — ${finalReport}`, "info");
-			const notDone = plan.tasks.filter((t) => t.status !== "done").length;
+			const notDoneAll = plan.tasks.filter((t) => t.status !== "done");
+			// A cleanly-resumed thread is ONE thread of work: count the dead predecessor as
+			// CLOSED (its successor exists) and only the unresolved tail as genuinely open. A
+			// dangling `resumedBy` stays open, and a successor that is itself not-done is still
+			// counted — so this split can only move a task from "open" to "closed by resume", never
+			// make the total smaller than it was.
+			const closed = notDoneAll.filter((t) => resumedInto(t, plan) !== null);
+			const open = notDoneAll.filter((t) => resumedInto(t, plan) === null);
+			const notDone = notDoneAll.length;
+			// with nothing resumed the message is the ORIGINAL one, byte for byte — the split (and
+			// its new vocabulary) appears only when there is a resume chain to explain
+			const chainNote = closed.length > 0 ? `${closed.length} closed by resume (${closed.map((t) => `${t.id}→${t.resumedBy}`).join(", ")})` : null;
+			const warn =
+				notDone === 0
+					? ""
+					: closed.length > 0
+						? `\n⚠ ${open.length} task(s) genuinely open; ${chainNote} — make sure the user knows what that means for the goal.`
+						: `\n⚠ ${notDone} task(s) ended in a non-done state — make sure the user knows what that means for the goal.`;
 			return {
 				content: [
 					{
 						type: "text",
 						text:
 							`Plan ${plan.id} complete.\nfinal report: ${finalReport}` +
-							(notDone > 0
-								? `\n⚠ ${notDone} task(s) ended in a non-done state — make sure the user knows what that means for the goal.`
-								: "") +
+							warn +
 							`\nNow tell the user: what was accomplished, what you verified and how, and anything still open.`,
 					},
 				],
-				details: { planId: plan.id, finalReport, tasks: plan.tasks.length, notDone },
+				details: { planId: plan.id, finalReport, tasks: plan.tasks.length, notDone, openTasks: open.length, closedByResume: closed.length },
 			};
 		},
 	});
@@ -2036,7 +2065,12 @@ function registerTools(pi: ExtensionAPI): void {
 			const lines: string[] = [];
 			if (plan) {
 				const done = plan.tasks.filter((t) => t.status === "done").length;
-				const notDone = plan.tasks.filter((t) => t.status !== "done" && t.status !== "running").length;
+				const notDoneAll = plan.tasks.filter((t) => t.status !== "done" && t.status !== "running");
+				// same split as complete_plan's warning: a not-done task with a live successor is
+				// closed by resume, not an open problem (see resumedInto)
+				const closedResume = notDoneAll.filter((t) => resumedInto(t, plan) !== null);
+				const notDone = notDoneAll.length - closedResume.length;
+				const runningTasks = plan.tasks.filter((t) => t.status === "running").length;
 				lines.push(`Active plan: ${plan.id}`);
 				lines.push(`goal: ${plan.goal}`);
 				lines.push(`repo: ${plan.repo}`);
@@ -2057,15 +2091,23 @@ function registerTools(pi: ExtensionAPI): void {
 					const vnote = plan.review.reviewedVersion < plan.version ? ` (reviewed@v${plan.review.reviewedVersion}, now v${plan.version})` : "";
 					lines.push(`review: ${verdict}${vnote} · doc ${plan.review.file}`);
 				}
-				lines.push(`tasks: ${plan.tasks.length} total (${done} done, ${notDone} not done, ${plan.tasks.filter((t) => t.status === "running").length} running)`);
+				lines.push(
+					`tasks: ${plan.tasks.length} total (${done} done, ${notDone} ${closedResume.length > 0 ? "genuinely open" : "not done"}, ${closedResume.length > 0 ? `${closedResume.length} closed by resume (${closedResume.map((t) => `${t.id}→${t.resumedBy}`).join(", ")}), ` : ""}${runningTasks} running)`,
+				);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.steerings?.length ? ` · steered ×${t.steerings.length}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.resumedBy ? ` · → resumed by ${t.resumedBy}` : ""}${t.resumedFrom ? ` · resumes ${t.resumedFrom}` : ""}${t.steerings?.length ? ` · steered ×${t.steerings.length}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);
 					if (t.digest) {
 						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);
 					}
 				}
 				lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.map(renderOutlookItem).join(" · ") || "none"}`);
+				// the outlook↔tN bridge, printed rather than held in the conductor's head (skipped
+				// when there is no outlook at all — then there is nothing to bridge)
+				if (plan.outlook.length > 0) {
+					lines.push("Outlook → tasks:");
+					lines.push(...outlookTaskMapLines(plan, "      "));
+				}
 				lines.push(nextStepNudge(plan));
 			} else {
 				lines.push("No active plan in this session (start one with start_plan).");
