@@ -324,6 +324,13 @@ when a doc hash was already approved this session):
   "outlook": ["Polish chapter03",
               { "title": "Polish chapter04", "profile": "main",
                 "detail": "Deep pass over chapter04: …", "mission": "…" }],
+  // Plan-lifetime STANDING RULES (optional; set by `set_plan_notes`, §8.1) — execution
+  // constraints every remaining task follows, injected into each later mission above its
+  // MISSION (§7.3). NOT intent and NOT scope (that is the plan doc + the outlook), so it
+  // takes no part in the review gate: no version bump, no re-hash. Absent on plans written
+  // before the field existed; a non-string loads as absent. Capped twice: 4096 bytes at the
+  // write (rejected, nothing lands), 2048 at injection (middle-out, see `capToBytes`).
+  "notes": "Locate edits by surrounding TEXT, never by line number.\nBefore reporting, kill every process you spawned and prove it with pgrep.",
   "tasks": [
     {
       "id": "t1",                                // sequential per plan
@@ -527,6 +534,11 @@ Guards (all configurable):
 ```
 Task <id>: <title>
 
+STANDING RULES (plan-lifetime constraints — they apply to this task in addition to the
+mission; they do not change the acceptance criteria below)   ← only when Plan.notes is set
+<plan.notes, capped middle-out at 2048 bytes>      ← ABOVE MISSION on purpose: they are
+                                                      plan-scope, not task-scope
+
 MISSION
 <mission text — conductor-authored; should name exact file paths and acceptance criteria>
 
@@ -672,7 +684,7 @@ bytes the worker received stay in its session file.
 
 ### 8.1 Tools (all extension-registered; v1 set)
 
-**All seven tools are ALWAYS-ACTIVE (KV-stable).** Tool schemas ride in the LLM
+**All eight tools are ALWAYS-ACTIVE (KV-stable).** Tool schemas ride in the LLM
 request PREFIX: activating/deactivating them around plan start/complete (the old
 `setActiveTools` approach) forced a full KV re-prefill of the conductor session at both
 transitions. The tools are now registered permanently active and
@@ -689,6 +701,7 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 | `start_plan` | `goal?: string` (or `planFile` with a `# <goal>` heading), `repo?: string` (default cwd), `outlook?: Array<{title, profile?, detail?, mission?}>`, `planFile?: string` (repo-relative plan doc; `# <goal>` + `## Steps` checkboxes parse into goal/outlook — a `- profile:` sub-line sets the profile, a `- mission:` sub-line sets a single-line mission, other `- ` sub-lines accumulate as `detail`) | Creates `~/.pi/plans/<id>/plan.json`, writes the review doc of record and arms the review gate when `reviewGate ≠ off` (§5.5), injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. The description/guidelines scope plans to work that genuinely spans 2+ tasks or would bloat the session's context (trivial one-shot edits are done directly, not planned); a 0-1-item outlook triggers a note in the result suggesting direct handling plus a one-line `complete_plan` to clear the vestigial plan. |
 | `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `verifies?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path, and a pointer to the plan's `cumulative.diff`. `verifies` (a task id in this plan) records the verify convention of §7.4 — validated before creation (unknown id or a running target rejects), no engine behavior attached. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
 | `set_outlook` | `titles: Array<{title, profile?, detail?, mission?}>`, `reReview?: boolean` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). Input is normalized (`plan-store.normalizeOutlook`): a bare title string is accepted and stored as `{ title }`, blank items/fields are dropped, so stored outlook is always objects. `reReview` (or config `reviewReReview: always`) re-hashes the plan doc and re-opens the human review gate (Tier 1, §5.5). |
+| `set_plan_notes` | `notes: string`, `mode?: "replace" \| "append"` (default `replace`) | Sets the active plan's **standing rules** (`Plan.notes`, §6.1) — plan-lifetime execution constraints composed into EVERY later task's mission as a `STANDING RULES` block ABOVE `MISSION` (§7.3). The layer it fills: config is repo-global and static, the plan doc is human-approved and reaches workers as a *path*, missions and reports are per-task, `steer_worker` reaches one live worker — so a fact learned mid-run had nowhere to live that a later worker is guaranteed to read, and the conductor re-typed such facts into every mission by hand. `append` joins with a blank line and skips a line the plan already carries (re-setting a lesson must not stack duplicates). Requires an active plan; rejects an empty `notes`. **Two-layer cap:** the write is rejected above **4096 bytes** (nothing lands — the check runs inside the merge patch, before the save), and the injection is capped middle-out at **2048**; the tool result reports the resulting byte count + a 200-char echo, and warns when the notes exceed the injection cap. **What it cannot do:** touch the review gate (no read/write/re-hash/re-approve of review state, no version bump), change acceptance criteria, budgets, or scope — an approach or scope change is a plan-doc edit plus `set_outlook(reReview: true)`. Surfaced read-only in `plan_status` and in `final-report.md` (`## Standing rules`, §10). |
 | `complete_plan` | `summary: string`, `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + an `## Outlook → tasks` map + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). The not-done warning separates a resumed thread from an unresolved one: a not-done task is **closed by resume** when it has `resumedBy` AND that successor exists in the plan (`plan-store.resumedInto`), everything else is **genuinely open** — so a t16→t17 chain reads `⚠ 0 task(s) genuinely open; 1 closed by resume (t16→t17)` instead of counting t16 as a failure. The chain is never followed (a successor that died is counted on its own row) and a dangling `resumedBy` stays open, so the rule can only move a task from open to closed, never hide one; with no resume in the plan the wording is the original `N task(s) ended in a non-done state`. |
 | `dispatch_scout` | `mission: string`, `title?`, `profile?`, `model?`, `thinking?`, `contextBudgetTokens?`, `maxTurns?` | One-off research worker in a scratch plan — **no plan required**, distinct from `dispatch_task` (plan-bound, review-gated). Returns status + digest + report path; the scratch plan is marked `complete` immediately (terminal, invisible to the recovery scan). Works during the planning phase (workers are separate processes, outside the conductor's write-gate). |
 | `steer_worker` | `message: string`, `taskId?: string` | Mid-task steering (§7.5): inject a note into the RUNNING worker (default: the running task; `taskId` must name it). Refuses (with the reason) when no plan is active, no task is running, the id is not the running task, the message is empty, or the run has no live channel. Framing, budgets and recording are the executor's (§7.5); the tool only reports what happened. |
@@ -704,15 +717,20 @@ While a plan is active, the extension ensures one persistent custom message
 re-injected if compaction removes it (checked in `before_agent_start`).
 
 **Size (measured, not estimated — this text rides every request of an active plan):**
-**7542 chars of protocol body**; a substituted profile table adds 1065, so the
-4-profile example renders **8609 chars ≈ 2.15k tokens** at 4 chars/token (the real
+**7693 chars of protocol body**; a substituted profile table adds 1065, so the
+4-profile example renders **8760 chars ≈ 2.19k tokens** at 4 chars/token (the real
 tokenizer counts near that). Cite the **body** figure: the table-substituted number
 moves whenever a profile description is reworded, which is how a size claim goes stale
 without anyone touching the protocol. Body was 6275 chars before the
 multi-site-invariant and execution-discretion rewrites (§8.2, "Conductor protocol and
 tool descriptions", CHANGELOG 2026-11-29) — a **+1267-char (+~320 token/request)
-increase, accepted against two failures it prevents** rather than presented as free.
-The **Operating discipline** bullet accounts for ~1.15k chars
+increase, accepted against two failures it prevents** rather than presented as free. The body
+stood at **7542** immediately before the standing-rules clause (2026-12-01): the **Operating
+discipline** bullet gained one sentence — a lesson true of every remaining task belongs in
+`set_plan_notes`, not retyped into each mission — **+151 chars (+~38 tokens/request)**,
+accepted against a measured failure (a 19-task run re-typed two paragraphs into every late
+mission by hand, and the one the conductor forgot leaked an interpreter that ate ~4 core-hours).
+The **Operating discipline** bullet accounts for ~1.09k chars
 (~290 tokens) — justified only because each line prevents a failure mode observed in real
 local-model runs (defaults accepted blindly, a `done (over turns)` digest believed, an
 attach-budget rejection, doc-vs-id drift after a Tier-1 change). The **Mid-task steering**
@@ -765,7 +783,7 @@ build `conductorProtocolText()` with a substituted profile table and divide by 4
   `contextBudgetTokens` (+50–100k) **and** a sharpened mission — never the same
   budget unchanged.
 
-When no plan is active, the session is normal apart from the seven always-active tools
+When no plan is active, the session is normal apart from the eight always-active tools
 (§8.1): no protocol message is injected and no guidelines are added until a plan exists.
 
 ### 8.3 Review gate (completion discipline)

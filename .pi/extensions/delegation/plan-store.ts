@@ -251,6 +251,10 @@ export function loadPlan(planId: string): Plan | null {
 		if (parsed.status !== "active" && parsed.status !== "complete" && parsed.status !== "aborted" && parsed.status !== "superseded") parsed.status = "active";
 		if (typeof parsed.supersededBy !== "string") parsed.supersededBy = undefined;
 		if (typeof parsed.supersededReason !== "string") parsed.supersededReason = undefined;
+		// standing rules (types.ts `notes`): optional, so a plan written before the field existed
+		// loads untouched; a non-string (hand-torn/corrupt) or whitespace-only value is dropped
+		// rather than injected into every later mission.
+		if (!(typeof parsed.notes === "string" && parsed.notes.trim())) parsed.notes = undefined;
 		parsed.review = parseReviewField(parsed.review);
 		if (!Number.isFinite(parsed.version)) parsed.version = 1;
 		if (typeof parsed.createdAt !== "string") parsed.createdAt = new Date(0).toISOString();
@@ -795,6 +799,20 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 	lines.push("## Summary");
 	lines.push(summary.trim());
 	lines.push("");
+	// Standing rules (types.ts `notes`, §6.1/§7.3): the durable record of what EVERY worker of
+	// this plan was told on top of its mission — one of the two reasons the field exists (the
+	// other is the mission injection itself). Printed only when set, so a plan that never used
+	// the feature renders exactly as it did before. The text is shown in full here: this file is
+	// the audit trail, not a prompt, so it is the one place the 2 KiB injection cap does NOT
+	// apply (the byte count tells a reader the mission copy was shorter).
+	if (plan.notes?.trim()) {
+		const n = plan.notes.trim();
+		lines.push("## Standing rules");
+		lines.push(`Set during the plan (${Buffer.byteLength(n, "utf8")} bytes); every dispatched task's mission carried them above its MISSION, capped at 2048 bytes.`);
+		lines.push("");
+		lines.push(n);
+		lines.push("");
+	}
 	lines.push("## Tasks");
 	// verify convention (DESIGN.md §7.4): show both directions — which task a task
 	// checked, and who checked each task — so the report answers "was this verified?"

@@ -163,6 +163,30 @@ of the tasks that produced it also say `caveat: none`.
   change the outcome — "biome's `useOptionalChain` autofix is unsafe, do not apply it
   blindly" — belongs in the mission, not in a later steer.
 
+### Standing rules
+
+Some knowledge is true for every remaining task and is not scope. That is what
+`set_plan_notes` is for (DESIGN.md §6.1): it writes plan-lifetime **execution constraints**
+into `Plan.notes`, and every later mission carries them in a `STANDING RULES` block above its
+`MISSION` (capped middle-out at 2 KiB). One write replaces the habit of retyping the same
+paragraph into each mission — which fails exactly once per plan, at the task nobody re-typed
+it for. The two archetypes:
+
+- **How to locate an edit.** "Locate sites by surrounding TEXT, never by line number: the
+  numbering drifted in an earlier pass." A worker given a stale line number edits the wrong
+  paragraph and its report still reads green.
+- **Teardown of processes you spawn.** "Before reporting, kill every process you started and
+  prove it with `pgrep`." In the run this came from, one task skipped that and a leaked
+  interpreter ate ~4 core-hours fighting the inference server — a constraint that existed
+  only in the conductor's head.
+
+The rule of thumb: **if it is true for every remaining task and is not scope, it is a standing
+rule; if a human should approve it, it is the plan doc** (a doc edit re-arms the review gate,
+which is the correct cost for a change of intent). Standing rules are `HOW` to work, never
+`WHAT` to build: they cannot touch the gate, budgets, or acceptance criteria, and a rule that
+only one task needs belongs in that task's mission instead. Keep the whole set inside the
+4 KiB write cap — when it outgrows 2 KiB the injected copy starts losing its middle.
+
 ## Steering a running task
 
 Once a worker is live, `steer_worker` can still reach it (DESIGN.md §7.5). Use it when the

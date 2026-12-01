@@ -128,9 +128,27 @@ export function buildMissionPrompt(opts: {
 	reportCapBytes?: number;
 	/** Plan-of-record + prior-report paths (paths only — the worker reads files itself). */
 	planContext?: { planDocPath?: string; priorReportPaths?: string[]; /** Durable per-task artifact dir (absolute); see DESIGN.md §7.4. */ artifactDir?: string };
+	/**
+	 * Plan-lifetime standing rules (`Plan.notes`, set by the conductor via `set_plan_notes`;
+	 * DESIGN.md §6.1, §7.3). Rendered as a labelled block ABOVE `MISSION` and capped
+	 * middle-out at 2048 bytes — the worker sees the plan's execution constraints before its
+	 * own task text, and the label says out loud that they do not change the acceptance
+	 * criteria below. Absent/blank → no block (a plan that never used the feature composes an
+	 * unchanged mission).
+	 */
+	standingRules?: string;
 }): string {
 	const parts: string[] = [];
 	parts.push(`Task ${opts.taskId}: ${opts.title}`);
+	// FIRST block after the task line, before MISSION: these rules are plan-lifetime, so putting
+	// them under the mission heading would read as task scope (they are also the last thing to
+	// survive a cap — see capToBytes' middle-out rationale).
+	if (opts.standingRules?.trim()) {
+		const [rules] = capToBytes(opts.standingRules.trim(), 2048);
+		parts.push(
+			`\nSTANDING RULES (plan-lifetime constraints — they apply to this task in addition to the mission; they do not change the acceptance criteria below)\n${rules}`,
+		);
+	}
 	parts.push(`\nMISSION\n${opts.mission.trim()}`);
 
 	if (opts.attachedReports && opts.attachedReports.length > 0) {

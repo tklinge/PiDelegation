@@ -10,7 +10,7 @@
  * Also covers /plan command registration + non-TUI text summary, outlook
  * staleness heuristic, plan summary text, dispatch_task tool-row renderers
  * (live partial + expanded result), and a headless /plan overlay pass, plus
- * KV-stable always-active tools — all five tools stay active for the whole
+ * KV-stable always-active tools — all eight tools stay active for the whole
  * session and setActiveTools is never called across a full
  * start_plan → dispatch → complete_plan lifecycle.
  *
@@ -151,11 +151,11 @@ const sentUserMessages = [];
 // gate's evidence log (and how the two approval channels are compared)
 const evidenceEntries = [];
 // pi makes freshly registered tools active by default and the extension
-// never trims them — all five delegation tools stay active for the session
+// never trims them — all eight delegation tools stay active for the session
 // (KV-stable: setActiveTools must never be called)
 // the harness's view of pi's active tool set: everything the extension registers (the
 // real ctx starts with these active; the extension never calls setActiveTools)
-let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "start_plan", "dispatch_task", "steer_worker", "dispatch_scout", "set_outlook", "complete_plan", "plan_status"];
+let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "start_plan", "dispatch_task", "steer_worker", "dispatch_scout", "set_outlook", "set_plan_notes", "complete_plan", "plan_status"];
 const setActiveCalls = [];
 const widgetCalls = [];
 const notifications = [];
@@ -292,18 +292,19 @@ section("p9-spawn-smoke");
 const readPlan = (id) => JSON.parse(fs.readFileSync(path.join(tmpHome, ".pi", "plans", id, "plan.json"), "utf8"));
 let secondPlanId = null;
 
-// all tools registered (dispatch_scout was already missing from this list — steer_worker
-// extends it, and the gap is closed so a dropped registration actually fails here)
+// all tools registered (dispatch_scout was once missing from this list — steer_worker
+// extended it, and now set_plan_notes: the gap stays closed so a dropped registration
+// actually fails here)
 check(
 	"tools-registered",
-	["start_plan", "dispatch_task", "steer_worker", "set_outlook", "complete_plan", "plan_status", "dispatch_scout"].every((n) => tools[n]),
+	["start_plan", "dispatch_task", "steer_worker", "set_outlook", "set_plan_notes", "complete_plan", "plan_status", "dispatch_scout"].every((n) => tools[n]),
 	Object.keys(tools).join(","),
 );
 
 // all tools active right after load (no plan), setActiveTools never called
 check(
 	"tools-always-active-idle",
-	["start_plan", "dispatch_task", "steer_worker", "set_outlook", "complete_plan", "plan_status", "dispatch_scout"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0,
+	["start_plan", "dispatch_task", "steer_worker", "set_outlook", "set_plan_notes", "complete_plan", "plan_status", "dispatch_scout"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0,
 	activeTools.join(","),
 );
 
@@ -2178,7 +2179,7 @@ section("KV-stable always-active");
 // In its own session (fresh session file): start_plan → dispatch (stubbed
 // worker) → complete_plan. The extension must NEVER call setActiveTools
 // (tool schemas ride the request prefix; any change invalidates the KV cache),
-// and all five tools must stay active throughout. The runtime "no plan" guard
+// and all eight tools must stay active throughout. The runtime "no plan" guard
 // must still fire once the plan is gone.
 {
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
@@ -4703,6 +4704,219 @@ section("Resume back-link + outlook map");
 
 	fs.rmSync(path.join(tmpHome, ".pi", "plans", legacyId), { recursive: true, force: true });
 	workerModL.runWorker = realRunWorkerL;
+}
+
+// ---------------------------------------------------------------- standing rules (Plan.notes / set_plan_notes)
+section("standing-rules");
+//
+// Plan-lifetime execution constraints (DESIGN.md §6.1, §7.3, §8.1). What matters is not that
+// a field persists but that a worker dispatched AFTER the write receives the block, above its
+// MISSION — so the dispatch path is driven end-to-end with the runWorker stub (as in the
+// plan-artifacts section), and the ordering is asserted on the captured mission text.
+{
+	const workerModN = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const planStoreN = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const promptsN = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "prompts.ts"));
+	const realWorkerN = workerModN.runWorker;
+	const usageN = { input: 100, output: 40, cacheRead: 0, cacheWrite: 0 };
+	const okN = (text) => ({
+		exitCode: 0,
+		finalText: `### Digest\n- ${text}\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone`,
+		turns: 2,
+		usage: usageN,
+		peakContextTokens: 3000,
+		failureReason: null,
+		stderrTail: "",
+	});
+	const nRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-notes-"));
+	fs.mkdirSync(path.join(nRepo, ".pi"), { recursive: true });
+	fs.writeFileSync(path.join(nRepo, ".pi", "delegation.json"), JSON.stringify({ reviewGate: "off" }));
+	const nCtx = {
+		...fakeCtx,
+		cwd: nRepo,
+		sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "notes-session.jsonl"), buildContextEntries: () => [] },
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, nCtx);
+	let capturedN = "";
+	try {
+		// ---- unit level: buildMissionPrompt places the block, caps it, and omits it when unset
+		const plain = promptsN.buildMissionPrompt({ taskId: "t1", title: "T", mission: "do the thing" });
+		const withRules = promptsN.buildMissionPrompt({
+			taskId: "t1",
+			title: "T",
+			mission: "do the thing",
+			standingRules: "Locate by TEXT.\nKill what you spawn.",
+		});
+		check(
+			"standing-rules-block-above-mission",
+			withRules.includes("STANDING RULES") && withRules.indexOf("STANDING RULES") < withRules.indexOf("MISSION") && withRules.indexOf("STANDING RULES") > withRules.indexOf("Task t1: T"),
+			withRules.split("\n").slice(0, 4).join(" | ").slice(0, 160),
+		);
+		check(
+			"standing-rules-labelled-plan-lifetime-not-criteria",
+			withRules.includes("plan-lifetime constraints") && withRules.includes("do not change the acceptance criteria"),
+			withRules.split("\n")[2] ?? "(no label line)",
+		);
+		check("standing-rules-content-present", withRules.includes("Locate by TEXT.\nKill what you spawn."), "");
+		check("standing-rules-absent-when-unset", !plain.includes("STANDING RULES") && plain === promptsN.buildMissionPrompt({ taskId: "t1", title: "T", mission: "do the thing", standingRules: "   " }), "unset/blank → an unchanged mission");
+		const bigRules = `${"rule one\n".repeat(400)}\nfinal rule survives\n`;
+		const cappedRules = promptsN.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", standingRules: bigRules });
+		const rulesSlice = cappedRules.slice(cappedRules.indexOf("STANDING RULES"), cappedRules.indexOf("MISSION"));
+		check(
+			"standing-rules-injection-capped-2048-with-marker",
+			Buffer.byteLength(rulesSlice, "utf8") < 2400 && /truncated/.test(rulesSlice),
+			`${Buffer.byteLength(rulesSlice, "utf8")} bytes; marker: ${(rulesSlice.match(/\[[^\]]*truncated[^\]]*\]/) ?? ["none"])[0].slice(0, 60)}`,
+		);
+
+		// ---- no active plan → a tool error that names the tool and the reason
+		let noPlanErr = null;
+		try {
+			await tools.set_plan_notes.execute("tn0", { notes: "orphan rule" }, new AbortController().signal, () => {}, nCtx);
+		} catch (e) {
+			noPlanErr = e;
+		}
+		check(
+			"standing-rules-no-plan-error",
+			noPlanErr !== null && /set_plan_notes/.test(noPlanErr.message) && /no active plan/i.test(noPlanErr.message),
+			noPlanErr?.message ?? "(no error thrown)",
+		);
+
+		const nStart = await tools.start_plan.execute("tn1", { goal: "Standing rules drill", outlook: [{ title: "Ruled" }, { title: "Scout" }] }, new AbortController().signal, () => {}, nCtx);
+		const nId = nStart.details.planId;
+		const nNotes = () => readPlan(nId).notes;
+
+		// ---- replace, then the result's byte count + echo
+		const nSet = await tools.set_plan_notes.execute("tn2", { notes: "Locate by surrounding TEXT, never by line number." }, new AbortController().signal, () => {}, nCtx);
+		check(
+			"standing-rules-replace-result-bytes-and-echo",
+			nSet.content[0].text.includes(`replaced (${Buffer.byteLength("Locate by surrounding TEXT, never by line number.", "utf8")} bytes)`) && nSet.content[0].text.includes("Locate by surrounding TEXT"),
+			nSet.content[0].text.split("\n")[0],
+		);
+		check("standing-rules-replace-persisted", nNotes() === "Locate by surrounding TEXT, never by line number.", String(nNotes()));
+
+		// ---- append: joins, and re-setting an identical rule does NOT stack
+		await tools.set_plan_notes.execute("tn3", { notes: "Locate by surrounding TEXT, never by line number.", mode: "append" }, new AbortController().signal, () => {}, nCtx);
+		check("standing-rules-append-dedups-identical", nNotes() === "Locate by surrounding TEXT, never by line number.", JSON.stringify(nNotes()));
+		const nApp = await tools.set_plan_notes.execute("tn4", { notes: "Before reporting, kill what you spawned and prove it with pgrep.", mode: "append" }, new AbortController().signal, () => {}, nCtx);
+		check(
+			"standing-rules-append-joins-with-blank-line",
+			nNotes() === "Locate by surrounding TEXT, never by line number.\n\nBefore reporting, kill what you spawned and prove it with pgrep." && nApp.content[0].text.includes("appended"),
+			JSON.stringify(nNotes()),
+		);
+
+		// ---- the 4096-byte write rejection leaves NOTHING behind
+		const beforeOver = nNotes();
+		let overErr = null;
+		try {
+			await tools.set_plan_notes.execute("tn5", { notes: "x".repeat(4200), mode: "append" }, new AbortController().signal, () => {}, nCtx);
+		} catch (e) {
+			overErr = e;
+		}
+		check(
+			"standing-rules-write-over-4096-rejected",
+			overErr !== null && /4096/.test(overErr.message) && /REJECTED/.test(overErr.message) && /trim/i.test(overErr.message),
+			overErr?.message.slice(0, 140) ?? "(no error thrown)",
+		);
+		check("standing-rules-over-cap-not-persisted", nNotes() === beforeOver, `on disk: ${String(nNotes()).slice(0, 60)}`);
+
+		// ---- the injection cap is warned about at the write, not silently applied later
+		const nWarn = await tools.set_plan_notes.execute("tn6", { notes: "r\n".repeat(1400) }, new AbortController().signal, () => {}, nCtx);
+		check(
+			"standing-rules-over-injection-cap-warns",
+			nWarn.content[0].text.includes("2048") && Buffer.byteLength(nNotes(), "utf8") > 2048 && Buffer.byteLength(nNotes(), "utf8") <= 4096,
+			nWarn.content[0].text.split("\n")[0],
+		);
+
+		// ---- THE point: a task dispatched AFTER the write carries the block above its MISSION
+		await tools.set_plan_notes.execute("tn7", { notes: "Locate by surrounding TEXT, never by line number.\nBefore reporting, kill what you spawned and prove it with pgrep." }, new AbortController().signal, () => {}, nCtx);
+		workerModN.runWorker = async (opts) => {
+			capturedN = opts.missionPrompt ?? "";
+			return okN("did it under the rules");
+		};
+		await tools.dispatch_task.execute("tn8", { mission: "Apply the rename across the docs", title: "Ruled" }, new AbortController().signal, () => {}, nCtx);
+		check(
+			"standing-rules-dispatched-mission-carries-block-above-mission",
+			capturedN.includes("STANDING RULES") && capturedN.indexOf("STANDING RULES") < capturedN.indexOf("MISSION") && capturedN.includes("kill what you spawned and prove it with pgrep"),
+			capturedN.split("\n").slice(0, 5).join(" | ").slice(0, 200),
+		);
+		// the rules are plan-lifetime, not task text: the mission itself is intact below them
+		check("standing-rules-mission-text-intact", capturedN.includes("Apply the rename across the docs") && !capturedN.includes("STANDING RULES", capturedN.indexOf("MISSION")), capturedN.split("\nMISSION")[1]?.slice(0, 40) ?? "(no mission block)");
+
+		// ---- scout under an active plan inherits them (same rule as the artifact-dir copy)
+		workerModN.runWorker = async (opts) => {
+			capturedN = opts.missionPrompt ?? "";
+			return okN("scouted under the rules");
+		};
+		await tools.dispatch_scout.execute("tn9", { mission: "Inventory the doc tree", title: "Scout" }, new AbortController().signal, () => {}, nCtx);
+		check(
+			"standing-rules-scout-under-plan-inherits",
+			capturedN.includes("STANDING RULES") && capturedN.indexOf("STANDING RULES") < capturedN.indexOf("MISSION"),
+			capturedN.split("\n").slice(0, 3).join(" | ").slice(0, 140),
+		);
+		workerModN.runWorker = realWorkerN;
+
+		// ---- plan_status surfaces them (byte count + text)
+		const nStatus = await tools.plan_status.execute("tn10", {}, new AbortController().signal, () => {}, nCtx);
+		const nStatusText = nStatus.content[0].text;
+		check(
+			"standing-rules-plan-status-line",
+			nStatusText.includes(`standing rules: ${Buffer.byteLength(nNotes(), "utf8")} bytes`) && nStatusText.includes("kill what you spawned"),
+			nStatusText.split("\n").find((l) => l.startsWith("standing rules:")) ?? "(no standing rules line)",
+		);
+
+		// ---- final-report.md records them near the top (the durable record of the instruction)
+		const nFinal = planStoreN.buildFinalReport(planStoreN.loadPlan(nId), "notes drill");
+		check(
+			"standing-rules-final-report-section-after-summary",
+			nFinal.includes("## Standing rules") && nFinal.indexOf("## Standing rules") > nFinal.indexOf("## Summary") && nFinal.indexOf("## Standing rules") < nFinal.indexOf("## Tasks") && nFinal.includes("kill what you spawned"),
+			nFinal.split("## Standing rules")[1]?.split("\n").slice(1, 4).join(" | ").slice(0, 140),
+		);
+
+		// ---- the review gate is untouched: no version bump, no review-state change
+		const nPre = readPlan(nId);
+		const nReviewBefore = JSON.stringify(nPre.review ?? null);
+		await tools.set_plan_notes.execute("tn11", { notes: "A later rule", mode: "append" }, new AbortController().signal, () => {}, nCtx);
+		const nPost = readPlan(nId);
+		check(
+			"standing-rules-no-version-bump-no-gate-touch",
+			nPost.version === nPre.version && JSON.stringify(nPost.review ?? null) === nReviewBefore && nPost.notes.includes("A later rule"),
+			JSON.stringify({ version: [nPre.version, nPost.version], review: nReviewBefore === JSON.stringify(nPost.review ?? null) }),
+		);
+
+		// ---- reload persistence (notes survive a fresh plan.json read)
+		check("standing-rules-survive-reload", planStoreN.loadPlan(nId).notes === readPlan(nId).notes, String(planStoreN.loadPlan(nId).notes).slice(0, 60));
+
+		await tools.complete_plan.execute("tn12", { summary: "notes drill" }, new AbortController().signal, () => {}, nCtx);
+
+		// ---- a scout with NO active plan: mission composed exactly as before (no block)
+		workerModN.runWorker = async (opts) => {
+			capturedN = opts.missionPrompt ?? "";
+			return okN("scouted with no plan");
+		};
+		await tools.dispatch_scout.execute("tn13", { mission: "No plan here", title: "Orphan scout" }, new AbortController().signal, () => {}, nCtx);
+		check("standing-rules-scout-without-plan-unchanged", !capturedN.includes("STANDING RULES"), capturedN.split("\n").slice(0, 3).join(" | ").slice(0, 120));
+		workerModN.runWorker = realWorkerN;
+
+		// ---- back-compat: an old plan.json (no notes) loads, renders and dispatches unchanged
+		const legacyN = "20261101-000000-notes-legacy";
+		const legacyDirN = path.join(tmpHome, ".pi", "plans", legacyN);
+		fs.mkdirSync(path.join(legacyDirN, "tasks"), { recursive: true });
+		fs.writeFileSync(
+			`${legacyDirN}/plan.json`,
+			JSON.stringify({ id: legacyN, version: 3, goal: "pre-notes plan", repo: nRepo, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), status: "active", outlook: [], tasks: [{ id: "t1", title: "Old", mission: "m", attachedReports: [], status: "done", failureReason: null }] }),
+		);
+		const legacyPlanN = planStoreN.loadPlan(legacyN);
+		check("legacy-plan-notes-absent", legacyPlanN !== null && legacyPlanN.notes === undefined, JSON.stringify(legacyPlanN?.notes));
+		const legacyFinalN = planStoreN.buildFinalReport(legacyPlanN, "legacy");
+		check("legacy-final-report-has-no-standing-rules", !legacyFinalN.includes("## Standing rules") && legacyFinalN.includes("## Tasks"), legacyFinalN.split("\n").slice(6, 9).join(" | ").slice(0, 120));
+		// a non-string (hand-torn) notes value is dropped, never injected
+		fs.writeFileSync(`${legacyDirN}/plan.json`, JSON.stringify({ ...legacyPlanN, notes: 42 }, null, 2));
+		check("malformed-notes-dropped", planStoreN.loadPlan(legacyN).notes === undefined, JSON.stringify(planStoreN.loadPlan(legacyN).notes));
+		fs.rmSync(legacyDirN, { recursive: true, force: true });
+	} finally {
+		workerModN.runWorker = realWorkerN;
+		fs.rmSync(nRepo, { recursive: true, force: true });
+	}
 }
 
 // ---------------------------------------------------------------- cleanup

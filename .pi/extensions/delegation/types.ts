@@ -238,6 +238,20 @@ export interface Plan {
 	supersededReason?: string;
 	/** Advisory ordered list of intended-but-undispatched tasks (string back-compat | OutlookItem). */
 	outlook: Array<string | OutlookItem>;
+	/**
+	 * Plan-lifetime STANDING RULES (DESIGN.md §6.1, §7.3): execution constraints that apply to
+	 * every remaining task of this plan — how to locate an edit, what to tear down before
+	 * reporting, which gate to run. Not intent and not scope: the plan doc (human-approved,
+	 * drift-gated) owns what the plan is trying to do, and the outlook owns what is left to
+	 * dispatch; this field owns how each worker must execute. Workers get its bytes IN the
+	 * mission (the doc reaches them as a path only), which is exactly why this layer exists —
+	 * a fact learned mid-run has nowhere else to live that a later worker is guaranteed to
+	 * read: config is repo-global and static, missions and reports are per-task, and
+	 * `steer_worker` reaches only the one live worker. Absent on plans written before the
+	 * field existed. Capped: 4096 bytes at the write boundary, 2048 at injection — an
+	 * uncapped field here becomes an unreviewed intent channel next to the approved doc.
+	 */
+	notes?: string;
 	/** pi session file that owns this plan (one-active-plan-per-session, §6.4; recovered from disk). */
 	ownerSession?: string;
 	tasks: Task[];

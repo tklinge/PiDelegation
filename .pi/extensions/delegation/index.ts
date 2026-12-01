@@ -3,9 +3,9 @@
  *
  * Startup recovery scan (marks stale "running" tasks "interrupted");
  * worker runner + hidden /delegation-test command (kept for dev use);
- * conductor tools (start_plan, dispatch_task, set_outlook, complete_plan,
- * plan_status) + conductor protocol injection (§8.2) + widget (§9.1).
- * All five tools are registered always-active — setActiveTools is never
+ * conductor tools (start_plan, dispatch_task, set_outlook, set_plan_notes, complete_plan,
+ * plan_status, dispatch_scout, steer_worker) + conductor protocol injection (§8.2) + widget
+ * (§9.1). All eight tools are registered always-active — setActiveTools is never
  * called mid-session, because tool schemas ride the request prefix and any
  * change to them would invalidate the KV cache (full re-prefill).
  */
@@ -61,7 +61,7 @@ import {
 	writePlanDoc,
 } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
-import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
+import { buildMissionPrompt, capToBytes, workerProtocol } from "./prompts.ts";
 import { capDiffstat, changedFilesSummary, cumulativeState, extractReport, gitStatusBlock, landedFromDelta, landedSummary, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
 import type { WorkerResult } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
@@ -634,6 +634,10 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		const missionPrompt =
 			opts.missionPromptOverride ??
 			buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission, reportCapBytes: cfg.reportCapBytes });
+			// NOTE: deliberately no standingRules here — /delegation-test is the dev harness for the
+			// mission assembly itself (workerProtocol + REQUIREMENTS rendering with the configured
+			// caps); it runs against a synthetic task, not a live plan, so there are no plan-lifetime
+			// rules to inject. The dispatch_task path above is the one that composes them.
 
 		let result: WorkerResult;
 		try {
@@ -1243,7 +1247,7 @@ export default function (pi: ExtensionAPI) {
 
 // ---------------------------------------------------------------- tools (§8.1)
 //
-// all five tools are registered always-active (KV-stable: no setActiveTools
+// all eight tools are registered always-active (KV-stable: no setActiveTools
 // ever, so the request prefix stays cacheable). The "no plan" guard for
 // dispatch_task/set_outlook/complete_plan is the runtime check in their
 // execute functions, not tool hiding.
@@ -1280,6 +1284,33 @@ function outlookEchoLine(item: string | OutlookItem, index: number): string {
 
 function outlookEchoLines(items: Array<string | OutlookItem>): string {
 	return items.map((item, i) => outlookEchoLine(item, i)).join("\n");
+}
+
+// Standing rules (`Plan.notes`, types.ts): the write-boundary ceiling. Two layers by design —
+// the WRITE rejects above this so the conductor is told to trim while trimming is cheap (the
+// rules still exist only in its context), and the INJECTION caps middle-out at 2048
+// (`prompts.ts buildMissionPrompt`) so a rules blob can never crowd out the mission of a task
+// dispatched later, by a plan that grew its rules one append at a time.
+const PLAN_NOTES_MAX_BYTES = 4096;
+// Echo length in the set_plan_notes result — enough to confirm what landed, short of re-reading it.
+const PLAN_NOTES_ECHO_CHARS = 200;
+
+/**
+ * Join an appended standing-rule onto existing notes: trim, drop blank lines, skip a line the
+ * plan already carries, and join with a blank line.
+ *
+ * De-duplication is LINE-wise (exact match after trim). The failure this guards is the
+ * conductor re-stating a lesson it already set — with a plain join that stacks duplicates,
+ * and every duplicate spends the 4096-byte write budget and, at injection, 2 KiB of every
+ * later mission. Line-wise is deliberately the whole rule: two lessons phrased differently
+ * are two lessons, and a smarter similarity test would silently delete a constraint someone
+ * meant to add.
+ */
+export function appendPlanNotes(existing: string | undefined, addition: string): string {
+	const cur = (existing ?? "").split("\n").map((l) => l.trim()).filter((l) => l !== "");
+	const lines = addition.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+	for (const line of lines) if (!cur.includes(line)) cur.push(line);
+	return cur.join("\n\n");
 }
 
 function registerTools(pi: ExtensionAPI): void {
@@ -1681,6 +1712,9 @@ function registerTools(pi: ExtensionAPI): void {
 				attachedReports: attached.length > 0 ? attached : undefined,
 				workingState,
 				reportCapBytes: cfg.reportCapBytes,
+				// plan-lifetime standing rules (types.ts `notes`), rendered above the mission;
+				// undefined when unset so a plan that never used them composes an unchanged mission
+				standingRules: plan.notes?.trim() ? plan.notes : undefined,
 				planContext: cfg.planDocPointer
 					? (() => {
 							const inPlanDir = path.join(planDir(plan.id), "plan.md");
@@ -1911,6 +1945,71 @@ function registerTools(pi: ExtensionAPI): void {
 		},
 	});
 
+	// set_plan_notes (DESIGN.md §6.1, §7.3): plan-lifetime STANDING RULES — execution
+	// constraints every remaining worker must follow, composed into every later mission above
+	// its MISSION. The gap this closes: a fact learned mid-run had nowhere to live that a
+	// later worker is guaranteed to read (config is repo-global and static, the plan doc is
+	// human-approved and reaches workers as a PATH, missions and reports are per-task, and
+	// steer_worker reaches one live worker), so the conductor re-typed the same paragraphs
+	// into every mission by hand — and the run paid for the times it forgot.
+	pi.registerTool({
+		name: "set_plan_notes",
+		label: "Set Plan Notes",
+		description:
+			"Set or append the ACTIVE plan's standing rules: plan-lifetime execution constraints composed into EVERY later task's mission (above its MISSION) — e.g. how to locate an edit safely, what to tear down before reporting, which gate to run. This is where a lesson learned mid-run goes when it applies to every remaining task: set it once instead of retyping it into each mission. Boundary: these are HOW to execute, not WHAT the plan is — an approach or scope change belongs in the plan of record plus set_outlook(reReview: true), and this tool cannot touch the review gate, acceptance criteria, or budgets. Capped: the resulting notes are rejected above 4096 bytes (trim them, the write leaves nothing behind) and missions carry them capped middle-out at 2048.",
+		promptSnippet: "Set or append the active plan's standing rules for every remaining task",
+		promptGuidelines: [
+			"Use set_plan_notes when you learn something every remaining task must do (locate by text not line number; kill what you spawned before reporting) — one write instead of retyping it into each mission.",
+			"Keep standing rules short and plan-lifetime; an approach or scope change is a plan-doc edit plus set_outlook(reReview: true), not a standing rule.",
+		],
+		parameters: Type.Object({
+			notes: Type.String({
+				description: "The standing-rule text (one rule per line/paragraph) — plan-lifetime execution constraints every remaining task must follow",
+			}),
+			mode: Type.Optional(
+				Type.Union([Type.Literal("replace"), Type.Literal("append")], {
+					description: 'How to apply the text: "replace" (default) overwrites the notes, "append" adds to them (blank-line separated, skipping lines the plan already carries).',
+				}),
+			),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const plan = getActivePlan();
+			if (!plan) throw new Error("set_plan_notes: no active plan in this session — standing rules are plan-scoped, so start_plan first (repo-wide defaults belong in .pi/delegation.json).");
+			const incoming = params.notes ?? "";
+			if (!incoming.trim()) throw new Error("set_plan_notes: `notes` is empty — pass the rule text (this tool has no clear mode on purpose: replace with the text you actually want, or leave the rules alone).");
+			const mode = params.mode === "append" ? "append" : "replace";
+			// Disk-fresh merge write (same reason as set_outlook: pi runs sibling tool calls in
+			// parallel, so merging against on-disk state is the only way a concurrent write is
+			// not clobbered). The size cap is enforced INSIDE the patch, which runs before the
+			// save — so an over-cap write throws here and leaves nothing on disk.
+			let committed: string | null = null;
+			const saved = savePlanMerged(plan.id, (p) => {
+				const next = mode === "append" ? appendPlanNotes(p.notes, incoming) : incoming.trim();
+				const bytes = Buffer.byteLength(next, "utf8");
+				if (bytes > PLAN_NOTES_MAX_BYTES) {
+					const onDisk = Buffer.byteLength(p.notes ?? "", "utf8");
+					throw new Error(
+						`set_plan_notes: the resulting standing rules would be ${bytes} bytes, over the ${PLAN_NOTES_MAX_BYTES}-byte cap — the write was REJECTED and the notes are unchanged (${onDisk} bytes on disk). Trim them: keep what is true for every remaining task; a single task's detail belongs in that task's mission, plan intent belongs in the plan of record.`,
+					);
+				}
+				p.notes = next;
+				committed = next;
+			});
+			// legacy fallback: disk plan missing/corrupt → snapshot behavior (as set_outlook does)
+			const notes = committed ?? (mode === "append" ? appendPlanNotes(plan.notes, incoming) : incoming.trim());
+			plan.notes = notes; // keep the entry snapshot in sync (next dispatch composes from it)
+			if (!saved) savePlan(plan);
+			setPlanWidget(ctx as UiCtx, saved ?? plan, null);
+			const bytes = Buffer.byteLength(notes, "utf8");
+			const overInject = bytes > 2048 ? ` — ⚠ missions carry these capped middle-out at 2048 bytes, so ${bytes - 2048} bytes will fall in the cut: trim.` : "";
+			const echo = Array.from(notes).slice(0, PLAN_NOTES_ECHO_CHARS).join("").replace(/\n/g, " | ") + (Array.from(notes).length > PLAN_NOTES_ECHO_CHARS ? "…" : "");
+			return {
+				content: [{ type: "text", text: `Standing rules ${mode === "append" ? "appended" : "replaced"} (${bytes} bytes)${overInject}:\n${echo}` }],
+				details: { notes, bytes, mode },
+			};
+		},
+	});
+
 	pi.registerTool({
 		name: "steer_worker",
 		label: "Steer Worker",
@@ -2113,6 +2212,16 @@ function registerTools(pi: ExtensionAPI): void {
 					}
 				}
 				lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.map(renderOutlookItem).join(" · ") || "none"}`);
+				// standing rules (types.ts `notes`): the conductor must be able to see what every
+				// later worker is being told without re-reading plan.json. Byte count first because
+				// the injection cap (2048) is what decides whether the full text reaches a mission.
+				if (plan.notes?.trim()) {
+					const n = plan.notes.trim();
+					const bytes = Buffer.byteLength(n, "utf8");
+					const [capped] = capToBytes(n, 2048);
+					lines.push(`standing rules: ${bytes} bytes${bytes > 2048 ? " (⚠ injected copy is capped middle-out at 2048 — trim)" : ""} — set with set_plan_notes; in every later mission, above MISSION`);
+					lines.push(...capped.split("\n").map((l) => `  | ${l}`));
+				}
 				// the outlook↔tN bridge, printed rather than held in the conductor's head (skipped
 				// when there is no outlook at all — then there is nothing to bridge)
 				if (plan.outlook.length > 0) {
@@ -2179,10 +2288,26 @@ function registerTools(pi: ExtensionAPI): void {
 			addTask(plan, task);
 
 			runningPlans.add(plan.id);
+			// Standing rules reach a scout through the SAME rule as the artifact-dir copy below: the
+			// active plan owns them, so a scout running under a plan inherits them (they are
+			// repo-execution constraints — how to locate an edit, what to tear down — and a scout
+			// works in that repo with those same tools) while a scout with no active plan is composed
+			// exactly as before.
+			const scoutPlan = getActivePlan();
+			const scoutMissionPrompt = scoutPlan?.notes?.trim()
+				? buildMissionPrompt({
+						taskId,
+						title: task.title,
+						mission: params.mission,
+						reportCapBytes: cfg.reportCapBytes,
+						standingRules: scoutPlan.notes,
+						})
+					: undefined;
 			try {
 				const { task: doneTask } = await executeTask({
 					plan,
 					task,
+					missionPromptOverride: scoutMissionPrompt,
 					model: resolved.model,
 					thinking: resolved.thinking,
 					profile: resolved.profile,
@@ -2286,6 +2411,9 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 			title: task.title,
 			mission: task.mission,
 			reportCapBytes: cfg.reportCapBytes,
+			// a resumed task is still a task OF this plan, so the plan's standing rules ride its
+			// mission exactly as they do on a fresh dispatch (types.ts `notes`)
+			standingRules: plan.notes?.trim() ? plan.notes : undefined,
 			workingState: {
 				resumedTaskId: task.id,
 				resumedTaskStatus: task.status,

@@ -93,6 +93,18 @@ nothing from PiDelegation but an editor:
 worker tail · `p` plan · `g` goal · `a` approve (while pending) · `n` note the
 running worker (from the live view).
 
+**Standing rules.** A fact that is true for every remaining task, and is not scope, goes in
+`set_plan_notes` (DESIGN.md §6.1) — one write, and it is composed into every later mission
+above its `MISSION`, capped middle-out at 2 KiB. The two archetypes from the run that produced
+it: **how to locate an edit** ("locate sites by surrounding TEXT, never by line number — the
+numbering in this file is off by two after the earlier pass") and **teardown of what you
+spawn** ("before reporting, kill every process you started and prove it with `pgrep`; a leaked
+interpreter starves the inference server for everyone"). The rule of thumb: if a human should
+approve it, it belongs in the plan of record (that re-arms the gate, correctly); if it is how
+to work rather than what to build, it is a standing rule. The run this came from re-typed both
+paragraphs into every late mission by hand, the conductor dropped one once, and the leaked
+interpreter it caused cost about four core-hours.
+
 **Correcting a task mid-run.** While a worker runs, `steer_worker` injects one
 note into it — labelled `[conductor note, turn N]`, recorded on the task, and
 unable to change the acceptance criteria, the budgets, or the review gate. The
