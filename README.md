@@ -66,7 +66,11 @@ nothing from PiDelegation but an editor:
   approving the changed text — re-read the doc before approving, that is the
   whole point of the gate. Approving a doc whose hash was already approved this
   session re-satisfies the gate immediately (evidence, not clicks), and an
-  approval with no readable doc is refused rather than recorded.
+  approval with no readable doc is refused rather than recorded. When drift is
+  detected the message now says **what changed** (`+12/−0 lines; new "## Appendix"
+  only; no change under "# Goal", "## Steps"`) and a warning notification fires at the
+  re-arm itself, so you hear about it without waiting for a rejected dispatch — the
+  decision is unchanged: any drift still re-arms the gate and still needs a human.
 - **Approve two ways.** `/plan` then key `a` (press twice — it is manual
   evidence, recorded as such), or headless `/planreview approve`. The
   headless path is why a session with no TUI and no browser UI can never

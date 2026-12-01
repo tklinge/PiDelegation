@@ -1550,7 +1550,7 @@ function registerTools(pi: ExtensionAPI): void {
 			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path. Model profiles: the table below (when global profiles exist) is a GLOBAL-config summary only — repo-level profiles and their effective budgets are NOT listed in this description; the effective profile table for the active plan's repo is echoed in the start_plan and dispatch_task results, so choose profiles from the most recently echoed table." + globalProfileTableSuffix(),
 		promptSnippet: "Run one worker task serially on the active plan (long-running)",
 		promptGuidelines: [
-			"dispatch_task missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters.",
+			"dispatch_task missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters; when a fix task follows an audit task, say the files may have moved since the audit and to locate by text (quote the phrase), not by line number.",
 			"Run exactly one dispatch_task at a time; after each result decide: next task / set_outlook / ask the user / complete_plan.",
 		],
 		parameters: Type.Object({

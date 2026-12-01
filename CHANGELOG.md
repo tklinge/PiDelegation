@@ -313,3 +313,73 @@ that narrowed correct behavior. No logic, no schema change.
   two failures this run actually paid for. The figure is now cited as the body
   length, because the table-substituted number moves whenever someone rewords a
   profile description (§8.2).
+
+### Fixes from running the tool on its own repository (2026-12-01)
+
+Found by a second self-run — a 19-task plan of which this batch is the
+follow-up. Each entry names the failure the run actually paid for.
+
+- **A plan's working output died with the box.** Every durable thing a worker
+  produced — audit tables, measurement scripts, draft harnesses — went to `/tmp`,
+  because the worker requirements said so, while the 1.5 KB digest that summarized
+  it survived in `plan.json`. A 19-task run therefore kept its conclusions and lost
+  its evidence. Now `ensureTaskDir` creates `~/.pi/plans/<id>/artifacts/<tN>/` (0700)
+  per task, the mission spells the path out to the worker, a non-empty dir is listed
+  in the dispatch result (name + size, depth-1, cap 20, stat-only), and
+  `final-report.md` aggregates it under `## Artifacts` — which also answers why the
+  artifacts are not in `cumulative.diff`: they are output, not the tree delta.
+  Scouts (`dispatch_scout`) copy their `report.md` into the **active** plan's
+  `artifacts/scout-<n>-<slug>/`, so a probe's findings belong to the plan that asked
+  for them instead of to an anonymous scratch plan nobody will open again (§7.4).
+- **A resumed task was invisible in both directions, and a resumed failure was
+  counted as still open.** A `t16 → t17` resume left no trace in `plan.json`, so
+  `complete_plan`'s `⚠ N task(s) ended in a non-done state` counted t16 as open work
+  while t17 had already closed it, and nothing showed which task superseded which.
+  `Task.resumedFrom`/`resumedBy` are now set at dispatch and back-patched onto the
+  predecessor inside the same `savePlanMerged` write (so they reach `plan.json`), and
+  the completion warning splits **genuinely open** from **closed by resume
+  (`t16→t17`)**; the rule never follows a chain, so a task whose successor is itself
+  unresolved still counts — the split cannot undercount. Same batch: the outlook
+  mapping the conductor had been re-deriving from commit messages is now a read-only
+  `Outlook → tasks:` block in `plan_status` and `## Outlook → tasks` in
+  `final-report.md` (exact match, `(nearest match?)`, unmapped `—`, and any outlook
+  item no task consumed listed last). Nothing is stamped into the hashed plan-of-record
+  doc — the map is computed at render time, so it cannot re-arm the review gate (§6.1).
+- **A task that landed real work looked like it landed nothing.** When the
+  mid-run diff listing came back empty there was no way to distinguish "this task
+  changed nothing" from "this task changed things the listing could not see"; the run
+  ended with a task that stopped at 45/45 turns with 41 insertions in the tree while
+  its last words read *"Now let me make the edits."* `taskFileDelta` now carries
+  git-derived `numstat[]` per path plus an `unattributable[]` list, and
+  `Task.landed` renders `landed: +41 −3 in 2 files` above the digest, inside the
+  NO-REPORT digest, in `plan_status` and in `final-report.md`. Read-only git
+  throughout (no `-w`, no `add -N`, no index or stash write). The honesty boundary is
+  the part that matters: a path already dirty at task start has no pre-image in the
+  engine, so it is listed as `unattributable` and **never summed** — under
+  one-commit-per-task the set is empty and the numbers are exact; when it is not, the
+  count is the honest limit and `git diff` stays the arbiter (§10).
+- **Worker uncertainty existed nowhere the supervision surface showed.** Reports
+  carried caveats in their prose; nothing aggregated them, and the run had two audit
+  claims overturned on exactly that gap — in both, the caveat was somewhere in the
+  body and none of it was on the surface a human read. `REPORT_FORMAT` now mandates
+  `caveat: <what you did not verify / could not check / what contradicts your claim>`
+  as the digest's **last** bullet and `## Caveats / could not verify` as the report's
+  last section, with `caveatsInReport`/`aggregateCaveats` printing them in
+  `final-report.md` beside `## Open Issues / Needs Decision`. The mandate is placement,
+  not size: `capToBytes` cuts the middle and protects the tail, so requiring caveats
+  LAST puts them in the region a cap hit preserves — which is why no cap was raised.
+  A digest ending `caveat: none` is a stronger claim than one with no bullet at all
+  (§6.2, CONDUCTING.md → "Verifying a worker's result").
+- **The same paragraph was retyped into every mission, and was dropped once.**
+  Two facts were true for every remaining task of the run — locate by text not line
+  number (the numbering had drifted), and kill what you spawn before reporting. One
+  late mission omitted the second and a leaked interpreter ate ~4 core-hours fighting
+  the inference server. New 8th always-active tool **`set_plan_notes`** writes
+  plan-lifetime `Plan.notes`; every later mission carries them in a `STANDING RULES`
+  block **above** its `MISSION` (write rejected >4096 B, injection capped 2048 B
+  middle-out), they are echoed in `plan_status` and `final-report.md` so the durable
+  record shows what every worker was told, and scouts inherit them under an active
+  plan. Standing rules are `HOW` to work, never `WHAT` to build: they cannot touch
+  budgets, the review gate, or acceptance criteria. Injected-protocol body cost:
+  **7542 → 7693 chars (+151, ~38 tokens/request)**, both quoting sites updated (§6.1,
+  §8.2).

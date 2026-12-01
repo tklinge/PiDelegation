@@ -386,6 +386,27 @@ thing without warning.
     re-flowed. The `/plan` composer caps a note at `NOTE_DRAFT_MAX` (1500 chars): room for a
     correction with its reason, short of an unplanned mission, and long enough that the
     human's words do not have to travel through the conductor's voice to reach the worker.
+21. **The conductor runs stale extension code mid-plan.** A running pi keeps its in-memory
+    copy of the extension (see "Extension edits apply only to FRESH pi processes"), so a
+    feature added by an EARLIER TASK OF THE SAME PLAN is invisible to the rest of that plan:
+    the executor that computes a task's git delta, the dispatch-result renderer, the `/plan`
+    overlay and the tool registrations all live in the conductor process. Workers are fresh
+    `pi --mode rpc` children (see "Workers are child `pi --mode rpc` processes…") and DO pick
+    the new code up — which is why a worker-side change (the mandated `caveat:` digest bullet)
+    showed up on the very next dispatch while an executor-side change (the `landed:` line, and
+    `set_plan_notes` as an 8th tool) stayed absent until the session was reloaded. The move:
+    `/reload` (or restart) **between tasks** whenever a task changed extension code, and when
+    "the feature is missing" turns up, ask which process runs that code before believing it is
+    a defect — a tool that is registered on disk but absent from the live session is a stale
+    conductor, not a broken registration.
+22. **Never commit while a task is running.** `taskFileDelta` treats every path
+    `git diff <preSha> <postSha>` names as the task's work when HEAD moves inside the task's
+    window (`worker.ts`) — the rule exists so a worker that commits cannot be invisible, and
+    it fires just as hard on the CONDUCTOR's commits, since the delta cannot tell who moved
+    HEAD. Observed: a `git commit` batched in parallel with a dispatch charged 9 files to a
+    read-only scout that touched nothing, `preDirtyCount: 9` and all. Serial dispatch is the
+    engine's guarantee; keeping commits outside the task window is yours — commit before you
+    dispatch or after the result lands, never alongside it.
 
 ## Known issues & future direction
 

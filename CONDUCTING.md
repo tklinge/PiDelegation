@@ -284,6 +284,16 @@ What to do when you discover one:
    yourself — a repair you do in conductor context is invisible to the next worker, and it
    leaves the earlier task's report describing work the tree no longer contains.
 
+**An audit's line numbers are a snapshot, not a contract.** Audits emit positions; later
+edits move them; fixers chase stale lines and edit the wrong paragraph while their report
+still reads green. Locate by **text**: a fix mission quotes the exact phrase
+(`rg -n "<exact phrase>"`) and re-locates before editing, never a line number. Ask the audit
+side too — audit missions should report **locators, not positions** (a quoted phrase plus
+the heading path it sits under), which is the cheaper fix and makes the audit's claims
+re-checkable after the file moves. And when you compose a fix task that follows an audit
+task, say in the mission that the files may have moved since the audit and roughly how many
+edits have landed on them since — the worker cannot see the audit's date.
+
 Related: `dispatch_scout` is the cheap way to *find* these before committing to an order — a
 blast-radius or cross-reference audit is exactly an inventory-shaped scout mission, and its
 report lands on disk where later missions can cite it.
