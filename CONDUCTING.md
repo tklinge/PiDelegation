@@ -243,6 +243,16 @@ approval re-arms the gate at the next dispatch. Consequences:
 - A resubmit re-arms the gate on the doc's **new** hash; approving binds the bytes that
   exist at approval time. Formatting-only repair of an approved doc still needs a
   resubmit + re-approval — that is intended, not a papercut to work around.
+- **An appendix that records evidence or output is not intent.** An adjudication table, a
+  drift list, per-chapter notes, a pasted transcript: keep those in the plan's `artifacts/`
+  dir and link them by path from the doc. An appendix that records **intent** belongs in the
+  doc and should re-arm the gate — that is the gate working. Either way the drift message now
+  says which `##` sections were touched (`What changed: +4/−0 lines; new "## Appendix" only;
+  no change under "# Goal", "## Steps"`), so the cost of appending is visible without reading
+  the doc — and the human hears about the re-arm the moment it happens (a warning
+  notification + a `⏸ review pending` widget), not when the conductor reports a rejected
+  dispatch. Classification is commentary: an appendix-only drift still hard-blocks until a
+  human re-approves.
 - It is also the durable home for **things only you currently know**. Your context is
   persisted and resumable (pi keeps your session file and each worker's), so nothing is
   lost — but re-deriving it costs what you already paid, and a worker can never read it at
@@ -295,8 +305,12 @@ worktrees) — and note that such a design also reopens the per-task-delta story
 `worker.ts` treats a dirty baseline as normal (which is why the delta is content-hashed) and
 `cumulative.diff` is computed against a single baseline in a single tree.
 - **Check drift before you compose a mission:** `plan_status` prints the gate state —
-  `⏸ pending`, `✓ approved, doc unchanged`, or `⚠ DOC DRIFTED since approval: dispatch will
-  re-arm the gate` — from a pure re-hash of the doc, no dispatch required to find out.
+  `⏸ pending`, `✓ approved, doc unchanged`, or `⚠ DOC DRIFTED since approval (+4/−0 lines;
+  new "## Appendix" only; no change under "# Goal", "## Steps", +1 more): dispatch will
+  re-arm the gate` — from a pure re-hash of the doc, no dispatch required to find out. The
+  parenthetical tells you whether there is anything to read before you approve it; it never
+  changes what blocks, and a plan approved before the baseline was recorded just says
+  `no detail available (approved bytes not recorded)`.
 - Step numbers in the doc are editorial; engine task ids (`tN`) are assigned in dispatch
   order. The rendered doc says so, and `CONDUCTING.md` → "Task ids are dispatch order"
   explains what to re-read after a scope change.

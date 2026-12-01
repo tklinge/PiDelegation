@@ -58,6 +58,18 @@ export function finalReportPath(planId: string): string {
 }
 
 /**
+ * The plan-dir copy of the doc bytes the review approval bound (`approved-doc.md`).
+ * Read by NOTHING that decides anything: it is the baseline the drift classifier diffs
+ * against so the block message can say what changed (DESIGN.md §5.5, §12.10). It is NOT
+ * the doc of record (`plan.review.file` — see `reviewDocAbs` in index.ts) and NOT the
+ * worker-facing `plan.md` mirror; it must never be hashed as an approval input or offered
+ * as a fallback when the doc of record is missing.
+ */
+export function approvedDocPath(planId: string): string {
+	return path.join(planDir(planId), "approved-doc.md");
+}
+
+/**
  * The plan's durable ARTIFACT directory (`DESIGN.md` §7.4): worker output that is
  * not a report (findings files, harnesses, generated data) — outside the repo, so
  * never in `cumulative.diff`, and durable (unlike `/tmp`). Per-task subdir: `artifactDir()`.
@@ -209,6 +221,10 @@ function parseReviewField(v: unknown): PlanReview | undefined {
 	if (typeof r.contentHash === "string" && r.contentHash) out.contentHash = r.contentHash;
 	if (typeof r.approvedAt === "string" && r.approvedAt) out.approvedAt = r.approvedAt;
 	if (typeof r.feedback === "string" && r.feedback) out.feedback = r.feedback;
+	// drift-classification baseline (types.ts `approvedBytesPath`): a path string, optional, and
+	// an older plan.json simply lacks it. Malformed → dropped, which degrades the drift message
+	// to "no detail available" — it can never change what the gate blocks on.
+	if (typeof r.approvedBytesPath === "string" && r.approvedBytesPath.trim()) out.approvedBytesPath = r.approvedBytesPath.trim();
 	return out;
 }
 

@@ -260,6 +260,35 @@ when a doc hash was already approved this session):
   and refuses** exactly as it does on drift (the evidence line records
   `contentHash: null`, which means "no bytes to hash" — a different fact from "changed").
   The restore path says so in the error, naming the mirror as *not* the doc of record.
+- **Drift is CLASSIFIED, never judged.** Every approval also persists the bytes it bound,
+  under the plan dir as `~/.pi/plans/<id>/approved-doc.md`, pointed at by
+  `plan.review.approvedBytesPath`. When a later drift is detected, `classifyDocDrift`
+  (`review.ts`, pure) diffs those bytes against the live doc and returns line counts plus
+  which `#{1,6}` sections were touched, whether the change is additions-only confined to NEW
+  sections, and whether the two docs differ only in whitespace/line-endings. The result is
+  printed — in the `dispatch_task` block message (`What changed: +4/−0 lines; new
+  "## Appendix" only; no change under "# Goal", "## Steps", +1 more.`), in the `plan_status`
+  review line, in `/planreview status`, and in the re-arm notification — and decides nothing.
+  The verdict remains `sha256(live doc) vs plan.review.contentHash` alone: an appendix-only
+  drift hard-blocks exactly like a rewritten goal. That is deliberate (the proposal this came
+  from asked for hash-projection over "binding" sections and for a conductor-triggered
+  re-approval, and both were rejected): the party the gate exists to hold cannot be the party
+  that classifies what is binding. The baseline is **classification data only** — never hashed,
+  never an approval input, never a fallback (the "One file is ever read" bullet above), written inside
+  `applyApprovalEvidence` so both approval channels record it identically, cleared at every
+  re-arm, and capped at 256 KiB (`approvedBytesForStorage`): an over-cap doc records nothing
+  and its drift message says `no detail available (approved bytes not recorded)`. Same for a
+  plan approved before the field existed — it still blocks, it just has no detail line
+  (`test/tools.test.mjs` → `drift-decision-identical-with-and-without-baseline` asserts the
+  two verdicts are identical with and without a baseline).
+- **A re-armed gate announces itself.** All three re-arm paths (drift detected at dispatch,
+  an unreadable doc at dispatch, `/planreview resubmit` incl. `set_outlook(reReview: true)`) go
+  through one `announceReviewRearm`: a `warning` notification carrying the same classification
+  sentence, plus a widget repaint. Before this the human learned about a re-arm only when the
+  conductor reported a rejected dispatch — a round trip through the model for a fact settled
+  by one glance and one keypress — and the widget kept showing `review ✓` against its own
+  block message. Approval's `injectReviewMessage` is unchanged: that is what unblocks the
+  conductor.
 - **Evidence:** every transition is recorded in a session-scoped evidence store
   (`appendEntry`-persisted) as `{planId, event, source, contentHash, at}`. A prior
   approval for the **same doc hash** satisfies the gate immediately (a restarted plan
@@ -313,6 +342,7 @@ when a doc hash was already approved this session):
     "status": "pending",                         // pending | approved
     "file": ".pi/plan-review/<plan-id>.md",      // doc of record
     "contentHash": "sha256…", "reviewedVersion": 1,
+    "approvedBytesPath": "~/.pi/plans/<plan-id>/approved-doc.md", // drift CLASSIFICATION baseline (§5.5)
     "source": "manual",                          // manual — the only approval channel
     "approvedAt": "…", "feedback": "…"           // optional
   },
@@ -1077,7 +1107,13 @@ overrides follow: param > profile > global.
     hash". The mirror stays exactly what its name says: the copy a WORKER is pointed at
     (`planContext.planDocPath`). If a "how do I run this" question ever argues for
     reintroducing the fallback, fix `planContext.planDocPath` instead — approval must always
-    read the one file the human can edit.
+    read the one file the human can edit. The drift-classification baseline added in §5.5
+    (`~/.pi/plans/<id>/approved-doc.md`, `plan.review.approvedBytesPath`) does not soften
+    any of this: it is a SECOND file with a different job — diffed to describe a drift, never
+    hashed, never approved against, and read by no code path that decides anything. The
+    strictness proof is `baseline-does-not-rescue-approval` /
+    `baseline-does-not-rescue-dispatch` in `test/tools.test.mjs`: with the baseline present and
+    the doc of record gone, approval is still refused and dispatch still re-arms.
     The `/plan` `a` double-press, incidentally, is not a hidden affordance: the hint line
     lists `a approve`, and the first press flashes "press a again to approve (manual
     evidence)".

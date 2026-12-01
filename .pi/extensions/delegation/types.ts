@@ -16,6 +16,15 @@ export interface PlanReview {
 	approvedAt?: string;
 	/** Latest denial feedback / approval notes. */
 	feedback?: string;
+	/**
+	 * Absolute path of the plan-dir copy of the bytes this approval bound (`approved-doc.md`,
+	 * DESIGN.md §5.5). CLASSIFICATION DATA ONLY: it lets the engine describe a later drift
+	 * (line counts + which headings were touched). It is never hashed, never read by
+	 * `reviewDocAbs`, and cannot satisfy the gate — the sole arbiter stays
+	 * `sha256(live doc) vs contentHash`. Absent for approvals made before this field, or for
+	 * docs over the size cap: drift then blocks exactly as before, without the detail line.
+	 */
+	approvedBytesPath?: string;
 	/** plan.version at approval (drift indicator). */
 	reviewedVersion: number;
 }

@@ -244,6 +244,26 @@ Found by running the extension against this repo with itself in charge.
   worker — `test/tools.test.mjs` fork-bombed this way. The fast path now
   requires a path inside `@earendil-works/pi-coding-agent`, else `pi` on PATH.
 
+- **A drift re-arm blocked with no information and told nobody.** Appending a
+  non-binding appendix to an approved plan of record produced the same hard block as
+  rewriting the plan's intent — correct, and information-free: the human had to open the
+  doc to learn whether anything was worth reading, and heard about the re-arm only when
+  the conductor reported a rejected dispatch. Every approval now persists the bytes it
+  bound (`~/.pi/plans/<id>/approved-doc.md`, `plan.review.approvedBytesPath`, capped at
+  256 KiB) and `classifyDocDrift` (`review.ts`, pure) describes a detected drift against
+  them — line counts, which headings were touched, additions-only-in-new-sections,
+  whitespace-only — printed in the `dispatch_task` block message, in `plan_status`, in
+  `/planreview status`, and in a new `warning` notification fired at the re-arm itself on
+  all three re-arm paths (the widget is repainted too, which a drift re-arm used to leave
+  saying `review ✓` against its own toast). What this is NOT: hash-projection over
+  "binding" sections, or a conductor-triggered re-approval — the party the gate exists to
+  hold does not get to classify what is binding. The verdict is still `sha256(live doc)
+  vs contentHash`; the baseline is never hashed and read by nothing that decides (§5.5,
+  §12.10); a plan with no baseline (approved before this, or over the cap) blocks
+  identically and says `no detail available (approved bytes not recorded)` — asserted by
+  `drift-decision-identical-with-and-without-baseline`, with the bytes-file-cannot-satisfy-
+  the-gate half in `baseline-does-not-rescue-approval` / `-dispatch`.
+
 ### Conductor protocol and tool descriptions (2026-11-29)
 
 Prose-only changes from a self-audit of a 10-task plan, which asked what the

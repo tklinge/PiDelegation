@@ -4357,6 +4357,282 @@ section("ergonomics-drift-and-version");
 	fs.rmSync(cfgFile, { force: true });
 }
 
+// ------------------------------------------------- drift CLASSIFICATION + re-arm notification
+//
+// The classification describes a drift; it never decides one. The headline check here is
+// `drift-decision-identical-with-and-without-baseline`: two plans, the same post-approval
+// edit, one with its persisted approved bytes stripped (the state of a plan approved by an
+// older version) — both must block, with the same verdict and the same instruction, one of
+// them just without the detail clause. Plus: the human is told AT the re-arm (notify +
+// widget), not when the conductor reports a rejected dispatch.
+section("drift-classification-and-rearm-notify");
+{
+	const wmod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const realWorker = wmod.runWorker;
+	const store = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/plan-store.ts"));
+	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
+	fs.writeFileSync(cfgFile, JSON.stringify({ reviewGate: "hard" }));
+	const clsCalls = [];
+	// how many worker spawns the section itself asked for (a blocked dispatch must add none)
+	let spawnsAllowed = 0;
+	wmod.runWorker = async (opts) => {
+		clsCalls.push(opts?.mission ?? "");
+		return {
+			exitCode: 0,
+			finalText: "### Digest\n- cls ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+			turns: 1,
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+			peakContextTokens: 100,
+			failureReason: null,
+			stderrTail: "",
+		};
+	};
+	let cseq = 0;
+	const clsPlan = async (goal, extra = {}) => (await tools.start_plan.execute(`tcls${cseq++}`, { goal, outlook: ["Step one"], ...extra }, new AbortController().signal, () => {}, fakeCtx)).details.planId;
+	const clsDoc = (id) => path.join(scratchRepo, readPlan(id).review.file);
+	const clsBaseline = (id) => store.approvedDocPath(id);
+	const clsDispatch = async (mission) => {
+		try {
+			await tools.dispatch_task.execute(`tcls-d${cseq++}`, { mission }, new AbortController().signal, () => {}, fakeCtx);
+			return null;
+		} catch (e) {
+			return e instanceof Error ? e.message : String(e);
+		}
+	};
+	const clsReviewLine = async () => ((await tools.plan_status.execute(`tcls-s${cseq++}`, {}, new AbortController().signal, () => {}, fakeCtx)).content[0].text.split("\n").find((l) => l.includes("review:")) ?? "");
+	const APPENDIX = "\n## Appendix\n\nAdjudication: t1 landed clean, no follow-up.\n";
+	const appendAppendix = (id) => fs.appendFileSync(clsDoc(id), APPENDIX);
+	const rearmNotices = (since) => notifications.slice(since).filter(([t, l]) => l === "warning" && /Review gate re-armed/.test(t));
+	const lastWidget = (since) => (widgetCalls.slice(since).map(([, c]) => (c ?? []).join(" ")).at(-1) ?? "");
+
+	try {
+		// ---- the baseline lands in the plan dir at approval, and is not the doc of record
+		const id = await clsPlan("Classification drill");
+		await commands.planreview.handler("approve", fakeCtx);
+		const p1 = readPlan(id);
+		check(
+			"baseline-recorded-at-approval",
+			typeof p1.review.approvedBytesPath === "string" && p1.review.approvedBytesPath === clsBaseline(id) && fs.existsSync(clsBaseline(id)),
+			JSON.stringify(p1.review.approvedBytesPath ?? null),
+		);
+		check(
+			"baseline-holds-the-approved-bytes",
+			fs.readFileSync(clsBaseline(id), "utf8") === fs.readFileSync(clsDoc(id), "utf8"),
+			"the baseline is the bytes the human approved",
+			);
+		check(
+			"baseline-is-not-the-worker-mirror",
+			clsBaseline(id) !== path.join(tmpHome, ".pi", "plans", id, "plan.md") && fs.existsSync(path.join(tmpHome, ".pi", "plans", id, "plan.md")),
+			"approved-doc.md is its own file; the worker mirror stays the worker mirror",
+			);
+
+		// ---- appendix-only drift: still a hard block, and the message says what changed
+		appendAppendix(id);
+		const lineDrift = await clsReviewLine();
+		check(
+			"classify-plan-status-quotes-the-appendix",
+			lineDrift.includes("⚠ DOC DRIFTED") && lineDrift.includes('"## Appendix"') && lineDrift.includes("no change under") && lineDrift.includes("/planreview approve"),
+			lineDrift,
+		);
+		const notesBefore = notifications.length;
+		const widgetsBefore = widgetCalls.length;
+		const clsErr = await clsDispatch("appendix-only drift");
+		check(
+			"classify-block-message-carries-the-classification",
+			/dispatch_task blocked.*changed after approval/.test(clsErr ?? "") &&
+				/What changed: \+\d+\/\u22120 lines; new "## Appendix" only/.test(clsErr ?? "") &&
+				/re-approve the changed doc/.test(clsErr ?? "") &&
+				/read it first/.test(clsErr ?? "") &&
+				/\/planreview approve/.test(clsErr ?? ""),
+			clsErr ?? "no throw",
+		);
+		check(
+			"classify-appendix-still-blocks-and-rearms",
+			readPlan(id).review.status === "pending" && readPlan(id).review.approvedAt === undefined && clsCalls.length === spawnsAllowed,
+			`${readPlan(id).review.status} workerCalls=${clsCalls.length}`,
+		);
+		const driftNotices = rearmNotices(notesBefore);
+		check(
+			"rearm-notify-fires-at-drift",
+			driftNotices.length === 1 && /changed after approval/.test(driftNotices[0][0]) && /new "## Appendix" only/.test(driftNotices[0][0]) && /\/planreview approve/.test(driftNotices[0][0]),
+			JSON.stringify(notifications.slice(notesBefore).map(([t, l]) => [l, t.slice(0, 50)])),
+		);
+		check(
+			"rearm-widget-stops-claiming-approved",
+			lastWidget(widgetsBefore).includes("⏸ review pending") && !lastWidget(widgetsBefore).includes("review ✓"),
+			lastWidget(widgetsBefore),
+		);
+		check("rearm-clears-the-baseline", readPlan(id).review.approvedBytesPath === undefined && !fs.existsSync(clsBaseline(id)), JSON.stringify(readPlan(id).review));
+
+		// re-approval binds the new bytes AND records a baseline for them
+		await commands.planreview.handler("approve", fakeCtx);
+		check(
+			"reapproval-records-a-baseline-for-the-new-bytes",
+			readPlan(id).review.approvedBytesPath === clsBaseline(id) && fs.readFileSync(clsBaseline(id), "utf8") === fs.readFileSync(clsDoc(id), "utf8"),
+			JSON.stringify(readPlan(id).review.approvedBytesPath ?? null),
+		);
+		check("dispatch-allowed-after-classified-drift-reapprove", (await clsDispatch("re-approved")) === null, "classification must not add a second block");
+		spawnsAllowed = clsCalls.length;
+		await tools.complete_plan.execute("tcls-e1", { summary: "classification drill" }, new AbortController().signal, () => {}, fakeCtx);
+
+		// ---- THE invariant: the verdict is identical with and without a baseline.
+		// Two plans, the SAME goal, the SAME post-approval edit, dispatched one at a time (the
+		// gate always acts on the session's active plan). B's plan.json has its
+		// approvedBytesPath removed — exactly the state of a plan approved by an older version.
+		// Both must be blocked, both must re-arm, and their messages must be byte-identical once
+		// the classification clause (and the plan id) is masked out: the classification can add
+		// information, never authority.
+		{
+			const mask = (s) => s.replace(/\d{8}-\d{6}-[a-z0-9-]+/g, "<id>").replace(/\(+.*?\)+(?=: dispatch will re-arm)/, "(<detail>)").replace(/What changed: .*?\. The human must/, "What changed: <detail>. The human must");
+			const idA = await clsPlan("Baseline identity");
+			await commands.planreview.handler("approve", fakeCtx);
+			appendAppendix(idA);
+			const lineA = await clsReviewLine();
+			const errA = await clsDispatch("with baseline");
+			const afterA = readPlan(idA).review;
+			await commands.planreview.handler("approve", fakeCtx);
+			await tools.complete_plan.execute("tcls-eA", { summary: "identity A" }, new AbortController().signal, () => {}, fakeCtx);
+
+			const idB = await clsPlan("Baseline identity");
+			await commands.planreview.handler("approve", fakeCtx);
+			appendAppendix(idB);
+			{
+				const pj = store.planJsonPath(idB);
+				const raw = JSON.parse(fs.readFileSync(pj, "utf8"));
+				delete raw.review.approvedBytesPath;
+				fs.writeFileSync(pj, JSON.stringify(raw, null, 2));
+			}
+			check("baseline-stripped-from-b", readPlan(idB).review.approvedBytesPath === undefined && !!readPlan(idB).review.contentHash, JSON.stringify(readPlan(idB).review.approvedBytesPath ?? null));
+			const lineB = await clsReviewLine();
+			const errB = await clsDispatch("no baseline");
+			const afterB = readPlan(idB).review;
+
+			check("identity-pairs-edit-identical", fs.readFileSync(clsDoc(idA), "utf8").endsWith(APPENDIX) && fs.readFileSync(clsDoc(idB), "utf8").endsWith(APPENDIX), "both docs must have received the same appended appendix block for this to prove anything");
+			check(
+				"no-baseline-still-blocks",
+				/dispatch_task blocked.*changed after approval/.test(errB ?? "") && afterB.status === "pending" && afterB.approvedAt === undefined && clsCalls.length === spawnsAllowed,
+				errB ?? "no throw",
+			);
+			check(
+				"no-baseline-says-no-detail",
+				/What changed: no detail available \(approved bytes not recorded\)\./.test(errB ?? ""),
+				errB ?? "no throw",
+			);
+			check(
+				"with-baseline-blocks-and-says-what-changed",
+				/dispatch_task blocked.*changed after approval/.test(errA ?? "") && /What changed: \+\d+\/\u22120 lines; new "## Appendix" only/.test(errA ?? "") && afterA.status === "pending" && afterA.approvedAt === undefined,
+				`${errA?.slice(0, 90)} / ${afterA.status}`,
+			);
+			const mA = mask(errA ?? "");
+			const mB = mask(errB ?? "");
+			let k = 0;
+			while (k < mA.length && k < mB.length && mA[k] === mB[k]) k++;
+			check(
+				"drift-decision-identical-with-and-without-baseline",
+				mA === mB &&
+					afterA.status === afterB.status &&
+					/^[0-9a-f]{64}$/.test(String(afterA.contentHash)) &&
+					/^[0-9a-f]{64}$/.test(String(afterB.contentHash)) &&
+					clsCalls.length === spawnsAllowed,
+				`first diff @${k}: A[…${mA.slice(Math.max(0, k - 40), k + 40)}…] B[…${mB.slice(Math.max(0, k - 40), k + 40)}…]`,
+			);
+			check(
+				"plan-status-drift-line-identical-modulo-detail",
+				mask(lineA) === mask(lineB) && lineA.includes("DOC DRIFTED") && !lineB.includes('"## Appendix"') && lineB.includes("no detail available"),
+				`A=${lineA.slice(0, 90)} | B=${lineB.slice(0, 90)}`,
+			);
+			await commands.planreview.handler("approve", fakeCtx);
+			await tools.complete_plan.execute("tcls-eB", { summary: "identity B" }, new AbortController().signal, () => {}, fakeCtx);
+		}
+
+		// ---- the two other re-arm paths notify too
+		await clsPlan("Rearm notify paths");
+		await commands.planreview.handler("approve", fakeCtx);
+		const resubmitNotes = notifications.length;
+		const resubmitWidgets = widgetCalls.length;
+		await commands.planreview.handler("resubmit", fakeCtx);
+		check(
+			"resubmit-notifies-human",
+			rearmNotices(resubmitNotes).length === 1 && /re-hashed/.test(rearmNotices(resubmitNotes)[0][0]) && /doc content unchanged/.test(rearmNotices(resubmitNotes)[0][0]),
+			JSON.stringify(notifications.slice(resubmitNotes).map(([t, l]) => [l, t.slice(0, 60)])),
+		);
+		check("resubmit-widget-pending", lastWidget(resubmitWidgets).includes("⏸ review pending"), lastWidget(resubmitWidgets));
+		await commands.planreview.handler("approve", fakeCtx);
+		const outlookNotes = notifications.length;
+		await tools.set_outlook.execute("tcls-o1", { titles: ["Step one", "Step two"], reReview: true }, new AbortController().signal, () => {}, fakeCtx);
+		check(
+			"set-outlook-rereview-notifies-human",
+			rearmNotices(outlookNotes).length === 1 && /\u23f8 Review gate re-armed/.test(rearmNotices(outlookNotes)[0][0]),
+			JSON.stringify(notifications.slice(outlookNotes).map(([t, l]) => [l, t.slice(0, 60)])),
+		);
+		await commands.planreview.handler("approve", fakeCtx);
+		await tools.complete_plan.execute("tcls-e2", { summary: "rearm notify" }, new AbortController().signal, () => {}, fakeCtx);
+
+		// ---- size guard: an over-cap doc records no baseline, and still blocks on drift
+		{
+			const bigRel = "big-plan-doc.md";
+			const filler = `## Filler\n\n${"filler line for the persisted-bytes size guard\n".repeat(12000)}`;
+			fs.writeFileSync(path.join(scratchRepo, bigRel), `# Big doc\n\n## Steps\n\n- [ ] One\n\n${filler}\n`);
+			check("oversize-doc-is-over-cap", Buffer.byteLength(fs.readFileSync(path.join(scratchRepo, bigRel), "utf8"), "utf8") > 262144, `${Buffer.byteLength(fs.readFileSync(path.join(scratchRepo, bigRel), "utf8"), "utf8")} bytes`);
+			const idBig = await clsPlan("", { goal: "Big doc", planFile: bigRel });
+			await commands.planreview.handler("approve", fakeCtx);
+			check(
+				"over-cap-approval-records-no-baseline",
+				readPlan(idBig).review.approvedBytesPath === undefined && !fs.existsSync(clsBaseline(idBig)),
+				JSON.stringify(readPlan(idBig).review.approvedBytesPath ?? null),
+			);
+			fs.appendFileSync(clsDoc(idBig), "\nAn over-cap doc still drifts.\n");
+			const errBig = await clsDispatch("over-cap drift");
+			check(
+				"over-cap-drift-still-blocks-without-detail",
+				/dispatch_task blocked.*changed after approval/.test(errBig ?? "") && /What changed: no detail available \(approved bytes not recorded\)\./.test(errBig ?? "") && readPlan(idBig).review.status === "pending" && clsCalls.length === spawnsAllowed,
+				errBig ?? "no throw",
+			);
+			await commands.planreview.handler("approve", fakeCtx);
+			await tools.complete_plan.execute("tcls-e3", { summary: "size guard" }, new AbortController().signal, () => {}, fakeCtx);
+		}
+
+		// ---- the stored approved bytes CANNOT satisfy the gate (classification data only)
+		{
+			const idM = await clsPlan("Baseline is not the doc");
+			await commands.planreview.handler("approve", fakeCtx);
+			const baselineBefore = fs.existsSync(clsBaseline(idM));
+			fs.rmSync(clsDoc(idM));
+			check("unreadable-baseline-still-on-disk", baselineBefore && fs.existsSync(clsBaseline(idM)), "the approved-bytes copy exists — if it could satisfy the gate, everything after this would pass for the wrong reason");
+			const lineUnreadable = await clsReviewLine();
+			check(
+				"unreadable-with-baseline-still-says-not-readable",
+				lineUnreadable.includes("NOT READABLE") && !lineUnreadable.includes("DOC DRIFTED") && !/\+\d+\/\u2212\d+ lines/.test(lineUnreadable),
+				lineUnreadable,
+			);
+			const approvedAtBefore = readPlan(idM).review.approvedAt;
+			const refuseNotes = notifications.length;
+			await commands.planreview.handler("approve", fakeCtx);
+			const afterRefusal = readPlan(idM).review;
+			check(
+				"baseline-does-not-rescue-approval",
+				afterRefusal.approvedAt === approvedAtBefore && fs.existsSync(clsBaseline(idM)) && !fs.existsSync(clsDoc(idM)),
+				`${JSON.stringify(afterRefusal.approvedAt ?? null)} vs ${JSON.stringify(approvedAtBefore ?? null)}; baseline still on disk: ${fs.existsSync(clsBaseline(idM))}`,
+			);
+			check(
+				"unreadable-doc-still-refuses-reapproval",
+				notifications.slice(refuseNotes).some(([t, l]) => l === "warning" && /not readable on disk/.test(t) && t.includes(readPlan(idM).review.file)),
+				JSON.stringify(notifications.slice(refuseNotes).map(([t, l]) => [l, t.slice(0, 60)])),
+			);
+			const errM = await clsDispatch("must not read the baseline");
+			check(
+				"baseline-does-not-rescue-dispatch",
+				/not readable on disk/.test(errM ?? "") && readPlan(idM).review.status === "pending" && clsCalls.length === spawnsAllowed,
+				errM ?? "no throw",
+			);
+			await tools.complete_plan.execute("tcls-e4", { summary: "baseline is not the doc" }, new AbortController().signal, () => {}, fakeCtx);
+		}
+	} finally {
+		wmod.runWorker = realWorker;
+		fs.rmSync(cfgFile, { force: true });
+	}
+}
+
 // ------------------------------------------------- mid-task steering end-to-end
 section("steer-while-running");
 {

@@ -23,6 +23,7 @@ import { IS_RESUMABLE_TASK, DEFAULT_CONFIG } from "./types.ts";
 import { loadConfig, renderProfileTable, resolveEffectiveBudget } from "./config.ts";
 import {
 	addTask,
+	approvedDocPath,
 	atomicWrite,
 	artifactDir,
 	artifactsDir,
@@ -54,12 +55,16 @@ import {
 } from "./plan-store.ts";
 import {
 	applyApprovalEvidence,
+	approvedBytesForStorage,
+	classifyDocDrift,
 	createEvidenceStore,
+	describeDocDrift,
 	parsePlanFile,
 	renderPlanReviewMarkdown,
 	sha256Hex,
 	writePlanDoc,
 } from "./review.ts";
+import type { DocDriftShape } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, capToBytes, workerProtocol } from "./prompts.ts";
 import { capDiffstat, changedFilesSummary, cumulativeState, extractReport, gitStatusBlock, landedFromDelta, landedSummary, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
@@ -350,6 +355,70 @@ function readReviewDoc(plan: Plan): string | null {
 }
 
 /**
+ * Persist the bytes an approval bound, so a LATER drift can be described (line counts +
+ * which headings were touched). This is the classification baseline of DESIGN.md §5.5 and it
+ * decides NOTHING: it is never hashed, never an approval input, never a substitute for the
+ * doc of record (`reviewDocAbs` still reads exactly one file). Over the size cap, or on a
+ * write failure, there is simply no baseline: the drift message degrades to "no detail
+ * available" and the gate blocks exactly as before.
+ */
+function recordApprovedBytes(plan: Plan, doc: string): string | undefined {
+	const payload = approvedBytesForStorage(doc);
+	if (payload === null) return undefined;
+	const abs = approvedDocPath(plan.id);
+	try {
+		atomicWrite(abs, payload);
+		return abs;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The persisted approved bytes, or null when there is no usable baseline (older plan,
+ * missing/truncated file). Reads ONLY this plan's own `approved-doc.md`: a plan.json naming
+ * any other path is ignored rather than read. */
+function readApprovedBytes(plan: Plan): string | null {
+	const recorded = plan.review?.approvedBytesPath;
+	if (!recorded) return null;
+	const abs = approvedDocPath(plan.id);
+	if (path.resolve(recorded) !== abs) return null;
+	try {
+		return fs.readFileSync(abs, "utf8");
+	} catch {
+		return null;
+	}
+}
+
+/** A re-armed gate has no approval to diff against: drop the baseline with the rest of the
+ * approval evidence, so the NEXT drift classifies against the NEXT approval and never
+ * against bytes nobody approved. */
+function clearApprovedBytes(plan: Plan): void {
+	if (!plan.review?.approvedBytesPath) return;
+	const abs = approvedDocPath(plan.id);
+	delete plan.review.approvedBytesPath;
+	try {
+		fs.rmSync(abs, { force: true });
+	} catch {
+		/* stale baseline file left behind is inert: nothing reads it without the field */
+	}
+}
+
+/**
+ * One shared announcement for every path that re-arms the gate (drift at dispatch,
+ * unreadable doc at dispatch, `/planreview resubmit` incl. `set_outlook(reReview: true)`).
+ * Before this the human learned about a re-armed gate only when the conductor reported a
+ * rejected dispatch — a round trip through the model for a fact the human can settle with
+ * one glance and one keypress. Warning level: it costs the human a decision.
+ *
+ * It also repaints the widget: a drift re-arm writes `status: "pending"` but nothing
+ * refreshed the widget, which kept showing `review ✓` against its own toast.
+ */
+function announceReviewRearm(ctx: UiCtx, plan: Plan, detail: string): void {
+	setPlanWidget(ctx, plan, null);
+	notifyUser(ctx, `⏸ Review gate re-armed for plan ${plan.id} — ${detail} The human re-approves with /plan (key a) or /planreview approve.`, "warning");
+}
+
+/**
  * Compare the plan of record's CURRENT bytes with the hash the approval was recorded
  * against — PURE and shared by the dispatch gate and the read-only `plan_status` view, so
  * the two cannot disagree. Returns null when there is no approval to drift
@@ -358,13 +427,20 @@ function readReviewDoc(plan: Plan): string | null {
  *
  * `plan_status` uses this to say "drifted — re-approval needed" BEFORE an operator composes
  * a long mission and has the dispatch rejected. It does not mutate.
+ *
+ * `shape` is the CLASSIFICATION of a detected drift (what changed, in lines and `##`
+ * headings), computed only when a drift was detected AND the approval recorded its bytes
+ * (`approvedBytesPath`); null means "drifted, no detail". It is commentary beside the same
+ * verdict — the verdict is still `sha256(live doc) vs review.contentHash`, and no shape ever
+ * changes what blocks (DESIGN.md §5.5).
  */
-function reviewDriftCheck(plan: Plan): { drifted: boolean; hash: string | null } | null {
+function reviewDriftCheck(plan: Plan): { drifted: boolean; hash: string | null; shape: DocDriftShape | null } | null {
 	if (plan.review?.status !== "approved" || !plan.review.contentHash) return null;
 	const doc = readReviewDoc(plan);
-	if (doc === null) return { drifted: false, hash: null };
+	if (doc === null) return { drifted: false, hash: null, shape: null };
 	const hash = sha256Hex(doc);
-	return { drifted: hash !== plan.review.contentHash, hash };
+	const drifted = hash !== plan.review.contentHash;
+	return { drifted, hash, shape: drifted ? classifyDocDrift(readApprovedBytes(plan), doc) : null };
 }
 
 /** steer|followUp choice for review messages (owned by the review gate). */
@@ -409,7 +485,14 @@ function manualApproveReview(ctx: UiCtx, plan: Plan): void {
 		notifyUser(ctx, "No review state on this plan (reviewGate off or legacy plan).", "info");
 		return;
 	}
-	const outcome = applyApprovalEvidence(plan, readReviewDoc(plan), new Date().toISOString());
+	const doc = readReviewDoc(plan);
+	// The baseline file is written only when an approval is actually going to be recorded
+	// (re-approving the same bytes is a no-op and must not touch the plan dir). The test mirrors
+	// `applyApprovalEvidence`'s no-op case; the POLICY stays in that function — this only decides
+	// whether to spend one write. Both approval channels run through here, so both record the
+	// same evidence and the same baseline.
+	const willRecord = doc !== null && !(plan.review.status === "approved" && plan.review.contentHash === sha256Hex(doc));
+	const outcome = applyApprovalEvidence(plan, doc, new Date().toISOString(), doc !== null && willRecord ? { approvedBytesPath: recordApprovedBytes(plan, doc) } : undefined);
 	if (outcome.kind === "refused") {
 		notifyUser(
 			ctx,
@@ -449,6 +532,15 @@ async function resubmitReview(ctx: UiCtx, plan: Plan): Promise<void> {
 		return;
 	}
 	const hash = sha256Hex(content);
+	// classify the change BEFORE the baseline goes away, so the human is told what the re-arm
+	// is about (and `plan_status`/dispatch stay consistent with this wording)
+	const baseline = readApprovedBytes(plan);
+	const changedDetail =
+		baseline === null
+			? "no change detail (approved bytes not recorded)"
+			: baseline === content
+				? "doc content unchanged, re-hash only"
+				: describeDocDrift(classifyDocDrift(baseline, content));
 	plan.review.status = "pending";
 	plan.review.contentHash = hash;
 	// A re-armed gate must not keep printing stale approval evidence (status/overlay
@@ -456,6 +548,7 @@ async function resubmitReview(ctx: UiCtx, plan: Plan): Promise<void> {
 	delete plan.review.source;
 	delete plan.review.approvedAt;
 	delete plan.review.feedback;
+	clearApprovedBytes(plan);
 	savePlan(plan);
 	evidenceStore.record({ planId: plan.id, event: "pending", contentHash: hash, at: new Date().toISOString() });
 	// keep the worker-facing plan-dir mirror in sync with the doc of record
@@ -464,7 +557,7 @@ async function resubmitReview(ctx: UiCtx, plan: Plan): Promise<void> {
 	} catch {
 		/* mirror resync is best-effort */
 	}
-	notifyUser(ctx, `Review re-armed for ${plan.review.file} (doc re-hashed) — the human approves with /plan (key a) or /planreview approve.`, "info");
+	announceReviewRearm(ctx, plan, `${plan.review.file} re-hashed (${changedDetail}). `);
 }
 
 // ---------------------------------------------------------------- output helpers (commands)
@@ -1203,7 +1296,7 @@ export default function (pi: ExtensionAPI) {
 						: docDrift.hash === null
 							? " — ⚠ plan doc not readable, cannot verify it still matches the approval"
 							: docDrift.drifted
-								? " — ⚠ DOC DRIFTED since approval: the gate re-arms at the next dispatch; re-approve (/plan key a, or /planreview approve)"
+								? ` — ⚠ DOC DRIFTED since approval (${describeDocDrift(docDrift.shape)}): the gate re-arms at the next dispatch; re-approve (/plan key a, or /planreview approve)`
 								: "";
 				const lines = [`review: ${r.status}${drift}${driftNote}${r.source ? ` [${r.source}]` : ""}`, `  doc: ${r.file}`];
 				if (r.contentHash) lines.push(`  hash: ${r.contentHash.slice(0, 16)}…`);
@@ -1410,6 +1503,10 @@ function registerTools(pi: ExtensionAPI): void {
 						feedback: prior.feedback,
 						reviewedVersion: plan.version,
 					};
+					// a replayed approval is still an approval: record the baseline the first drift
+					// on this plan will be classified against, or it would report no detail
+					const replayBaseline = recordApprovedBytes(plan, doc);
+					if (replayBaseline) plan.review.approvedBytesPath = replayBaseline;
 					reviewBlock = "\nReview satisfied immediately (an identical document was already approved this session).";
 				} else {
 					plan.review = { status: "pending", file: docRel, contentHash: hash, reviewedVersion: plan.version };
@@ -1517,20 +1614,25 @@ function registerTools(pi: ExtensionAPI): void {
 			const drift = reviewDriftCheck(plan);
 			if (drift?.drifted && plan.review) {
 				const nowHash = drift.hash as string;
+				const changed = describeDocDrift(drift.shape);
 				plan.review.status = "pending";
 				plan.review.contentHash = nowHash;
 				delete plan.review.source;
 				delete plan.review.approvedAt;
 				delete plan.review.feedback;
+				clearApprovedBytes(plan);
 				savePlan(plan);
 				evidenceStore.record({ planId: plan.id, event: "pending", contentHash: nowHash, at: new Date().toISOString() });
+				// The human hears it now, not when the conductor reports a rejected dispatch; the
+				// classification says whether there is anything to read before they approve.
+				announceReviewRearm(ctx, plan, `the plan of record (${plan.review.file}) changed after approval (${changed}). `);
 				if (cfg.reviewGate === "hard") {
 					throw new Error(
-						`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) changed after approval — the gate is re-armed (an edited doc is a different doc). ` +
+						`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) changed after approval — the gate is re-armed (an edited doc is a different doc). What changed: ${changed}. ` +
 							`The human must re-approve the changed doc — approval binds the doc as it now stands, so read it first: /plan (key a) or /planreview approve.`,
 					);
 				}
-				notifyUser(ctx, `reviewGate advisory: plan ${plan.id}'s plan of record changed after approval — gate re-armed, dispatching anyway.`, "warning");
+				notifyUser(ctx, `reviewGate advisory: plan ${plan.id}'s plan of record changed after approval (${changed}) — gate re-armed, dispatching anyway.`, "warning");
 			}
 			// …and "unreadable" is its own case, not a silent pass: an approved plan whose doc
 			// of record has vanished cannot prove the human's approval still refers to real
@@ -1541,8 +1643,10 @@ function registerTools(pi: ExtensionAPI): void {
 				delete plan.review.source;
 				delete plan.review.approvedAt;
 				delete plan.review.feedback;
+				clearApprovedBytes(plan);
 				savePlan(plan);
 				evidenceStore.record({ planId: plan.id, event: "pending", contentHash: null, at: new Date().toISOString() });
+				announceReviewRearm(ctx, plan, `the plan of record (${plan.review.file}) is not readable on disk, so the approval cannot be re-verified — no bytes to hash, and no change to classify. `);
 				throw new Error(
 					`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) is not readable on disk, so the approval cannot be re-verified — the gate is re-armed. ` +
 						`Restore or rewrite that file (the plan-dir copy at ~/.pi/plans/${plan.id}/plan.md is a worker-facing mirror, not the doc of record), then have the human re-approve: /plan (key a) or /planreview approve.`,
@@ -2196,7 +2300,7 @@ function registerTools(pi: ExtensionAPI): void {
 							: rd?.hash === null
 								? "✓ approved — ⚠ plan doc NOT READABLE, cannot confirm it still matches"
 								: rd?.drifted
-									? "✓ approved — ⚠ DOC DRIFTED since approval: dispatch will re-arm the gate; re-approve (/plan key a, or /planreview approve)"
+									? `✓ approved — ⚠ DOC DRIFTED since approval (${describeDocDrift(rd.shape)}): dispatch will re-arm the gate; re-approve (/plan key a, or /planreview approve)`
 									: "✓ approved, doc unchanged";
 					const vnote = plan.review.reviewedVersion < plan.version ? ` (reviewed@v${plan.review.reviewedVersion}, now v${plan.version})` : "";
 					lines.push(`review: ${verdict}${vnote} · doc ${plan.review.file}`);

@@ -288,6 +288,35 @@ section("6. plan-store review round-trip");
 		ok?.review && ok.review.file === "f.md" && ok.review.reviewedVersion === 1 && ok.review.extra === undefined,
 		JSON.stringify(ok?.review),
 	);
+	// The drift-classification baseline (types.ts `approvedBytesPath`) is a KNOWN field: it must
+	// survive a reload, or classification would work until the first restart and then degrade.
+	// Its ABSENCE is the back-compat case — an older plan.json still loads with a review block.
+	{
+		const raw2 = JSON.parse(fs.readFileSync(store.planJsonPath(re.id), "utf8"));
+		raw2.review = { status: "approved", file: "f.md", reviewedVersion: 1, contentHash: "cd".repeat(32), approvedBytesPath: store.approvedDocPath(re.id) };
+		fs.writeFileSync(store.planJsonPath(re.id), JSON.stringify(raw2));
+		const withBaseline = store.loadPlan(re.id);
+		check(
+			"store-approved-bytes-path-roundtrips",
+			withBaseline?.review?.approvedBytesPath === store.approvedDocPath(re.id),
+			JSON.stringify(withBaseline?.review ?? null),
+		);
+		raw2.review = { status: "approved", file: "f.md", reviewedVersion: 1, approvedBytesPath: 42 };
+		fs.writeFileSync(store.planJsonPath(re.id), JSON.stringify(raw2));
+		const badBaseline = store.loadPlan(re.id);
+		check(
+			"store-malformed-approved-bytes-dropped-not-review",
+			badBaseline?.review?.status === "approved" && badBaseline?.review?.approvedBytesPath === undefined,
+			JSON.stringify(badBaseline?.review ?? null),
+		);
+		delete raw2.review.approvedBytesPath;
+		fs.writeFileSync(store.planJsonPath(re.id), JSON.stringify(raw2));
+		check(
+			"store-plan-without-baseline-still-loads",
+			store.loadPlan(re.id)?.review?.status === "approved",
+			"a review block from before the baseline field must still load",
+		);
+	}
 }
 
 // ---------------------------------------------------------------- 7. mission planContext
@@ -380,6 +409,138 @@ section("8. applyApprovalEvidence (approval binds the doc as it stands)");
 		check("teeth-edit-after-approval-drifts", hash(doc + "\nlate edit\n") !== approvedHash);
 		check("teeth-unchanged-doc-matches", hash(doc) === approvedHash);
 	}
+}
+
+// ---------------------------------------------------------------- 9. drift CLASSIFICATION (pure)
+//
+// Classification is COMMENTARY: it says what changed, it never decides whether the gate
+// blocks (DESIGN.md §5.5). The decision-identity proof lives in test/tools.test.mjs
+// (`drift-decision-identical-with-and-without-baseline`); everything here is about the shape
+// and the wording that message is built from.
+section("9. classifyDocDrift / describeDocDrift");
+{
+	const doc = review.renderPlanReviewMarkdown(
+		{
+			id: "p9", version: 1, goal: "Classify the drift", repo: "/r", createdAt: "", updatedAt: "", status: "active",
+			outlook: ["Step one", "Step two"], tasks: [],
+		},
+		{ now: "t" },
+	);
+	const cap = review.APPROVED_BYTES_MAX_BYTES;
+
+	// appendix-only append: a NEW heading, nothing touched above it
+	{
+		const cur = `${doc}\n## Appendix\n\nAdjudication table: t3 landed clean.\nMore evidence rows.\n`;
+		const addedLines = cur.split(/\r?\n/).length - doc.split(/\r?\n/).length;
+		const s = review.classifyDocDrift(doc, cur);
+		check("classify-appendix-added-lines", s && s.added === addedLines && s.removed === 0, `${JSON.stringify(s)} expected +${addedLines}/−0`);
+		check("classify-appendix-touched", s && JSON.stringify(s.headingsTouched) === JSON.stringify(["## Appendix"]), JSON.stringify(s?.headingsTouched));
+		check("classify-appendix-only-additions", s?.headingsOnlyAdditions === true, String(s?.headingsOnlyAdditions));
+		check("classify-appendix-goal-untouched", s?.headingsUnchanged.includes("# Classify the drift") && s?.headingsUnchanged.includes("## Steps"), JSON.stringify(s?.headingsUnchanged));
+		const line = review.describeDocDrift(s);
+		check("classify-appendix-message", line.includes(`+${addedLines}/\u22120 lines`) && line.includes('new "## Appendix" only') && line.includes('no change under "# Classify the drift", "## Steps"'), line);
+	}
+
+	// the goal rewritten: the binding part of the doc changed — no "new section" softening
+	{
+		const cur = doc.replace("# Classify the drift", "# Abandon the plan, rewrite the approach");
+		const s = review.classifyDocDrift(doc, cur);
+		check("classify-goal-touched", s?.headingsTouched.includes("# Abandon the plan, rewrite the approach"), JSON.stringify(s?.headingsTouched));
+		check("classify-goal-not-additions-only", s?.headingsOnlyAdditions === false, String(s?.headingsOnlyAdditions));
+		check("classify-goal-steps-untouched", s?.headingsUnchanged.includes("## Steps"), JSON.stringify(s?.headingsUnchanged));
+	}
+
+	// an edit INSIDE an approved section (a step added): touched, and NOT "new section"
+	{
+		const cur = doc.replace("- [ ] Step two", "- [ ] Step two\n- [ ] Step two-and-a-half");
+		const s = review.classifyDocDrift(doc, cur);
+		check("classify-steps-edit-touched", s?.headingsTouched.includes("## Steps") && s.added === 1 && s.removed === 0, JSON.stringify(s));
+		check("classify-steps-edit-not-new-section", s?.headingsOnlyAdditions === false, String(s?.headingsOnlyAdditions));
+		check("classify-steps-edit-goal-unchanged", s?.headingsUnchanged.includes("# Classify the drift"), JSON.stringify(s?.headingsUnchanged));
+	}
+
+	// removals are counted, and a removed heading counts as touched
+	{
+		const cur = doc.replace(/## Ground rules[\s\S]*$/, "");
+		const s = review.classifyDocDrift(doc, cur);
+		check("classify-removal-counted", s && s.removed > 0 && s.headingsTouched.includes("## Ground rules"), JSON.stringify(s));
+		check("classify-removal-not-additions-only", s?.headingsOnlyAdditions === false, String(s?.headingsOnlyAdditions));
+	}
+
+	// whitespace-only: the hash differs, the text does not — say exactly that
+	{
+		const cur = doc.split("\n").map((l) => `${l}  `).join("\n") + "\n\n";
+		const s = review.classifyDocDrift(doc, cur);
+		check("classify-whitespace-flagged", s?.identicalExceptWhitespace === true, JSON.stringify(s));
+		check("classify-whitespace-zero-counts", s?.added === 0 && s?.removed === 0 && s?.headingsTouched.length === 0, JSON.stringify(s));
+		check("classify-whitespace-message", review.describeDocDrift(s).includes("whitespace/newline-only edit"), review.describeDocDrift(s));
+		// CRLF vs LF is the same trap in disguise: split the same way parsePlanFile does
+		check("classify-crlf-not-phantom-drift", review.classifyDocDrift(doc, doc.replace(/\n/g, "\r\n"))?.identicalExceptWhitespace === true, "CRLF reflow must not read as a content change");
+		check("classify-identical-input", review.classifyDocDrift(doc, doc)?.identicalExceptWhitespace === true, "byte-identical input is not a content change");
+	}
+
+	// binary-ish noise: must classify without throwing, and honestly report a rewrite
+	{
+		const noisy = `# Classify the drift\n\n${"\u0000\u0001\fffé˿\u{1f4a9}".repeat(40)}\n`;
+		let s = null;
+		let threw = null;
+		try {
+			s = review.classifyDocDrift(doc, noisy);
+		} catch (e) {
+			threw = String(e);
+		}
+		check("classify-noise-does-not-throw", threw === null && s != null, threw ?? "ok");
+		check("classify-noise-counts-lines", s != null && Number.isFinite(s.added) && Number.isFinite(s.removed) && s.removed > 0 && s.added > 0, JSON.stringify(s));
+		check("classify-noise-no-phantom-unchanged", s != null && s.headingsUnchanged.includes("## Steps") === false, JSON.stringify(s?.headingsUnchanged));
+	}
+
+	// no baseline → null (never "no drift", never "unreadable")
+	check("classify-null-baseline", review.classifyDocDrift(null, doc) === null && review.classifyDocDrift(doc, null) === null && review.classifyDocDrift(null, null) === null);
+	check("classify-null-says-no-detail", review.describeDocDrift(null) === "no detail available (approved bytes not recorded)", review.describeDocDrift(null));
+	const shapeOnce = JSON.stringify(review.classifyDocDrift(doc, `${doc}\n## X\n`));
+	const shapeTwice = JSON.stringify(review.classifyDocDrift(doc, `${doc}\n## X\n`));
+	check("classify-pure-repeatable", shapeOnce === shapeTwice, "a read-only check must be byte-stable across calls");
+	check("classify-input-not-mutated", doc.includes("## Ground rules"), "the classifier must not touch its inputs");
+
+	// size guard: store up to the cap, nothing above it (detail degrades, verdict does not)
+	check("classify-bytes-under-cap", review.approvedBytesForStorage("x".repeat(1024))?.length === 1024);
+	check("classify-bytes-at-cap-stored", review.approvedBytesForStorage("x".repeat(cap))?.length === cap, `cap=${cap}`);
+	check("classify-bytes-over-cap-dropped", review.approvedBytesForStorage("x".repeat(cap + 1)) === null, "over-cap docs are classified without detail");
+	check("classify-cap-is-256kib", cap === 262144, String(cap));
+	check("classify-cap-not-wasting-utf8-bytes", review.approvedBytesForStorage("\u00e9".repeat(cap)) === null, "the cap is bytes, not UTF-16 code units");
+}
+
+// ---------------------------------------------------------------- 10. approval baseline (classification data only)
+section("10. approval baseline (approvedBytesPath)");
+{
+	const doc = "# Gate\n\n## Steps\n\n- [ ] A\n";
+	const hash = (s) => review.sha256Hex(s);
+	const mkPlan = (reviewBlock) => ({
+		id: "p-baseline", version: 1, goal: "Gate", repo: "/r", createdAt: "", updatedAt: "", status: "active",
+		outlook: [], tasks: [], review: reviewBlock,
+	});
+	const armed = { status: "pending", file: ".pi/plan-review/p.md", contentHash: review.sha256Hex("# OLD\n"), reviewedVersion: 1 };
+
+	const withBaseline = review.applyApprovalEvidence(mkPlan({ ...armed }), doc, "t1", { approvedBytesPath: "/home/u/.pi/plans/p-baseline/approved-doc.md" });
+	check("baseline-recorded-on-approval", withBaseline.review?.approvedBytesPath === "/home/u/.pi/plans/p-baseline/approved-doc.md", JSON.stringify(withBaseline.review ?? null));
+	check("baseline-not-in-evidence", Object.keys(withBaseline.evidence ?? {}).sort().join(",") === "at,contentHash,event,planId,source", JSON.stringify(withBaseline.evidence ?? null));
+
+	// a re-approval after drift must not keep the PRE-drift baseline
+	const stale = { status: "approved", source: "manual", file: "f.md", contentHash: review.sha256Hex("# OLD\n"), approvedAt: "e", reviewedVersion: 1, approvedBytesPath: "/old/baseline.md" };
+	const reApproved = review.applyApprovalEvidence(mkPlan(stale), doc, "t2");
+	check("baseline-replaced-not-inherited", reApproved.kind === "approved" && reApproved.review?.approvedBytesPath === undefined, JSON.stringify(reApproved.review ?? null));
+	const reApprovedNew = review.applyApprovalEvidence(mkPlan(stale), doc, "t2", { approvedBytesPath: "/new/baseline.md" });
+	check("baseline-new-on-reapproval", reApprovedNew.review?.approvedBytesPath === "/new/baseline.md", JSON.stringify(reApprovedNew.review ?? null));
+
+	// the no-op branch keeps the baseline that already matches these bytes, and mutates nothing
+	const inSync = { status: "approved", source: "manual", file: "f.md", contentHash: hash(doc), approvedAt: "first", reviewedVersion: 1, approvedBytesPath: "/keep/baseline.md" };
+	const unchanged = review.applyApprovalEvidence(mkPlan(inSync), doc, "t3", { approvedBytesPath: "/should-not-be-used.md" });
+	check("baseline-kept-on-unchanged", unchanged.kind === "unchanged" && unchanged.review?.approvedBytesPath === "/keep/baseline.md", JSON.stringify(unchanged.review ?? null));
+	check("baseline-pure-input", inSync.approvedBytesPath === "/keep/baseline.md", JSON.stringify(inSync));
+
+	// refused stays refused — no review block, so no baseline either
+	const refused = review.applyApprovalEvidence(mkPlan({ ...armed }), null, "t4", { approvedBytesPath: "/nope.md" });
+	check("baseline-refused-stays-refused", refused.kind === "refused" && refused.review === null && refused.evidence === null, refused.kind);
 }
 
 const failures = check.failures;
