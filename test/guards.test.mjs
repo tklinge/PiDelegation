@@ -23,7 +23,7 @@ const section = wd.section;
 
 const { createJiti } = await importCreateJiti();
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, taskFileDelta, changedFilesSummary, hashWorkingTreePaths, getPiInvocation, noReportDigest, cumulativeState } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, taskFileDelta, changedFilesSummary, landedFromDelta, landedSummary, hashWorkingTreePaths, getPiInvocation, noReportDigest, cumulativeState } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 const { DEFAULT_CONFIG } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/types.ts"));
 
 const CFG = {
@@ -410,6 +410,91 @@ section("10. git-state-recording");
 			changedFilesSummary({ changedFiles: ["a.txt", "b.txt"], preDirtyCount: 3 }),
 		);
 		check("changedfiles-summary-clean-baseline", changedFilesSummary({ changedFiles: [] }) === "none" && changedFilesSummary({ changedFiles: ["x"] }) === "x");
+
+		// (i2) git-derived per-task numstat (tier A): +N/−M from git, never from the
+		// worker's words — and honestly labelled where no pre-image exists.
+		{
+			const r4 = makeRepo();
+			repos.push(r4.dir);
+			// baseline: pre-dirty.txt was already dirty at task start; clean.txt is
+			// committed (so HEAD is its baseline); bin.dat is a committed "binary"
+			fs.writeFileSync(path.join(r4.dir, "pre-dirty.txt"), "one\n");
+			fs.writeFileSync(path.join(r4.dir, "clean.txt"), "c1\nc2\nc3\n");
+			fs.writeFileSync(path.join(r4.dir, "bin.dat"), "binary-ish\n");
+			fs.writeFileSync(path.join(r4.dir, "gone.txt"), "gone\n");
+			r4.git(["add", "clean.txt", "bin.dat", "gone.txt"]);
+			r4.git(["commit", "-qm", "baseline"]);
+			const pre4 = recordGitState(r4.dir);
+			// "the task": rewrites the pre-dirty file, edits a clean one, adds one
+			// untracked file, deletes a tracked one, rewrites bin.dat with new bytes
+			fs.writeFileSync(path.join(r4.dir, "pre-dirty.txt"), "one\ntwo\nthree\n");
+			fs.writeFileSync(path.join(r4.dir, "clean.txt"), "c1\nCHANGED\n");
+			fs.writeFileSync(path.join(r4.dir, "new.txt"), "n1\nn2\n");
+			fs.rmSync(path.join(r4.dir, "gone.txt"));
+			fs.writeFileSync(path.join(r4.dir, "bin.dat"), "\u0000\u0001\u0002binary bytes\n");
+			const d4 = taskFileDelta(pre4, recordGitState(r4.dir), r4.dir);
+			const ns = (p) => d4.numstat.find((n) => n.path === p);
+			const dj4 = JSON.stringify(d4);
+			check("numstat-newly-dirty-tracked", ns("clean.txt")?.added === 1 && ns("clean.txt")?.deleted === 2 && ns("clean.txt")?.untracked === false, dj4);
+			check("numstat-untracked-file-exit1", ns("new.txt")?.added === 2 && ns("new.txt")?.deleted === 0 && ns("new.txt")?.untracked === true, dj4);
+			check("numstat-deleted-file", ns("gone.txt")?.added === 0 && ns("gone.txt")?.deleted === 1, dj4);
+			// THE honesty criterion: a path already dirty at task start has no
+			// pre-image (hash-object without -w wrote nothing), so it is reported by
+			// path and EXCLUDED from the sums — never guessed.
+			check(
+				"numstat-dirty-at-start-is-unattributable-not-summed",
+				d4.unattributable.includes("pre-dirty.txt") &&
+					d4.numstat.find((n) => n.path === "pre-dirty.txt") === undefined &&
+					landedFromDelta(d4).unattributable?.includes("pre-dirty.txt") &&
+					!(landedSummary({ landed: landedFromDelta(d4) }).includes("pre-dirty")),
+				dj4,
+			);
+			// binary output ("-	-") yields null counts, surfaced as unmeasurable — not 0
+			check("numstat-binary-null-unmeasurable", ns("bin.dat")?.added === null && ns("bin.dat")?.deleted === null && landedFromDelta(d4).unmeasurable === 1, dj4);
+			const sum = landedFromDelta(d4);
+			check(
+				"numstat-sums-exclude-unattributable",
+				sum.added === 3 && sum.deleted === 3 && sum.files === 3,
+				JSON.stringify(sum),
+			);
+			check(
+				"numstat-summary-text-shape",
+				landedSummary({ landed: sum }) === "landed: +3 −3 in 3 files (+ 1 file unattributable: dirty at task start, no pre-image) (1 file binary/unmeasurable)" &&
+					landedSummary({ landed: sum }, true) === "landed +3 −3 in 3 files (+ 1 file unattributable: dirty at task start) (1 file binary/unmeasurable)",
+				landedSummary({ landed: sum }),
+			);
+			check("numstat-nothing-changed-renders-nothing", landedSummary({ landed: landedFromDelta(taskFileDelta(pre4, pre4, r4.dir)) }) === "landed: nothing (+0 −0)", JSON.stringify(landedFromDelta(taskFileDelta(pre4, pre4, r4.dir))));
+		}
+
+		// (i3) a worker that committed mid-task (against the rule) is still
+		// attributable: both shas exist, so git diff <preSha> <postSha> is exact even
+		// for a path that was dirty at task start.
+		{
+			const r5 = makeRepo();
+			repos.push(r5.dir);
+			fs.writeFileSync(path.join(r5.dir, "wip.txt"), "one\n");
+			const pre5 = recordGitState(r5.dir);
+			fs.writeFileSync(path.join(r5.dir, "wip.txt"), "one\ntwo\n");
+			r5.git(["add", "wip.txt"]);
+			r5.git(["commit", "-qm", "worker committed anyway"]);
+			const d5 = taskFileDelta(pre5, recordGitState(r5.dir), r5.dir);
+			const s5 = landedFromDelta(d5);
+			check(
+				"numstat-worker-commit-attributable-via-two-shas",
+				d5.committed.includes("wip.txt") && s5.added === 2 && s5.deleted === 0 && s5.files === 1 && s5.unattributable === undefined,
+				JSON.stringify({ d5, s5 }),
+			);
+		}
+
+		// (i4) no git, and no stderr noise: an off-repo delta yields no counts at all
+		{
+			const off = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-numstat-nogit-"));
+			repos.push(off);
+			const offState = recordGitState(off);
+			const dOff = taskFileDelta(offState, offState, off);
+			check("numstat-nongit-empty", dOff.numstat.length === 0 && dOff.unattributable.length === 0, JSON.stringify(dOff));
+			check("numstat-nongit-summary-silent", landedSummary({ landed: landedFromDelta(dOff) }) === "landed: nothing (+0 −0)" && landedSummary({}) === "", "absent record renders nothing");
+		}
 
 		// (i) hashing: 40-hex for a real path, marker for a missing one, {} off-repo
 		const hz = hashWorkingTreePaths(r.dir, ["a.txt", "not-there.txt", "R  old.txt -> new.txt"]);

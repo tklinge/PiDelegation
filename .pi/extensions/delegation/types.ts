@@ -103,6 +103,22 @@ export interface Task {
 	/** True when part of the delta could not be content-compared (hashes unavailable). */
 	changedFilesUnverified?: boolean;
 	/**
+	 * What this task LANDED, counted by git rather than by the worker's own report
+	 * (worker.ts `landedFromDelta`). Tier A: the counts come from `git diff
+	 * --numstat` against HEAD for paths that were CLEAN at task start, against
+	 * `/dev/null` for untracked ones, and from `<preSha>..<postSha>` when HEAD
+	 * moved mid-task. `files` counts only the paths that were actually counted,
+	 * and `unmeasurable` counts the ones git refused to number (binary) — those
+	 * are never silently 0.
+	 * Honest limitation, same framing as `changedFiles`/`preDirtyCount`: a path
+	 * that was already dirty at task start has no pre-image held by the engine
+	 * (`hash-object` without `-w` writes nothing), so it is listed in
+	 * `unattributable` by path and NEVER summed. Under the one-commit-per-task
+	 * discipline `preDirtyCount` is 0 and these numbers are exact; when it is
+	 * not, the `unattributable` count is the field that says so.
+	 */
+	landed?: TaskLanded;
+	/**
 	 * Notes steered into this task's worker WHILE it ran (§7.5) — conductor or human, each
 	 * with the turn it landed on. Absent/empty means the worker ran unsteered.
 	 */
@@ -153,6 +169,25 @@ export interface Task {
 	pid?: number;
 	/** /proc/<pid>/stat field 22 (starttime) at spawn, to defeat PID reuse. */
 	pidStartTime?: string;
+}
+
+/**
+ * The git-derived line counts attributed to one task (`Task.landed`). Produced
+ * by `landedFromDelta` from a `TaskFileDelta`'s numstat; sanitized on load
+ * (plan-store.ts), so a malformed record from a hand-torn plan.json is dropped
+ * rather than trusted.
+ */
+export interface TaskLanded {
+	/** Summed added lines — only over counted paths. */
+	added: number;
+	/** Summed deleted lines — only over counted paths. */
+	deleted: number;
+	/** Paths actually counted (the denominator of the `+N −M` sums). */
+	files: number;
+	/** Counted-attempt paths git would not number (binary); excluded from the sums. */
+	unmeasurable?: number;
+	/** Paths this task touched that were already dirty at task start: reported, never summed. */
+	unattributable?: string[];
 }
 
 /**

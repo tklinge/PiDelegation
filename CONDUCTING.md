@@ -83,6 +83,17 @@ Do **not** trust the summary field alone:
   empty and `preDirtyCount > 0` it means *"this task changed nothing"*, not *"git shows
   nothing"* — the tree may be dirty from earlier tasks (workers never commit, so a dirty
   baseline is the normal state). If it says `unknown — … verify with git`, verify with git.
+- `landed: +41 −3 in 2 files` (in the dispatch result, above the digest; `landed +N −M`
+  in `plan_status`, `final-report.md` and a no-report digest) is **git-derived**, not the
+  worker's claim: `git diff --numstat` against HEAD for paths that were clean at task start,
+  against `/dev/null` for untracked ones, and `<preSha>..<postSha>` when HEAD moved.
+  What it proves: bytes landed, and how many. What it does **not** prove: that they are
+  *right* (a wrong change still counts), or that every path is attributed — a path already
+  dirty at task start has no pre-image in the engine, so it is reported as
+  `(+ N file(s) unattributable: dirty at task start, no pre-image)` and **never summed**.
+  Under one-commit-per-task that set is empty and the numbers are exact; when it is not,
+  the count is the honest limit, and `git diff` is still the arbiter. `binary/unmeasurable`
+  means git refused to number the file — not that it changed zero lines.
 - `✓ done` + `⚠ NO REPORT (cut off)` means there is **no conclusion** (§Failure playbook).
 - `Digest (derived)` means the worker never wrote the report format; the text is its last
   words, not a summary.
@@ -173,6 +184,7 @@ so the fact is visible even to someone reading that file alone).
 | `✓ done (over turns)` | cap reached, handoff attempted | the result also prints `handoff report after 12.3s` — that number is the window's measured cost, not decoration: near the ceiling means the grace is too short (or pointless, if paired with NO REPORT), well under it means 45s has slack. If `⚠ NO REPORT` → no conclusion: check `git diff`, then resume (fresh turn budget) or re-dispatch narrower. `no report: interrupted at turn N of M` in the digest is the executor's record, not the worker's claim |
 | `Digest (derived — worker omitted ### Digest)` | it stopped without writing the format | treat as unverified; check the report file on disk |
 | `changed files: none` with a dirty tree | this task genuinely changed nothing (or the delta is `unknown`) | read the report; verify with git |
+| `✗ … ⚠ NO REPORT` but `landed: +41 −3 in 2 files` | the worker was cut off mid-sentence **after** writing real changes | the landed line is git's answer, not the worker's — trust it over the last-words quote, read the diff, commit or resume |
 | `✗ failed (loop_detected)` | ≥5 identical consecutive tool calls | the mission let it wander: sharpen the target and the stop condition |
 | `↷ cancelled (aborted)` | you Esc'd it | resume if its partial report has usable work |
 | `spawn_failed` | the worker could not start | model/profile/endpoint problem, not a task problem |

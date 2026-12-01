@@ -16,7 +16,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { DelegationConfig, FailureReason, SteerNote, Usage } from "./types.ts";
+import type { DelegationConfig, FailureReason, SteerNote, TaskLanded, Usage } from "./types.ts";
 import { DEFAULT_CONFIG, EMPTY_USAGE } from "./types.ts";
 import { capToBytes } from "./prompts.ts";
 
@@ -899,6 +899,15 @@ export function noReportDigest(o: {
 	peakContextTokens?: number;
 	lastText: string;
 	excerptBytes?: number;
+	/**
+	 * Git-derived landed facts for this task (`landedFromDelta`). When present the
+	 * landed line is written into the digest ABOVE the last-words quote, so a
+	 * cap-hit that landed 41 insertions is not information-free just because the
+	 * worker was cut off mid-sentence; the quote stays labelled evidence, NOT a
+	 * conclusion. Absent (no git, or a plan written before the field existed) →
+	 * the digest text is byte-identical to the pre-landed shape.
+	 */
+	landed?: TaskLanded;
 }): string {
 	const why =
 		o.reason === "max_turns"
@@ -909,7 +918,7 @@ export function noReportDigest(o: {
 	let excerpt = text;
 	while (Buffer.byteLength(excerpt, "utf8") > budget) excerpt = excerpt.slice(0, -1);
 	const quoted = excerpt ? `\nIts last words (evidence, NOT a conclusion): "${excerpt}${excerpt !== text ? "…" : ""}"` : "\nIt produced no output at all.";
-	return `no report: ${why} — the worker never wrote the report format (no handoff arrived before the stop).${quoted}`;
+	return `no report: ${why} — the worker never wrote the report format (no handoff arrived before the stop).${o.landed ? `\n${landedSummary({ landed: o.landed })}` : ""}${quoted}`;
 }
 
 export function extractReport(finalText: string, cfg: DelegationConfig): ExtractedReport {
@@ -1052,6 +1061,13 @@ export interface GitState {
 	statusLines: string[];
 	changedFiles: string[];
 	/**
+	 * Untracked paths (`?? ` porcelain entries) — the same list `changedFiles`
+	 * carries, filtered to the ones git has no index entry for. Snapshot-only.
+	 * The numstat probe needs it: an untracked path is counted against
+	 * `/dev/null`, not against HEAD (tier A, DESIGN.md §10).
+	 */
+	untrackedFiles: string[];
+	/**
 	 * Working-tree content hash per dirty path (`git hash-object --no-filters`,
 	 * raw bytes, nothing written to the object DB), keyed by the destination path
 	 * of a rename. Snapshot-only — never persisted into plan.json. This is what
@@ -1082,10 +1098,32 @@ export function runGit(cwd: string, args: string[]): string | null {
 	}
 }
 
+/**
+ * `git diff --no-index` exits **1** when the two sides differ, which is the
+ * success case for a numstat probe — so its stdout must be read off the error
+ * object, never the exit status. Only status 1 is accepted; anything else (a
+ * missing path: `error: Could not access …`) yields null, and stderr is
+ * inherited-suppressed like `runGit` (AGENTS.md "Git noise in non-repo dirs").
+ */
+function runGitExit1Ok(cwd: string, args: string[]): string | null {
+	try {
+		return execFileSync("git", args, {
+			cwd,
+			encoding: "utf8",
+			timeout: 10_000,
+			stdio: ["ignore", "pipe", "ignore"],
+		}) as string;
+	} catch (err) {
+		const e = err as { status?: number; stdout?: unknown };
+		if (e.status === 1 && typeof e.stdout === "string") return e.stdout;
+		return null;
+	}
+}
+
 export function recordGitState(repo: string, maxLines = 50): GitState {
 	const top = runGit(repo, ["rev-parse", "--is-inside-work-tree"]);
 	if (top !== "true\n") {
-		return { isGit: false, dirty: false, statusLines: [], changedFiles: [] };
+		return { isGit: false, dirty: false, statusLines: [], changedFiles: [], untrackedFiles: [] };
 	}
 	const sha = runGit(repo, ["rev-parse", "HEAD"])?.trim();
 	const porcelain = runGit(repo, ["status", "--porcelain=v1"]) ?? "";
@@ -1099,6 +1137,7 @@ export function recordGitState(repo: string, maxLines = 50): GitState {
 		dirty: lines.length > 0,
 		statusLines: lines.slice(0, maxLines),
 		changedFiles,
+		untrackedFiles: lines.filter((l) => l.startsWith("?? ")).map((l) => l.slice(3)).slice(0, 200),
 		contentHashes: hashWorkingTreePaths(repo, changedFiles),
 	};
 }
@@ -1195,6 +1234,82 @@ export interface TaskFileDelta {
 	preDirtyCount: number;
 	/** True when at least one overlap could not be content-compared → `touched` is path-presence-only there. */
 	unverified: boolean;
+	/**
+	 * Per-path line counts for the paths this task can be credited with (tier A,
+	 * DESIGN.md §10). `added`/`deleted` are null for a path git could not number
+	 * (a binary file's `-	-`, or a diff it refused to count) — never 0.
+	 * Empty when there is no git, or no repo was passed to `taskFileDelta`.
+	 */
+	numstat: TaskNumstat[];
+	/**
+	 * Paths in `alsoTouchedBefore` that are not in `committed`: the bytes differ
+	 * from the task's start, but no pre-image exists to diff against (`git
+	 * hash-object` without `-w` writes nothing, so the engine never held the
+	 * before-bytes). Reported by path and counted, NEVER summed into `+N/−M`.
+	 */
+	unattributable: string[];
+}
+
+/**
+ * One path's git-derived line counts (tier A: from git, never from the worker's
+ * summary). `untracked` records which probe was used, so a reader can tell a
+ * HEAD-diff count from a `/dev/null` one.
+ */
+export interface TaskNumstat {
+	path: string;
+	added: number | null;
+	deleted: number | null;
+	untracked: boolean;
+}
+
+/**
+ * Parse one `--numstat` payload: the first non-empty line's first two fields.
+ * A `-` field (a binary file) is **null**, never 0 — the aggregate has to be
+ * able to say "this file was not measured". No line at all is also null (the
+ * diff produced nothing countable), which the caller reports as unmeasurable.
+ */
+function parseNumstatLine(out: string | null): { added: number | null; deleted: number | null } {
+	const line = (out ?? "").split("\n").find((l) => l.trim() !== "");
+	if (!line) return { added: null, deleted: null };
+	const cols = line.split("\t");
+	const num = (s: string | undefined): number | null => (s !== undefined && /^\d+$/.test(s) ? Number(s) : null);
+	return { added: num(cols[0]), deleted: num(cols[1]) };
+}
+
+/**
+ * Line counts for one path this task touched (tier A, DESIGN.md §10) — read-only
+ * git, chosen by how the path is known:
+ * - committed mid-task → `git diff --numstat <preSha> <postSha> -- <path>` (exact:
+ *   both sides exist as objects, so the pre-image is available even for a path
+ *   that was dirty when the task started);
+ * - untracked → `git diff --no-index --numstat -- /dev/null <path>` (exits 1 by
+ *   design, so its stdout is read off the error; an untracked **directory**
+ *   (`?? dir/` in porcelain) is expanded with `ls-files --others` and summed);
+ * - tracked and newly dirty → `git diff --numstat HEAD -- <path>` (HEAD is the
+ *   baseline, because the path was clean at task start).
+ * No `-w`, no `git add -N`, no index write: the whole point of tier A is that
+ * the engine holds no pre-image of pre-existing dirt, so it does not pretend to.
+ */
+function numstatForPath(repo: string, p: string, base: [string, string] | null, untracked: boolean): { added: number | null; deleted: number | null } {
+	if (base) return parseNumstatLine(runGit(repo, ["diff", "--numstat", base[0], base[1], "--", p]));
+	if (!untracked) return parseNumstatLine(runGit(repo, ["diff", "--numstat", "HEAD", "--", p]));
+	if (p.endsWith("/")) {
+		// an untracked directory: git has no single line for it — sum its files
+		const listed = (runGit(repo, ["ls-files", "--others", "--exclude-standard", "--", p]) ?? "").split("\n").filter(Boolean).slice(0, 200);
+		if (listed.length === 0) return { added: null, deleted: null };
+		let added = 0;
+		let deleted = 0;
+		let measurable = false;
+		for (const f of listed) {
+			const c = parseNumstatLine(runGitExit1Ok(repo, ["diff", "--no-index", "--numstat", "--", "/dev/null", f]));
+			if (c.added === null || c.deleted === null) continue;
+			measurable = true;
+			added += c.added;
+			deleted += c.deleted;
+		}
+		return measurable ? { added, deleted } : { added: null, deleted: null };
+	}
+	return parseNumstatLine(runGitExit1Ok(repo, ["diff", "--no-index", "--numstat", "--", "/dev/null", p]));
 }
 
 /**
@@ -1226,7 +1341,7 @@ export function taskFileDelta(pre: GitState, post: GitState, repo?: string): Tas
 	const committed: string[] = [];
 	const touchedSet = () => new Set(touched);
 	if (!pre.isGit || !post.isGit) {
-		return { touched, alsoTouchedBefore, untouchedCarryover, committed, preDirtyCount: 0, unverified: false };
+		return { touched, alsoTouchedBefore, untouchedCarryover, committed, preDirtyCount: 0, unverified: false, numstat: [], unattributable: [] };
 	}
 	const prePaths = pre.changedFiles.map(dest);
 	const postPaths = post.changedFiles.map(dest);
@@ -1274,6 +1389,30 @@ export function taskFileDelta(pre: GitState, post: GitState, repo?: string): Tas
 			}
 		}
 	}
+	// line counts (tier A): git-derived, per path, after the classification above
+	const numstat: TaskNumstat[] = [];
+	const unattributable: string[] = [];
+	if (repo && pre.preSha && post.preSha && touched.length > 0) {
+		const committedSet = new Set(committed);
+		const alsoSet = new Set(alsoTouchedBefore);
+		const untrackedPost = new Set(post.untrackedFiles);
+		const moved = pre.preSha !== post.preSha ? ([pre.preSha, post.preSha] as [string, string]) : null;
+		for (const p of touched.slice(0, 200)) {
+			// a mid-task commit is attributable even for a path that was dirty at
+			// start: both shas exist, so a real pre-image does too
+			const base = committedSet.has(p) ? moved : null;
+			if (!base && alsoSet.has(p)) {
+				unattributable.push(p);
+				continue;
+			}
+			const untracked = untrackedPost.has(p);
+			const c = numstatForPath(repo, p, base, untracked);
+			numstat.push({ path: p, added: c.added, deleted: c.deleted, untracked });
+		}
+		for (const p of alsoTouchedBefore) {
+			if (!committedSet.has(p) && !unattributable.includes(p)) unattributable.push(p);
+		}
+	}
 	return {
 		touched,
 		alsoTouchedBefore,
@@ -1281,7 +1420,46 @@ export function taskFileDelta(pre: GitState, post: GitState, repo?: string): Tas
 		committed,
 		preDirtyCount: pre.changedFiles.length,
 		unverified,
+		numstat,
+		unattributable,
 	};
+}
+
+/**
+ * Aggregate a delta's numstat into the recordable `landed` facts. Paths with a
+ * null count are counted in `unmeasurable` and excluded from the sums (they are
+ * not "0 lines"); `unattributable` paths are never summed at all.
+ */
+export function landedFromDelta(d: TaskFileDelta): TaskLanded {
+	const out: TaskLanded = { added: 0, deleted: 0, files: 0 };
+	for (const n of d.numstat) {
+		if (n.added === null || n.deleted === null) {
+			out.unmeasurable = (out.unmeasurable ?? 0) + 1;
+			continue;
+		}
+		out.added += n.added;
+		out.deleted += n.deleted;
+		out.files += 1;
+	}
+	if (d.unattributable.length > 0) out.unattributable = d.unattributable.slice(0, 50);
+	return out;
+}
+
+/**
+ * One-line, git-derived rendering of what a task landed: `landed: +41 −3 in 2
+ * files (+ 1 file unattributable: dirty at task start, no pre-image)`. Empty
+ * string when the task has no landed record (no git, or a pre-numstat plan) —
+ * callers then print nothing, letting `changedFilesSummary` carry the message.
+ */
+export function landedSummary(t: { landed?: TaskLanded }, compact = false): string {
+	const l = t.landed;
+	if (!l) return "";
+	const noun = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+	if (l.files === 0 && !l.unmeasurable && !l.unattributable?.length) return compact ? "landed nothing" : "landed: nothing (+0 −0)";
+	let s = compact ? `landed +${l.added} −${l.deleted} in ${noun(l.files)}` : `landed: +${l.added} −${l.deleted} in ${noun(l.files)}`;
+	if (l.unattributable?.length) s += ` (+ ${noun(l.unattributable.length)} unattributable${compact ? ": dirty at task start" : ": dirty at task start, no pre-image"})`;
+	if (l.unmeasurable) s += ` (${noun(l.unmeasurable)} binary/unmeasurable)`;
+	return s;
 }
 
 /**

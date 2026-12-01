@@ -3709,6 +3709,20 @@ section("item5-changed-files-dirty-baseline");
 				!/^changed files: none$/m.test(text1),
 			text1.split("\n").find((l) => l.startsWith("changed files")) ?? "(no changed-files line)",
 		);
+		// git-derived landed line (tier A): ABOVE the digest, counts from git not from
+		// the worker, and the pre-dirty path counted as unattributable rather than summed
+		{
+			const landedLine1 = text1.split("\n").find((l) => l.startsWith("landed:")) ?? "(no landed line)";
+			const digestIdx = text1.split("\n").findIndex((l) => l.startsWith("Digest"));
+			const landedIdx = text1.split("\n").findIndex((l) => l.startsWith("landed:"));
+			check("item5-landed-line-above-digest", landedIdx >= 0 && digestIdx >= 0 && landedIdx < digestIdx, `landed@${landedIdx} digest@${digestIdx}`);
+			check(
+				"item5-landed-counts-are-git-derived",
+				task1.landed?.added === 1 && task1.landed?.deleted === 0 && task1.landed?.files === 1 && task1.landed?.unattributable?.includes("item5-pre.txt"),
+				`${JSON.stringify(task1.landed)} | ${landedLine1}`,
+			);
+			check("item5-landed-unattributable-labelled", /\(\+ \d+ files? unattributable: dirty at task start, no pre-image\)/.test(landedLine1), landedLine1);
+		}
 		check("item5-record-qualifies-baseline", (task1.preDirtyCount ?? 0) >= 1 && task1.changedFilesUnverified !== true, `preDirtyCount=${task1.preDirtyCount}`);
 
 		// task 2: writes NOTHING while the tree stays dirty — this used to print the
@@ -3727,7 +3741,19 @@ section("item5-changed-files-dirty-baseline");
 			!/^changed files: none$/m.test(text2) && /changed files: none by this task \(\d+ path\(s\) were already dirty at task start/.test(text2),
 			text2.split("\n").find((l) => l.startsWith("changed files")) ?? "(no changed-files line)",
 		);
-		await tools.complete_plan.execute("ci5b", { summary: "Item 5 delta drill complete." }, new AbortController().signal, () => {}, fakeCtx);
+		check(
+			"item5-noop-landed-nothing",
+			/^landed: nothing \(\+0 −0\)$/m.test(text2) && (task2.landed?.files ?? -1) === 0 && (task2.landed?.added ?? -1) === 0,
+			`${text2.split("\n").find((l) => l.startsWith("landed"))} | ${JSON.stringify(task2.landed)}`,
+		);
+		// final-report.md carries the same git-derived cluster on the task meta line
+		{
+			const planStore5 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+			const frPath = path.join(planStore5.planDir(id5), "final-report.md");
+			await tools.complete_plan.execute("ci5b", { summary: "Item 5 delta drill complete." }, new AbortController().signal, () => {}, fakeCtx);
+			const fr = fs.readFileSync(frPath, "utf8");
+			check("item5-final-report-carries-landed", /landed \+1 −0 in 1 file \(\+ \d+ files? unattributable: dirty at task start\)/.test(fr), fr.split("\n").find((l) => l.includes("landed +")) ?? "(no landed meta in final-report)");
+		}
 	} finally {
 		workerMod5.runWorker = realRunWorker5;
 		fs.rmSync(cfg5, { force: true });

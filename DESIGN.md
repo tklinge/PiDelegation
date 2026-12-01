@@ -874,6 +874,33 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   `changedFilesSummary()` renders that distinction into the dispatch result, the plan doc and
   the overlay instead of a bare `none`. If hashing is ever unavailable the delta degrades to
   path presence and stamps itself `changedFilesUnverified`.
+- **Per-task line counts are tier A: git-derived, and labelled where they stop being
+  exact** (`TaskFileDelta.numstat` → `landedFromDelta` → `Task.landed`, rendered by
+  `landedSummary`). Motivation: a turn-capped worker with 41 insertions already in the tree
+  arrived with a digest of *"Now let me make the edits. First the Format section:"* — the
+  no-report quote actively implied nothing had landed, and the conductor had to reconstruct
+  the outcome from git. So the counts come from git, never from the worker's summary:
+  `git diff --numstat HEAD -- <path>` for a path that was CLEAN at task start (HEAD is its
+  baseline), `git diff --no-index --numstat -- /dev/null <path>` for an untracked one (it
+  **exits 1** by design — stdout is parsed, the status never is; an untracked directory is
+  expanded with `ls-files --others` and summed), and `git diff --numstat <preSha> <postSha>`
+  for a path a worker committed mid-task (both objects exist, so a real pre-image does).
+  **There is no pre-image for pre-existing dirt**: `git hash-object` without `-w` writes no
+  blob (measured), so the engine never holds the before-bytes of a file that was already
+  dirty at task start — an exact `+N/−M` attributed to that task is therefore *not
+  computable*. Those paths are listed in `unattributable`, reported by path and **never
+  summed**; `landedSummary` says so in words (`+ 1 file unattributable: dirty at task
+  start, no pre-image`). Binary/unmeasurable numstat output (a `-` in both count columns)
+  yields `null` counts, surfaced
+  as `unmeasurable` rather than 0. Tier B (store pre-images with `hash-object -w`, then diff
+  them) was rejected: it writes unreachable blobs into the *user's* object store to close a
+  gap that is empty under the one-commit-per-task discipline — `preDirtyCount: 0` makes
+  tier A exact. The `unattributable` count is itself the measurement that would justify
+  revisiting that. The line lands in `plan.json`, the dispatch result, `plan_status` and
+  `final-report.md` — never in a task's `report.md`, whose body stays the worker's own claim
+  (same boundary as the steering header, §7.5). Every probe is read-only (no `-w`, no
+  `git add -N`, no index write, no stash) and every failure degrades to `unattributable`/a
+  null count, mirroring how `hashWorkingTreePaths` degrades to `{}` rather than a partial map.
 - **The conductor decides commits** (it has normal bash): commit when a task's work
   stands alone; leave WIP dirty. Prefer **one commit per task** over one at the end — a
   defect is bisectable only if the work is separable — and checkpoint before any task that

@@ -12,11 +12,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import type { Plan, Task, OutlookItem, PlanReview } from "./types.ts";
+import type { Plan, Task, TaskLanded, OutlookItem, PlanReview } from "./types.ts";
 import { IS_TERMINAL_PLAN } from "./types.ts";
 import { loadConfig } from "./config.ts";
 import {
 	changedFilesSummary,
+	landedSummary,
 	extractReport,
 	gitChangedSinceSha,
 	isPidAlive,
@@ -211,6 +212,31 @@ function parseReviewField(v: unknown): PlanReview | undefined {
 	return out;
 }
 
+/**
+ * Defensively normalize the optional `landed` block (malformed → dropped).
+ * The sums are arithmetic a human may act on, so a partially-torn object is not
+ * trusted: all three required numerics must be finite non-negative numbers, and
+ * the `unattributable` list keeps only its string entries. Absent on plans
+ * written before the field existed → stays absent.
+ */
+function parseLandedField(v: unknown): TaskLanded | undefined {
+	if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+	const l = v as Record<string, unknown>;
+	const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x >= 0 ? x : undefined);
+	const added = num(l.added);
+	const deleted = num(l.deleted);
+	const files = num(l.files);
+	if (added === undefined || deleted === undefined || files === undefined) return undefined;
+	const out: TaskLanded = { added, deleted, files };
+	const unmeasurable = num(l.unmeasurable);
+	if (unmeasurable !== undefined) out.unmeasurable = unmeasurable;
+	if (Array.isArray(l.unattributable)) {
+		const paths = l.unattributable.filter((p): p is string => typeof p === "string" && p.trim() !== "");
+		if (paths.length > 0) out.unattributable = paths;
+	}
+	return out;
+}
+
 export function loadPlan(planId: string): Plan | null {
 	try {
 		const raw = fs.readFileSync(planJsonPath(planId), "utf8");
@@ -249,6 +275,8 @@ export function loadPlan(planId: string): Plan | null {
 				if (typeof t.peakContextTokens !== "number") t.peakContextTokens = undefined;
 				if (typeof t.turns !== "number") t.turns = undefined;
 				if (t.usage !== null && typeof t.usage !== "object") t.usage = undefined;
+				// git-derived landed facts: optional (absent on older plans), malformed → dropped
+				t.landed = parseLandedField(t.landed);
 				// resume back-link (types.ts `resumedFrom`/`resumedBy`): optional, so a plan written
 				// before the field existed loads untouched; a non-string (hand-torn/corrupt) value is
 				// dropped rather than trusted — completion accounting dereferences these ids.
@@ -743,6 +771,8 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 			t.model ? `model ${t.model}` : null,
 			t.profile ? (t.thinking != null ? `thinking ${t.thinking}` : "no-thinking") : null,
 			t.peakContextTokens ? `ctx peak ${t.peakContextTokens}` : null,
+			// git-derived line counts, not the worker's claim (DESIGN.md §10 tier A)
+			t.landed ? landedSummary(t, true) : null,
 			t.overBudget ? "⚠ over-budget" : null, // graceful-finish: done above the hard ceiling
 			t.reportMissing ? "⚠ no-report (cut off)" : null, // cap stop with no report at all
 			handoffLabel(t.handoffMs, t.reportMissing),

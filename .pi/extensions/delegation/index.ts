@@ -62,7 +62,7 @@ import {
 } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, workerProtocol } from "./prompts.ts";
-import { capDiffstat, changedFilesSummary, cumulativeState, extractReport, gitStatusBlock, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
+import { capDiffstat, changedFilesSummary, cumulativeState, extractReport, gitStatusBlock, landedFromDelta, landedSummary, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
 import type { WorkerResult } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
 import {
@@ -694,6 +694,14 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		// digest of "Now I'll make the edits. Batch 1: …". Replace the derived
 		// digest with an explicit "no report" record and flag the task.
 		const noReport = (overBudgetStop || overTurnsStop) && extracted.digestDerived;
+		// one post-worker git snapshot, shared by the no-report digest, the failure
+		// report and the task record so they always agree (DESIGN.md §5.2) — it is taken
+		// BEFORE the digest is composed because the landed line is git-derived, and a
+		// cut-off worker's own words are not the evidence for what it landed
+		const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
+		const delta =
+			preGit?.isGit && postGit?.isGit ? taskFileDelta(preGit, postGit, plan.repo) : null;
+		const landed = delta ? landedFromDelta(delta) : undefined;
 		if (noReport) {
 			extracted.digest = noReportDigest({
 				reason: overTurnsStop ? "max_turns" : "context_budget_exceeded",
@@ -702,18 +710,13 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 				contextBudgetTokens: cfg.contextBudgetTokens,
 				peakContextTokens: result.peakContextTokens,
 				lastText: result.finalText === "(no final text)" ? "" : result.finalText,
+				landed,
 			});
 			extracted.digestDerived = false; // the digest is now ours, not an excerpt
 		}
 		const gracefulFinish = (overBudgetStop || overTurnsStop) && result.finalText.trim() !== "";
 		const failed = result.failureReason !== null && !gracefulFinish;
 		const status = !failed ? "done" : result.failureReason === "aborted" ? "cancelled" : "failed";
-
-		// one post-worker git snapshot, shared by the failure report and the task
-		// record so they always agree (DESIGN.md §5.2)
-		const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
-		const delta =
-			preGit?.isGit && postGit?.isGit ? taskFileDelta(preGit, postGit, plan.repo) : null;
 
 		let reportText = extracted.report;
 		if (noReport) {
@@ -793,6 +796,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			changedFiles: delta?.touched ?? postGit?.changedFiles,
 			preDirtyCount: delta ? delta.preDirtyCount || undefined : undefined,
 			changedFilesUnverified: delta?.unverified || undefined,
+			// git-derived line counts for what this task landed (§10 tier A); omitted when
+			// there is no git, so renderers print nothing rather than a false +0 −0
+			landed,
 			postSha: postGit?.preSha,
 			steerings: result.steerings,
 			peakContextTokens: result.peakContextTokens,
@@ -957,6 +963,11 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	lines.push(
 		`${icon} ${t.id} "${t.title}" — ${t.status}${t.overBudget ? " (over budget)" : t.overTurns ? " (over turns)" : t.failureReason ? ` (${t.failureReason})` : ""}${interrupted}`,
 	);
+	// git's answer, ABOVE the worker's claim: what actually landed in the tree.
+	// Silent when there is no git record (no repo, gitRecord off, or an older
+	// plan), where `changed files:` below carries the whole message.
+	const landed = landedSummary(t);
+	if (landed) lines.push(landed);
 	if (t.digest) lines.push(`Digest${t.digestDerived ? " (derived — worker omitted `### Digest`)" : ""}:\n${t.digest}`);
 	lines.push(`changed files: ${changedFilesSummary(t)}`);
 	lines.push(`turns ${t.turns ?? 0} · ctx peak ${formatTokensK(t.peakContextTokens ?? 0)} · ${usageString(t.usage)}`);
@@ -2095,7 +2106,7 @@ function registerTools(pi: ExtensionAPI): void {
 					`tasks: ${plan.tasks.length} total (${done} done, ${notDone} ${closedResume.length > 0 ? "genuinely open" : "not done"}, ${closedResume.length > 0 ? `${closedResume.length} closed by resume (${closedResume.map((t) => `${t.id}→${t.resumedBy}`).join(", ")}), ` : ""}${runningTasks} running)`,
 				);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.resumedBy ? ` · → resumed by ${t.resumedBy}` : ""}${t.resumedFrom ? ` · resumes ${t.resumedFrom}` : ""}${t.steerings?.length ? ` · steered ×${t.steerings.length}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);
+					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.landed ? ` · ${landedSummary(t, true)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.resumedBy ? ` · → resumed by ${t.resumedBy}` : ""}${t.resumedFrom ? ` · resumes ${t.resumedFrom}` : ""}${t.steerings?.length ? ` · steered ×${t.steerings.length}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);
 					if (t.digest) {
 						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);
