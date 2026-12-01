@@ -97,6 +97,15 @@ Do **not** trust the summary field alone:
 - `✓ done` + `⚠ NO REPORT (cut off)` means there is **no conclusion** (§Failure playbook).
 - `Digest (derived)` means the worker never wrote the report format; the text is its last
   words, not a summary.
+- **Read the digest's last bullet first.** The report format mandates a final digest bullet,
+  `caveat: <what you did not verify / could not check / what contradicts your claim>` or
+  `caveat: none`. It is mandated *and* placed last because caps cut middle-out, so the tail
+  survives. A digest ending `caveat: none` is a STRONGER claim than a digest with no caveat
+  bullet at all (the worker affirmatively says it has no unverified ground; silence says
+  nothing was asked), so it is the first line to read — and a missing bullet means the worker
+  ignored the format, which downgrades everything above it. In the run that motivated this,
+  two overturned audit claims both had their caveat somewhere in the report body and none of
+  it on the supervision surface.
 
 To verify **cheaply**, dispatch a verify task instead of doing it yourself:
 
@@ -132,7 +141,13 @@ citing §7.5 for a convention that lives in §7.4.
 
 Before `complete_plan`: read the cumulative diff yourself (`git diff <plan baseline>`),
 run the gate, and resolve or explicitly defer **every** task's `Needs Decision` item —
-`complete_plan` aggregates them, so a skipped one is visible in the final report.
+`complete_plan` aggregates them, so a skipped one is visible in the final report. Read the
+aggregated `## Caveats / could not verify` block **alongside** `## Open Issues / Needs
+Decision` before completing: the two are printed next to each other on purpose. A Needs
+Decision item is a question you must answer; a caveat is ground nobody checked, and a plan can
+complete with every decision resolved while its last three tasks each quietly noted "the suite
+was never run against the real server". `None` in that block is only reassuring if the digests
+of the tasks that produced it also say `caveat: none`.
 
 ## Hand-offs and attachments
 

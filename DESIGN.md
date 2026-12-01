@@ -376,11 +376,28 @@ Alongside `plan.json` the plan dir holds: `plan.md` (the worker-facing mirror, �
 ```markdown
 ### Digest                     ← ≤5 bullets, ≤1.5KB — the only part the conductor sees
 - ...
+- caveat: <what you did not verify / could not check / what contradicts the claim> — or 'caveat: none'
 ## Summary                     ← what was done, why
 ## Files Changed               ← path — one-line what/why
 ## Verification                ← checks run (py_compile, link checks, …) and results
 ## Open Issues / Needs Decision← items requiring author judgment, or "None"
+## Caveats / could not verify  ← what was not / could not be checked, what would change the
+                                  verdict, or "None"
 ```
+
+**Two of those positions are load-bearing.** The `caveat:` bullet is the digest's LAST bullet
+and `## Caveats / could not verify` is the report's LAST section, because both digests and
+reports are capped **middle-out** (below): the tail is the protected region, so a mandate alone
+would not be enough — requiring uncertainty *and* putting it last is what makes it survive a
+cap hit. The mandate is the point: in the run that motivated this, two audit claims were
+overturned where the caveat existed in the report body and never reached the digest, which is
+the only per-task content the conductor reads. The caveat bullet counts inside the ≤5, it is
+not a sixth. Both the bullet and the section are extracted for `final-report.md`
+(`plan-store.ts caveatsInReport` / `aggregateCaveats`), which prints a `## Caveats / could not
+verify` block of `- [t6] …` lines **immediately before** `## Open Issues / Needs Decision`, so
+"what is weak" is read next to "what needs a decision". Reports written before the section
+existed aggregate to `None` (back-compat, and a `## Caveats` section appearing after
+`## Open Issues / Needs Decision` must not disturb that section's extraction).
 
 Full report cap 8KB (mission-instructed; executor truncates-and-flags on overflow rather
 than failing the task). Truncation is **middle-out**: ~70% head (the `### Digest` + Summary)

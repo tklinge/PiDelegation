@@ -1433,6 +1433,95 @@ section("graceful-finish-turns");
 	}
 }
 
+// ---------------------------------------------------------------- mandated caveats: extraction, aggregation, cap survival
+//
+// The digest's mandated `caveat:` bullet and the report's `## Caveats / could not
+// verify` section (DESIGN.md §6.2). Two regression risks are pinned here:
+// (1) a report that now has a section AFTER `## Open Issues / Needs Decision` must
+// still aggregate Needs Decision exactly as before; (2) reports written by older
+// versions have no caveats section at all — they must aggregate to []/"None".
+{
+	const prompts = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
+	const planStore = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/plan-store.ts"));
+	const { REPORT_FORMAT, capToBytes } = prompts;
+	const { caveatsInReport, aggregateCaveats, openIssuesInReport, buildFinalReport } = planStore;
+
+	// the mandate is single-sourced: the bullet appears once in REPORT_FORMAT, and both
+	// render sites (workerProtocol, buildMissionPrompt) pick it up verbatim
+	const caveatLines = REPORT_FORMAT.split("\n").filter((l) => /^-[ \t]+caveat:/i.test(l));
+	check("caveat-bullet-exactly-once-in-format", caveatLines.length === 1, JSON.stringify(caveatLines));
+	const protoText = prompts.workerProtocol({ contextBudgetTokens: 131072, reportCapBytes: 8192 });
+	const missionText = prompts.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", reportCapBytes: 8192 });
+	check("caveat-bullet-renders-in-both-sites", (protoText.match(/^- caveat:/gim)?.length ?? 0) === 1 && (missionText.match(/^- caveat:/gim)?.length ?? 0) === 1, `${protoText.match(/^- caveat:/gim)?.length}/${missionText.match(/^- caveat:/gim)?.length}`);
+	// it is a digest bullet (inside the ### Digest block) and the LAST one of that block
+	{
+		const digestBlock = REPORT_FORMAT.split("\n").slice(1).slice(0, REPORT_FORMAT.split("\n").slice(1).findIndex((l) => l.startsWith("## ")));
+		check("caveat-bullet-is-last-digest-line", /^-[ \t]+caveat:/i.test(digestBlock[digestBlock.length - 1]), digestBlock.at(-1));
+		// and the caveats section is the LAST section of the report body
+		check("caveats-section-is-last", REPORT_FORMAT.trimEnd().startsWith("### Digest") && /^## Caveats \/ could not verify$/m.test(REPORT_FORMAT) && REPORT_FORMAT.trimEnd().endsWith('— or "None")'), REPORT_FORMAT.trimEnd().split("\n").slice(-2).join(" | ").slice(0, 100));
+	}
+	// placement claim, tested not asserted: a cap-hit digest keeps the caveat bullet
+	{
+		const longDigest = ["### Digest", "- shipped the widget", ...Array.from({ length: 60 }, (_, i) => `- bullet ${i}: did the thing and verified it with a check`), "- caveat: the overlay suite was never run on Windows"].join("\n");
+		const [capped] = capToBytes(longDigest, 400);
+		check("caveat-bullet-survives-digest-cap", Buffer.byteLength(capped, "utf8") < Buffer.byteLength(longDigest, "utf8") && capped.includes("the overlay suite was never run on Windows") && /- caveat:/.test(capped), capped.replace(/\n/g, " | ").slice(-90));
+	}
+
+	// extraction: heading variants, and "None" filtered
+	for (const h of ["## Caveats / could not verify", "## Caveats", "### Caveats / could not verify", "# caveats / could not verify"]) {
+		const got = caveatsInReport(`### Digest\n- x\n## Summary\ns\n## Open Issues / Needs Decision\n- decide X\n${h}\n- not tested on Windows\n- unmeasurable: no local model server\n`);
+		check(`caveats-heading:${h}`, JSON.stringify(got) === JSON.stringify(["- not tested on Windows", "- unmeasurable: no local model server"]), JSON.stringify(got));
+	}
+	check("caveats-none-empty", caveatsInReport("## Summary\ns\n## Caveats / could not verify\nNone\n").length === 0);
+	check("caveats-none-bullet", caveatsInReport("## Caveats / could not verify\n- None\n").length === 0);
+	check("caveats-absent-empty", caveatsInReport("### Digest\n- x\n## Summary\ns\n## Open Issues / Needs Decision\n- decide X\n").length === 0);
+
+	// REGRESSION: the new trailing section must not break Needs Decision extraction
+	{
+		const rep = "### Digest\n- x\n## Summary\ns\n## Open Issues / Needs Decision\n- decide X\n- fix Y\n## Caveats / could not verify\n- not tested on Windows\n";
+		check("open-issues-unaffected-by-trailing-caveats", JSON.stringify(openIssuesInReport(rep)) === JSON.stringify(["- decide X", "- fix Y"]), JSON.stringify(openIssuesInReport(rep)));
+		check("caveats-do-not-swallow-open-issues", JSON.stringify(caveatsInReport(rep)) === JSON.stringify(["- not tested on Windows"]), JSON.stringify(caveatsInReport(rep)));
+		// and the inverse ordering (a malformed worker report that inverts the sections)
+		const inv = "## Caveats / could not verify\n- weak spot\n## Open Issues / Needs Decision\n- decide X\n";
+		check("caveats-before-open-issues-both-extract", caveatsInReport(inv).length === 1 && openIssuesInReport(inv).length === 1, `${JSON.stringify(caveatsInReport(inv))}|${JSON.stringify(openIssuesInReport(inv))}`);
+	}
+
+	// aggregation into final-report.md, through the real plan-dir path trust boundary
+	{
+		const id = "20260821-000000-caveats-test";
+		const now = new Date().toISOString();
+		const mk = (taskId, reportText) => {
+			const dir = path.join(tmpHome, ".pi", "plans", id, "tasks", taskId);
+			fs.mkdirSync(dir, { recursive: true });
+			const rp = path.join(dir, "report.md");
+			fs.writeFileSync(rp, reportText);
+			return { id: taskId, title: `T ${taskId}`, mission: "m", attachedReports: [], status: "done", failureReason: null, reportPath: rp, startedAt: now, endedAt: now };
+		};
+		const taskWithCaveats = mk("t1", "### Digest\n- a\n## Open Issues / Needs Decision\n- decide X\n## Caveats / could not verify\n- not tested on Windows\n- the flaky suite was left running\n");
+		const taskNoCaveats = mk("t2", "### Digest\n- b\n## Open Issues / Needs Decision\n- decide Z\n## Caveats / could not verify\nNone\n");
+		const taskLegacy = mk("t3", "### Digest\n- c\n## Summary\ns\n## Verification\nran npm test\n## Open Issues / Needs Decision\n- old-style report, no caveats section\n");
+		const badPath = { ...mk("t4", "## Caveats / could not verify\n- must never be read\n"), reportPath: "/etc/passwd" };
+		const plan = { id, version: 1, goal: "g", repo: scratchRepo, createdAt: now, updatedAt: now, status: "complete", outlook: [], tasks: [taskWithCaveats, taskNoCaveats, taskLegacy, badPath] };
+		check("aggregate-caveats-only-real-lines", JSON.stringify(aggregateCaveats(plan)) === JSON.stringify([{ taskId: "t1", lines: ["- not tested on Windows", "- the flaky suite was left running"] }]), JSON.stringify(aggregateCaveats(plan)));
+		const fr = buildFinalReport(plan, "summary");
+		const frLines = fr.split("\n");
+		const caveatsIdx = frLines.findIndex((l) => l === "## Caveats / could not verify");
+		const issuesIdx = frLines.findIndex((l) => l === "## Open Issues / Needs Decision");
+		check("final-report-caveats-section-before-open-issues", caveatsIdx >= 0 && issuesIdx > caveatsIdx, `caveats@${caveatsIdx} issues@${issuesIdx}`);
+		check("final-report-caveats-lines", frLines[caveatsIdx + 1] === "- [t1] not tested on Windows" && frLines[caveatsIdx + 2] === "- [t1] the flaky suite was left running", frLines.slice(caveatsIdx + 1, caveatsIdx + 3).join(" | "));
+		// the aggregation must NOT have leaked caveats into Needs Decision, nor dropped its lines
+		const issuesBody = frLines.slice(issuesIdx + 1).filter((l) => l.startsWith("- ["));
+		check("final-report-open-issues-still-complete", issuesBody.length === 3 && issuesBody.every((l) => /\[(t1|t2|t3)\]/.test(l)) && !issuesBody.some((l) => /Windows|flaky suite/.test(l)), issuesBody.join(" | "));
+		// back-compat: a plan whose reports predate the section prints None, never crashes
+		const legacyPlan = { ...plan, tasks: [taskLegacy, taskNoCaveats] };
+		const frLegacy = buildFinalReport(legacyPlan, "summary");
+		const lIdx = frLegacy.split("\n").findIndex((l) => l === "## Caveats / could not verify");
+		check("final-report-caveats-none-when-empty", frLegacy.split("\n")[lIdx + 1] === "None", frLegacy.split("\n").slice(lIdx, lIdx + 2).join(" | "));
+		// corrupt recorded path is skipped, never read
+		check("aggregate-caveats-skips-corrupt-path", !aggregateCaveats({ ...plan, tasks: [badPath] }).some((e) => e.lines.some((l) => /root:/.test(l))), JSON.stringify(aggregateCaveats({ ...plan, tasks: [badPath] })));
+	}
+}
+
 // ---------------------------------------------------------------- protocol/mission requirement dedupe
 //
 // Owner decision: the report FORMAT stays in BOTH copies (recency helps local

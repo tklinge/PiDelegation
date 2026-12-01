@@ -4,9 +4,29 @@
 
 import type { DelegationConfig } from "./types.ts";
 
-/** Report format block (shared by mission, system protocol, and fallback logic). */
+/**
+ * Report format block (shared by mission, system protocol, and fallback logic).
+ * SINGLE SOURCE: rendered verbatim in BOTH `workerProtocol()` and the mission's
+ * REQUIREMENTS block — do not fork a second copy of this text.
+ *
+ * TWO POSITIONS ARE LOAD-BEARING, not styling (DESIGN.md §6.2):
+ * 1. The digest's LAST bullet is the mandated `caveat:` line, and the report's
+ *    LAST section is `## Caveats / could not verify`. Both digests and full
+ *    reports are capped **middle-out** by `capToBytes` (below): head ~70% plus a
+ *    protected tail ~30%, so the cut lands in the MIDDLE and the tail survives.
+ * 2. Therefore the *mandate* is what makes uncertainty present and the *last
+ *    position* is what makes it survive a cap hit. Rationale for protecting the
+ *    tail is documented on `capToBytes`: three reports in one real plan arrived
+ *    byte-identical at the 8 KB cap, each minus its Needs Decision section.
+ * A real run overturned two audit claims whose caveats existed only deep inside
+ * reports nobody read until adjudication — the digest is the supervision surface,
+ * so uncertainty has to be REQUIRED there, and required LAST.
+ * Do not "tidy" the ordering of either block.
+ */
 export const REPORT_FORMAT = `### Digest
-- (≤5 short bullets; ≤1.5KB — the only part your supervisor reads)
+- (≤5 short bullets; ≤1.5KB — the only part your supervisor reads; the caveat bullet is one of those ≤5, not an addition to them)
+- ...
+- caveat: <what you did not verify / could not check / what contradicts your claim> — or 'caveat: none'
 ## Summary
 (what was done, why)
 ## Files Changed
@@ -14,7 +34,9 @@ export const REPORT_FORMAT = `### Digest
 ## Verification
 (checks you ran on the touched files and their results, or "None")
 ## Open Issues / Needs Decision
-(items requiring the author's judgment, or "None")`;
+(items requiring the author's judgment, or "None")
+## Caveats / could not verify
+(what you did not check, what you could not check, what would change your verdict — or "None")`;
 
 /**
  * Worker requirement bullets — SINGLE SOURCE: rendered verbatim

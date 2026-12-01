@@ -1312,6 +1312,20 @@ section("16. turn-handoff-window");
 			Buffer.byteLength(dBudget, "utf8") < 320,
 		`${Buffer.byteLength(dBudget, "utf8")} bytes: ${dBudget.slice(0, 60)}`,
 	);
+	// (f) the landed line inside a NO-REPORT digest (t3's untested leftover): a cap-hit
+	// that landed work must read "what landed" BEFORE "what it was saying" — the ordering
+	// is the point, since the quote is evidence and the counts are facts
+	{
+		const landed = { added: 41, deleted: 3, files: 2, unattributable: ["pre-dirty.txt"] };
+		const dl = noReportDigest({ reason: "max_turns", turns: 62, maxTurns: 60, lastText: "Now I'll make the edits.", landed });
+		const dlLines = dl.split("\n");
+		const landedIdx = dlLines.findIndex((l) => l.startsWith("landed:"));
+		const wordsIdx = dlLines.findIndex((l) => l.includes("Its last words"));
+		check("noreport-digest-landed-line-present", landedIdx >= 0 && dl.includes("landed: +41 −3 in 2 files"), dl.replace(/\n/g, " | "));
+		check("noreport-digest-landed-before-last-words", landedIdx >= 0 && wordsIdx >= 0 && landedIdx < wordsIdx, `landed@${landedIdx} words@${wordsIdx}`);
+		// no landed record → byte-identical to the pre-landed shape (back-compat)
+		check("noreport-digest-no-landed-unchanged", !noReportDigest({ reason: "max_turns", turns: 3, maxTurns: 2, lastText: "hi" }).includes("landed:"));
+	}
 }
 
 // --------------------------------------------------- 17. mid-task steering channel

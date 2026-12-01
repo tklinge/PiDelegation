@@ -661,6 +661,52 @@ export function aggregateOpenIssues(plan: Plan): { taskId: string; lines: string
 }
 
 /**
+ * Parse the caveats section of one report (matching "## Caveats / could not
+ * verify" or bare "## Caveats", at any heading level 1-6, case-tolerant on the
+ * first letter; excluding "None" answers and empty sections). Returns [] when
+ * absent — which is the NORMAL case for reports written before the section
+ * existed, so callers must degrade to "None", never crash.
+ *
+ * Kept deliberately parallel to openIssuesInReport: same heading-regex shape,
+ * same bullet filter, same "None" handling. The two sections are the pair of
+ * honesty sections, and the aggregation rules must not drift apart.
+ */
+export function caveatsInReport(raw: string): string[] {
+	const start = raw.search(/^#{1,6}[ \t]+[Cc]aveats(?:[ \t]*\/[ \t]*could not verify)?[ \t]*\r?\n/m);
+	if (start === -1) return [];
+	const body = raw.slice(start).replace(/^#{1,6}[^\n]*\n/, "");
+	const nextHeading = body.search(/\n[ \t]*#{1,6}[ \t]/);
+	const section = (nextHeading === -1 ? body : body.slice(0, nextHeading)).trim();
+	return section
+		.split("\n")
+		.map((l) => l.trim())
+		.filter((l) => l && !/^[-*][ \t]*$/.test(l) && !/^none\.?$/i.test(l.replace(/^[-*][ \t]*/, "")));
+}
+
+/**
+ * Aggregate the "## Caveats / could not verify" sections of all task reports
+ * (excluding "None" answers and empty sections). Same plan-dir path-trust
+ * boundary as aggregateOpenIssues: a corrupt recorded path is skipped, never read.
+ */
+export function aggregateCaveats(plan: Plan): { taskId: string; lines: string[] }[] {
+	const out: { taskId: string; lines: string[] }[] = [];
+	for (const t of plan.tasks) {
+		if (!t.reportPath) continue;
+		const rp = verifyTaskFilePath(plan.id, t.id, t.reportPath, "report");
+		if (rp === null) continue;
+		let raw = "";
+		try {
+			raw = fs.readFileSync(rp, "utf8");
+		} catch {
+			continue;
+		}
+		const lines = caveatsInReport(raw);
+		if (lines.length > 0) out.push({ taskId: t.id, lines });
+	}
+	return out;
+}
+
+/**
  * Resume back-link resolution (types.ts `resumedBy`). Returns the successor's id when this
  * not-done task was CLEANLY continued — it has `resumedBy` AND that task exists in the plan —
  * otherwise null (a dangling id is treated as open, so the link can only ever REDUCE the
@@ -800,6 +846,17 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 	} else {
 		lines.push(...outlookTaskMapLines(plan, "- "));
 		lines.push("Task ids are assigned in dispatch order; the left column is the task, the right the outlook item it came from (`—` = no outlook match, `(nearest match?)` = best-effort title match).");
+	}
+	lines.push("");
+	lines.push("## Caveats / could not verify");
+	// "What is weak" printed directly ABOVE "what needs a decision", so a reader of
+	// final-report.md meets the uncertainty at the same moment they meet the open
+	// questions. Older reports have no such section — aggregateCaveats returns []
+	// for them and this prints "None".
+	const caveats = aggregateCaveats(plan);
+	if (caveats.length === 0) lines.push("None");
+	for (const c of caveats) {
+		for (const line of c.lines) lines.push(`- [${c.taskId}] ${line.replace(/^[-*][ \t]*/, "")}`);
 	}
 	lines.push("");
 	lines.push("## Open Issues / Needs Decision");
