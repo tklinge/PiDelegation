@@ -134,7 +134,9 @@ cp .pi/delegation.example.json .pi/delegation.json
 Configuration: `~/.pi/agent/delegation.json` (global) overlaid key-by-key by
 `<repo>/.pi/delegation.json` — budgets, caps, and named model profiles. See
 [DESIGN.md §11](./DESIGN.md). Plan state is stored in
-`~/.pi/plans/<plan-id>/` (never inside the target repo).
+`~/.pi/plans/<plan-id>/` (never inside the target repo) — including each task's
+`artifacts/<taskId>/` dir, the durable home for worker output a later task must read
+(`/tmp` is not durable; see DESIGN.md §7.4).
 
 > **Install shape matters (AGENTS.md → "Extension loading is realpath-deduped"):** pi
 > dedupes auto-discovered extensions by **realpath**, so a global **symlink**

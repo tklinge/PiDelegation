@@ -113,7 +113,10 @@ checks — an npm user installs pi plus the extension, nothing else.
   dispatched task is not believed green until this passes over the worktree the
   worker left (`CONDUCTING.md` → "Verifying a worker's result"). Give a verify
   worker exactly two things in its mission: this command, and
-  `~/.pi/plans/<id>/cumulative.diff` (the plan's whole working-tree delta).
+  `~/.pi/plans/<id>/cumulative.diff` (the plan's whole working-tree delta; durable
+  non-report output — worker findings files, harnesses, scout copies — lives beside it
+  under `~/.pi/plans/<id>/artifacts/<tN>/`, listed by `final-report.md`'s `## Artifacts`
+  section and never part of `cumulative.diff` — DESIGN.md §7.4).
 - `npm test` — the five no-LLM suites in order (guards, tools, review,
   transcript, overlay), each still runnable standalone as
   `node test/<suite>.test.mjs`. This + the load check is the pi-compatibility

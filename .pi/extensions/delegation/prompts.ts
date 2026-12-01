@@ -25,7 +25,7 @@ export const REPORT_FORMAT = `### Digest
 export const WORKER_REQUIREMENTS: string[] = [
 	"- Work autonomously until the mission's acceptance criteria are met, or you cannot proceed well.",
 	"- Stay strictly within the mission's scope. Do not start tangential work.",
-	"- Do NOT commit to git. Do NOT create files outside the mission's scope (temp files go in /tmp).",
+	"- Do NOT commit to git. Do NOT create files outside the mission's scope. Anything later work must read goes in the ARTIFACT DIR named in the mission (it is durable); throwaway scratch alone goes in /tmp — /tmp is NOT durable.",
 	"- Verify your work where feasible (run the repo's own checks on the files you touched, compile, etc.).",
 	"- If the work is larger than you can finish well, stop cleanly and report exactly what remains.",
 	"- Keep your context lean: read only the files the mission needs.",
@@ -105,7 +105,7 @@ export function buildMissionPrompt(opts: {
 	/** Report size cap in bytes rendered into the report-format instruction (default 8192). */
 	reportCapBytes?: number;
 	/** Plan-of-record + prior-report paths (paths only — the worker reads files itself). */
-	planContext?: { planDocPath?: string; priorReportPaths?: string[] };
+	planContext?: { planDocPath?: string; priorReportPaths?: string[]; /** Durable per-task artifact dir (absolute); see DESIGN.md §7.4. */ artifactDir?: string };
 }): string {
 	const parts: string[] = [];
 	parts.push(`Task ${opts.taskId}: ${opts.title}`);
@@ -139,9 +139,13 @@ export function buildMissionPrompt(opts: {
 	}
 
 	const pc = opts.planContext;
-	if (pc && (pc.planDocPath || (pc.priorReportPaths && pc.priorReportPaths.length > 0))) {
+	if (pc && (pc.planDocPath || pc.artifactDir || (pc.priorReportPaths && pc.priorReportPaths.length > 0))) {
 		const lines: string[] = [];
 		if (pc.planDocPath) lines.push(`Plan of record: ${pc.planDocPath} — read for context.`);
+		if (pc.artifactDir)
+			lines.push(
+				`Artifact dir: ${pc.artifactDir} — DURABLE output goes here: any file a later task (or you, on a resume) must read belongs in this dir. Throwaway scratch alone stays in /tmp.`,
+			);
 		if (pc.priorReportPaths && pc.priorReportPaths.length > 0)
 			lines.push(
 				`Prior task reports: ${pc.priorReportPaths.join(", ")} — attach-reports content was inlined above; read further detail from these files.`,

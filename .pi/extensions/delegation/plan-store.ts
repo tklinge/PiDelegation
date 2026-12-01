@@ -56,6 +56,61 @@ export function finalReportPath(planId: string): string {
 	return path.join(planDir(planId), "final-report.md");
 }
 
+/**
+ * The plan's durable ARTIFACT directory (`DESIGN.md` §7.4): worker output that is
+ * not a report (findings files, harnesses, generated data) — outside the repo, so
+ * never in `cumulative.diff`, and durable (unlike `/tmp`). Per-task subdir: `artifactDir()`.
+ * Scout copies land as `artifacts/scout-<n>-<slug>/` (no task id — a scout is not a task).
+ */
+export function artifactsDir(planId: string): string {
+	return path.join(planDir(planId), "artifacts");
+}
+
+export function artifactDir(planId: string, taskId: string): string {
+	return path.join(artifactsDir(planId), taskId);
+}
+
+/** Max entries the artifact listing shows per dir (writing is uncapped; LISTING is capped). */
+export const ARTIFACT_LISTING_CAP = 20;
+
+export interface DirListing {
+	/** `bytes` is null for subdirectories (shown as `name/`). */
+	entries: { name: string; bytes: number | null }[];
+	/** Total entries in the dir (>= entries.length when the listing was capped). */
+	total: number;
+}
+
+/**
+ * Depth-1 listing of a dir for ARTIFACT REPORTING: entry names + file sizes from
+ * `stat` only — the engine never reads artifact CONTENTS (no new trust surface;
+ * `verifyTaskFilePath` stays scoped to report/session). null when unreadable.
+ */
+export function listDirListing(dir: string, cap = ARTIFACT_LISTING_CAP): DirListing | null {
+	let names: string[];
+	try {
+		names = fs.readdirSync(dir).sort();
+	} catch {
+		return null;
+	}
+	const entries: { name: string; bytes: number | null }[] = [];
+	for (const name of names.slice(0, cap)) {
+		try {
+			const st = fs.statSync(path.join(dir, name));
+			entries.push(st.isDirectory() ? { name: `${name}/`, bytes: null } : { name, bytes: st.size });
+		} catch {
+			entries.push({ name, bytes: null }); // vanished between readdir and stat: name only
+		}
+	}
+	return { entries, total: names.length };
+}
+
+/** Render a listing as `name (N B)` entries + a `… N more` marker when capped. */
+export function formatDirListing(l: DirListing): string {
+	const shown = l.entries.map((e) => (e.bytes == null ? e.name : `${e.name} (${e.bytes} B)`));
+	if (l.total > l.entries.length) shown.push(`… ${l.total - l.entries.length} more`);
+	return shown.join(", ");
+}
+
 // ---------------------------------------------------------------- ids
 
 export function newPlanId(goal: string): string {
@@ -246,6 +301,15 @@ export function ensureTaskDir(planId: string, taskId: string): void {
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	try {
 		fs.chmodSync(dir, 0o700); // explicit: mkdir's mode is umask-masked
+	} catch {
+		/* best-effort */
+	}
+	// the task's durable artifact dir (§7.4) is created with it, so the mission can
+	// name a path that exists before the worker starts
+	const adir = artifactDir(planId, taskId);
+	fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
+	try {
+		fs.chmodSync(adir, 0o700);
 	} catch {
 		/* best-effort */
 	}
@@ -638,6 +702,37 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 		lines.push(`\`${cumulativeDiff}\` — the whole plan's working-tree delta vs its baseline (\`cumulative.stat.txt\`: stat, baseline sha, untracked paths, truncation).`);
 	} else {
 		lines.push("Not written (no git baseline, or gitRecord off).");
+	}
+	lines.push("");
+	// Durable non-report output (§7.4): what workers left in artifacts/<tN>/ and the
+	// scout copies under artifacts/. Depth-1 listing only — the engine never reads
+	// artifact bytes. Artifacts live in $HOME, outside the repo, so they are NOT in
+	// cumulative.diff; say so here so a verifier does not go looking for them there.
+	lines.push("## Artifacts");
+	const artifactLines: string[] = [];
+	for (const t of plan.tasks) {
+		const adir = artifactDir(plan.id, t.id);
+		const listing = listDirListing(adir);
+		if (listing && listing.entries.length > 0)
+			artifactLines.push(`- \`${adir}\` (${t.id}): ${formatDirListing(listing)}`);
+	}
+	const scoutRoot = artifactsDir(plan.id);
+	let scoutNames: string[] = [];
+	try {
+		scoutNames = fs.readdirSync(scoutRoot).filter((n) => n.startsWith("scout-")).sort();
+	} catch {
+		/* no artifacts dir at all */
+	}
+	for (const name of scoutNames) {
+		const sdir = path.join(scoutRoot, name);
+		const listing = listDirListing(sdir);
+		if (listing && listing.entries.length > 0)
+			artifactLines.push(`- \`${sdir}\` (scout copy): ${formatDirListing(listing)}`);
+	}
+	if (artifactLines.length === 0) lines.push("None.");
+	else {
+		lines.push(...artifactLines);
+		lines.push("Durable worker output under the plan dir (outside the repo — NOT part of `cumulative.diff`); listing only, contents not read.");
 	}
 	lines.push("");
 	lines.push("## Plan commits (git log --stat)");

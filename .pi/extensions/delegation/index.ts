@@ -24,9 +24,13 @@ import { loadConfig, renderProfileTable, resolveEffectiveBudget } from "./config
 import {
 	addTask,
 	atomicWrite,
+	artifactDir,
+	artifactsDir,
 	completePlan,
 	createPlan,
 	ensureTaskDir,
+	formatDirListing,
+	listDirListing,
 	listRecoverablePlans,
 	loadPlan,
 	nextTaskId,
@@ -856,6 +860,43 @@ export function writeCumulativeArtifacts(plan: Plan, task: Task, cfg: Delegation
 	return diffPath;
 }
 
+// ---------------------------------------------------------------- scout → active-plan artifact copy
+
+/**
+ * Copy a scout's report into the ACTIVE plan's artifact dir (§7.4): the scratch plan
+ * is terminal and absent from `plan_status`/the recovery scan, so without this copy a
+ * scout's findings are reachable only through an unrelated timestamped dir. Lives
+ * beside the per-task dirs as `artifacts/scout-<n>-<slug>/`. Pure convenience —
+ * wrapped in try/catch by the caller, exactly like `writeCumulativeArtifacts`, so a
+ * copy failure can never fail a scout.
+ */
+function copyScoutReportToActivePlan(activePlanId: string, reportSrc: string | undefined, title: string): string | null {
+	if (!reportSrc || !fs.existsSync(reportSrc)) return null;
+	const root = artifactsDir(activePlanId);
+	let existing: string[] = [];
+	try {
+		existing = fs.readdirSync(root).filter((n) => n.startsWith("scout-"));
+	} catch {
+		/* no artifacts dir yet */
+	}
+	const slug =
+		title
+			.replace(/[^A-Za-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.slice(0, 40)
+			.replace(/-+$/, "") || "scout";
+	const dir = path.join(root, `scout-${existing.length + 1}-${slug}`);
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	try {
+		fs.chmodSync(dir, 0o700); // explicit: mkdir's mode is umask-masked
+	} catch {
+		/* best-effort */
+	}
+	const dst = path.join(dir, "report.md");
+	fs.copyFileSync(reportSrc, dst);
+	return dst;
+}
+
 // ---------------------------------------------------------------- conductor result text
 
 function nextStepNudge(plan: Plan): string {
@@ -931,6 +972,14 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	// the plan-wide delta the next (verification) task should read instead of re-deriving it
 	if (fs.existsSync(path.join(planDir(plan.id), "cumulative.diff"))) {
 		lines.push(`cumulative diff of the plan so far: ${path.join(planDir(plan.id), "cumulative.diff")} (+ cumulative.stat.txt)`);
+	}
+	// what the worker left in its durable artifact dir (§7.4). Directory LISTING only —
+	// the engine never reads artifact bytes. Silent when empty (the common case).
+	{
+		const adir = artifactDir(plan.id, t.id);
+		const listing = listDirListing(adir);
+		if (listing && listing.entries.length > 0)
+			lines.push(`artifacts: ${adir} — ${formatDirListing(listing)} (durable; listing only, contents not read)`);
 	}
 	if (t.reportPath) lines.push(`report: ${t.reportPath}`);
 	// resume hint only when the resume guard (IS_RESUMABLE_TASK) will accept it —
@@ -1616,7 +1665,9 @@ function registerTools(pi: ExtensionAPI): void {
 									? path.resolve(plan.repo, plan.review.file)
 									: undefined;
 							const prior = plan.tasks.filter((t) => t.status === "done" && t.reportPath).slice(-5).map((t) => t.reportPath as string);
-							return { planDocPath, priorReportPaths: prior.length > 0 ? prior : undefined };
+							// absolute artifact dir so the worker has a DURABLE place to put
+							// output a later task must read (DESIGN.md §7.4; /tmp is not durable)
+							return { planDocPath, priorReportPaths: prior.length > 0 ? prior : undefined, artifactDir: artifactDir(plan.id, taskId) };
 						})()
 					: undefined,
 			});
@@ -2093,6 +2144,23 @@ function registerTools(pi: ExtensionAPI): void {
 				// it must never surface in the recovery scan (listRecoverablePlans)
 				const firstBullet = doneTask.digest?.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 				completePlan(plan, `Scout [${doneTask.status}] ${doneTask.title} — ${firstBullet ?? "(no digest)"}`);
+				// when a plan is active for this session, its artifacts dir gets a copy (§7.4):
+				// the scratch plan is terminal and invisible, so the copy is what makes the
+				// scout's findings reachable by plan. Best-effort — never fails the scout.
+				let scoutCopyPath: string | null = null;
+				let scoutCopyPlanId: string | null = null;
+				try {
+					const active = getActivePlan();
+					if (active) {
+						const copy = copyScoutReportToActivePlan(active.id, doneTask.reportPath, doneTask.title);
+						if (copy) {
+							scoutCopyPath = copy;
+							scoutCopyPlanId = active.id;
+						}
+					}
+				} catch {
+					/* the copy is a convenience; a failure must not fail the scout */
+				}
 				return {
 					content: [
 						{
@@ -2101,11 +2169,14 @@ function registerTools(pi: ExtensionAPI): void {
 								`scout ${doneTask.id} [${doneTask.status}${doneTask.failureReason ? `: ${doneTask.failureReason}` : ""}] ${doneTask.title}`,
 								doneTask.digest ? `digest:\n${doneTask.digest.trim()}` : "digest: (none)",
 								`report: ${doneTask.reportPath}`,
+								scoutCopyPath ? `artifact copy (active plan ${scoutCopyPlanId}): ${scoutCopyPath}` : null,
 								`turns ${doneTask.turns ?? 0} · ctx peak ${doneTask.peakContextTokens ?? 0}`,
-							].join("\n"),
+							]
+								.filter(Boolean)
+								.join("\n"),
 						},
 					],
-					details: { status: doneTask.status, reportPath: doneTask.reportPath, scratchPlan: plan.id },
+					details: { status: doneTask.status, reportPath: doneTask.reportPath, scratchPlan: plan.id, artifactCopy: scoutCopyPath ?? undefined },
 				};
 			} finally {
 				runningPlans.delete(plan.id);

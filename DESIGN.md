@@ -101,6 +101,8 @@ the three things this extension is.
           plan.json            goal, repo, outlook, task log (atomic writes)
           tasks/t<n>/report.md worker report (≤8KB, `### Digest` first)
           tasks/t<n>/session.jsonl   worker's pi session (resume-in-place)
+          artifacts/<tN>/      durable non-report output (what a later task reads)
+          artifacts/scout-<n>-<slug>/  scout reports copied into the active plan
           final-report.md    written by complete_plan
 ```
 
@@ -351,6 +353,11 @@ Worker model/thinking per task is resolved at dispatch time (`dispatch_task` par
 profile → config → conductor; §8.1/§11) from the config's `profiles`/`defaultProfile`
 (§11).
 
+Alongside `plan.json` the plan dir holds: `plan.md` (the worker-facing mirror, §5.5),
+`cumulative.diff` + `cumulative.stat.txt` (§7.4), `tasks/<tN>/{report.md,session.jsonl}`
+(§6.3), `artifacts/<tN>/` and `artifacts/scout-<n>-<slug>/` (§7.4), and
+`final-report.md` (written by `complete_plan`, which includes an `## Artifacts` section).
+
 ### 6.2 Worker report format (mandated by the mission template, §7.3)
 
 ```markdown
@@ -552,6 +559,31 @@ criteria, because the conductor is the only place that context exists.
 
 The operator-facing half of this (mission templates, sizing, the resume-vs-re-run rule)
 is in **`CONDUCTING.md`**.
+
+**The `artifacts/` directory (per plan, per task).** `~/.pi/plans/<id>/artifacts/<tN>/`
+is the durable home for worker output that is *not* a report — findings files, rulings,
+harnesses, generated data (`artifactsDir()` / `artifactDir()` in `plan-store.ts`). The dir
+is created with the task dir by `ensureTaskDir` (same 0700 pattern), and its absolute path
+is printed in every mission's `PLAN OF RECORD` block so the worker has a named durable
+place; the `WORKER_REQUIREMENTS` bullet that used to send temp files to `/tmp` now splits
+the two cases — durable output in the artifact dir, throwaway scratch alone in `/tmp` —
+because `/tmp` is not durable (a real 19-task run lost an invented `/tmp/<audit>/`
+directory to a reboot while its 1.5 KB digest survived: durability inverted).
+Discovery is cheap and read-only: after each task the dispatch result lists that task's
+artifact dir (name + byte size, depth-1, ≤20 entries plus a `… N more` marker) *only when
+it is non-empty*, and `final-report.md` gains an `## Artifacts` section covering the
+non-empty task dirs plus the scout copies. The engine lists entries and `stat`s their
+sizes; it never reads artifact bytes, so no new trust surface appears
+(`verifyTaskFilePath` stays scoped to report/session paths). `dispatch_scout`, when a plan
+is active for the session, copies the scout's `report.md` into
+`artifacts/scout-<n>-<slug>/` and prints that path beside the scratch one — a scout's
+findings stay reachable through the plan even though its scratch plan stays terminal and
+invisible to `plan_status` and the recovery scan (§8.1). Costs, stated: artifacts live
+under `$HOME` and are never garbage-collected (same policy as reports —
+`rm -rf ~/.pi/plans/<id>`), so writing is uncapped while only *listing* is; and they are
+outside the repo, therefore never part of `cumulative.diff` (the final report says so).
+A *read-only audit whose result is a deliverable of the plan* is still better as a real
+task — it then gets a `tN`, a `verifies` slot, and a digest.
 
 ### 7.5 Mid-task steering (`steer_worker` + the `/plan` live-view composer)
 

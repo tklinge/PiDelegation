@@ -4013,6 +4013,144 @@ section("cumulative-and-verify");
 	fs.rmSync(cRepo, { recursive: true, force: true });
 }
 
+// ---------------------------------------------- artifacts dir (durable worker output)
+section("plan-artifacts");
+{
+	const workerModA = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+	const planStoreA = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const promptsA = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "prompts.ts"));
+	const realWorkerA = workerModA.runWorker;
+	const usageA = { input: 100, output: 40, cacheRead: 0, cacheWrite: 0 };
+	const okA = (text) => ({
+		exitCode: 0,
+		finalText: `### Digest\n- ${text}\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone`,
+		turns: 2,
+		usage: usageA,
+		peakContextTokens: 3000,
+		failureReason: null,
+		stderrTail: "",
+	});
+	const aRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-art-"));
+	fs.mkdirSync(path.join(aRepo, ".pi"), { recursive: true });
+	fs.writeFileSync(path.join(aRepo, ".pi", "delegation.json"), JSON.stringify({ reviewGate: "off" }));
+	const aCtx = {
+		...fakeCtx,
+		cwd: aRepo,
+		sessionManager: { getSessionFile: () => path.join(tmpHome, "sessions", "art-session.jsonl"), buildContextEntries: () => [] },
+	};
+	for (const h of eventHandlers.session_start ?? []) await h({}, aCtx);
+	try {
+		// WORKER_REQUIREMENTS: /tmp must no longer be the only place a temp file may go
+		const reqLine = promptsA.WORKER_REQUIREMENTS.find((l) => l.includes("/tmp")) ?? "";
+		check(
+			"requirements-distinguish-durable-from-scratch",
+			/artifact/i.test(reqLine) && /durable/i.test(reqLine) && !/\(temp files go in \/tmp\)/.test(reqLine),
+			reqLine.slice(0, 160),
+		);
+		// single source still holds: the same bullet is in the system protocol AND the mission
+		const reqText = promptsA.WORKER_REQUIREMENTS.join("\n");
+		check(
+			"requirements-artifact-line-single-sourced",
+			promptsA.workerProtocol({ contextBudgetTokens: 131072, reportCapBytes: 8192 }).includes(reqText) && promptsA.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m" }).includes(reqText),
+			"both renderings must carry the bullet verbatim",
+		);
+		// buildMissionPrompt renders the artifact dir when the caller supplies one, and
+		// omitting it stays valid (back-compat for callers/tests that pass no such field)
+		const withAdir = promptsA.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", planContext: { planDocPath: "/p/plan.md", artifactDir: "/home/x/.pi/plans/p1/artifacts/t1" } });
+		const withoutAdir = promptsA.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", planContext: { planDocPath: "/p/plan.md" } });
+		check(
+			"mission-artifact-dir-labelled-durable",
+			withAdir.includes("Artifact dir: /home/x/.pi/plans/p1/artifacts/t1") && /durable/i.test(withAdir.split("Artifact dir:")[1].split("\n")[0]),
+			withAdir.split("\n").find((l) => l.startsWith("Artifact dir:")) ?? "(no artifact-dir line)",
+		);
+		check("mission-artifact-dir-optional", withoutAdir.includes("Plan of record:") && !withoutAdir.includes("Artifact dir:"), "omitting artifactDir must not change the block");
+
+		const aStart = await tools.start_plan.execute("tart1", { goal: "Artifact dir drill", outlook: [{ title: "Writes" }, { title: "Silent" }] }, new AbortController().signal, () => {}, aCtx);
+		const aId = aStart.details.planId;
+		// task 1: the mission names the artifact dir, and the worker writes into it
+		let capturedMission = "";
+		workerModA.runWorker = async (opts) => {
+			capturedMission = opts.missionPrompt ?? "";
+			fs.writeFileSync(path.join(planStoreA.artifactDir(aId, "t1"), "findings.md"), "1234567890\n");
+			return okA("wrote an artifact");
+		};
+		const aRes1 = await tools.dispatch_task.execute("tart1a", { mission: "write a durable finding", title: "Writes" }, new AbortController().signal, () => {}, aCtx);
+		const aText1 = aRes1.content[0].text;
+		const aDir1 = planStoreA.artifactDir(aId, "t1");
+		check("artifact-dir-exists-per-task", fs.existsSync(aDir1) && fs.statSync(aDir1).isDirectory(), aDir1);
+		check(
+			"mission-names-artifact-dir-abs-path",
+			capturedMission.includes(`Artifact dir: ${aDir1}`),
+			capturedMission.split("\n").find((l) => l.startsWith("Artifact dir:")) ?? "(missing)",
+		);
+		check(
+			"dispatch-result-lists-artifact",
+			/^[ \t]*artifacts: /m.test(aText1) && aText1.includes("findings.md") && /findings\.md \(11 B\)/.test(aText1),
+			aText1.split("\n").find((l) => l.startsWith("artifacts:")) ?? "(no artifacts line)",
+		);
+		// task 2 writes NOTHING → the case that must stay silent (no new line, no noise)
+		workerModA.runWorker = async () => okA("wrote nothing");
+		const aRes2 = await tools.dispatch_task.execute("tart1b", { mission: "change nothing", title: "Silent" }, new AbortController().signal, () => {}, aCtx);
+		const aText2 = aRes2.content[0].text;
+		check(
+			"dispatch-result-silent-on-empty-artifacts",
+			fs.existsSync(planStoreA.artifactDir(aId, "t2")) && !/artifacts:/m.test(aText2),
+			aText2.split("\n").filter((l) => l.startsWith("artifacts:")).join(" | ") || "(silent, as intended)",
+		);
+		// a scout with an ACTIVE plan leaves a copy in the plan's artifacts dir
+		workerModA.runWorker = async () => okA("scouted the repo");
+		const aScout = await tools.dispatch_scout.execute("tarts1", { mission: "Audit the repo layout", title: "Layout audit: repo" }, new AbortController().signal, () => {}, aCtx);
+		const aScoutText = aScout.content[0].text;
+		const copyRel = path.join("artifacts", "scout-1-Layout-audit-repo");
+		check(
+			"scout-copied-into-active-plan-artifacts",
+			fs.existsSync(path.join(planStoreA.planDir(aId), copyRel, "report.md")) && aScoutText.includes("artifact copy") && aScoutText.includes(copyRel) && /report: .*report\.md/.test(aScoutText),
+			`${aScoutText.split("\n").find((l) => l.startsWith("artifact copy")) ?? "(no copy line)"}`,
+		);
+		// second scout → n increments (and a non-alnum-heavy slug stays inside 40 chars)
+		const aScout2 = await tools.dispatch_scout.execute("tarts2", { mission: "Probe X", title: "!!! weird /// title ??? that is very long indeed" }, new AbortController().signal, () => {}, aCtx);
+		const scoutDirs = fs.readdirSync(path.join(planStoreA.planDir(aId), "artifacts")).filter((n) => n.startsWith("scout-")).sort();
+		check(
+			"scout-copy-numbered-and-slug-capped",
+			scoutDirs.length === 2 && scoutDirs[1].startsWith("scout-2-") && scoutDirs[1].length <= "scout-2-".length + 40 && aScout2.content[0].text.includes(scoutDirs[1]),
+			JSON.stringify(scoutDirs),
+		);
+		// final report: ## Artifacts lists the non-empty task dir + the scout copies
+		const aFinal = planStoreA.buildFinalReport(planStoreA.loadPlan(aId), "artifact drill");
+		const artSection = aFinal.split("## Artifacts")[1]?.split("\n")[1] ?? "";
+		check(
+			"final-report-artifacts-section",
+			aFinal.includes("## Artifacts") && aFinal.includes(`\`${aDir1}\` (t1)`) && aFinal.includes("findings.md") && aFinal.includes("scout-1-Layout-audit-repo") && !aFinal.includes(`\`${planStoreA.artifactDir(aId, "t2")}\` (t2)`),
+			(aFinal.split("## Artifacts")[1] ?? "").slice(0, 200).replace(/\n/g, " | "),
+		);
+		check("final-report-artifacts-says-not-in-diff", /NOT part of `cumulative\.diff`/.test(artSection) || /NOT part of `cumulative\.diff`/.test(aFinal), artSection.slice(0, 120));
+		await tools.complete_plan.execute("tart1c", { summary: "artifact drill" }, new AbortController().signal, () => {}, aCtx);
+		// NO active plan → scout behaves exactly as before: no copy, no copy line
+		const aScout3 = await tools.dispatch_scout.execute("tarts3", { mission: "No plan here", title: "Orphan scout" }, new AbortController().signal, () => {}, aCtx);
+		check(
+			"scout-without-active-plan-unchanged",
+			!aScout3.content[0].text.includes("artifact copy") && aScout3.details.artifactCopy === undefined && /report: .*report\.md/.test(aScout3.content[0].text),
+			aScout3.content[0].text.split("\n").join(" | ").slice(0, 160),
+		);
+		// a plan with nothing durable → "None."
+		const emptyPlan = planStoreA.createPlan("empty artifacts", aRepo, []);
+		const aEmpty = planStoreA.buildFinalReport(emptyPlan, "empty");
+		check("final-report-artifacts-none", /## Artifacts\nNone\./.test(aEmpty), (aEmpty.split("## Artifacts")[1] ?? "").slice(0, 60).replace(/\n/g, " | "));
+		// listing cap: >20 entries → at most 20 named + a `… N more` marker, never contents
+		for (let i = 0; i < 25; i++) fs.writeFileSync(path.join(aDir1, `f${String(i).padStart(2, "0")}.txt`), "x");
+		const listing = planStoreA.listDirListing(aDir1);
+		const listed = planStoreA.formatDirListing(listing);
+		check(
+			"artifact-listing-capped-at-20",
+			listing.total === 26 && listing.entries.length === 20 && /… 6 more$/.test(listed) && !listed.includes("x\n") && !listed.includes("findings"),
+			listed.slice(-60),
+		);
+	} finally {
+		workerModA.runWorker = realWorkerA;
+		fs.rmSync(aRepo, { recursive: true, force: true });
+	}
+}
+
 // -------------------------------------- ergonomics: pre-dispatch drift, version churn
 section("ergonomics-drift-and-version");
 {
