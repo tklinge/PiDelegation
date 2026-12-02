@@ -15,6 +15,8 @@ import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { Plan, Task, Usage, OutlookItem } from "./types.ts";
 import { transcriptLines } from "./transcript.ts";
 import { verifyTaskFilePath } from "./plan-store.ts";
+import { landedSummary } from "./worker.ts";
+import { capToBytes } from "./prompts.ts";
 
 // Minimal structural ctx type: satisfied by both event ctx and tool ctx.
 export interface DelegationUi {
@@ -547,6 +549,15 @@ export interface PlanOverlayOptions {
  */
 const NOTE_DRAFT_MAX = 1500;
 
+/**
+ * Byte cap for the standing-rules block in the `p` Epic view. The engine's own
+ * injection cap is 2048 B (prompts.ts), but the Epic view is a scrolling overview:
+ * a full 2 KB block would push OUTLOOK/TASKS past the fold every time. The cut is
+ * marked (`… [truncated: N bytes removed]`) and the line names where the full text
+ * lives, so the block is an acknowledgement, never a summary pretending to be whole.
+ */
+const EPIC_NOTES_MAX_BYTES = 600;
+
 export class PlanOverlayComponent {
 	private view: OverlayView = "main";
 	private selected = 0;
@@ -1013,6 +1024,10 @@ export class PlanOverlayComponent {
 				const profileTag = t.profile ?? ""; // short profile tag in the meta
 				const hints: string[] = [];
 				if (t.reportPath) hints.push("r:report");
+				// what actually landed, git-derived (§10 tier A) — OMITTED when the task has
+				// no landed record (a pre-numstat plan or a no-git run): absence is not "landed
+				// nothing", which is a different, positive claim.
+				if (t.landed) hints.push(landedSummary(t, true));
 				if (t.verifies) hints.push(`verifies ${t.verifies}`);
 				if (t.resumedBy) hints.push(`→ resumed by ${t.resumedBy}`); // closed-by-resume row (types.ts)
 				if (t.steerings?.length) hints.push(`steered ×${t.steerings.length}`); // mid-task notes (§7.5)
@@ -1150,9 +1165,12 @@ export class PlanOverlayComponent {
 	/**
 	 * the plan-overview "Epic" text, built from the live plan snapshot:
 	 * plan id; FULL goal (wrapped, never truncated); repo; created/updated;
-	 * OUTLOOK (n) — every planned item (compact line via renderOutlookItem +
+	 * STANDING RULES (plan.notes, when set — capped at EPIC_NOTES_MAX_BYTES with the
+	 * engine's own visible truncation marker inside the text); OUTLOOK (n) — every
+	 * planned item (compact line via renderOutlookItem +
 	 * indented `detail`/`mission` continuations for object items);
-	 * TASKS (n) — per-task log lines (id, status, title, profile, ctx, duration,
+	 * TASKS (n) — per-task log lines (id, status, title, profile, ctx, landed line
+	 * (when recorded), duration,
 	 * digest first bullet; ≤3 wrapped lines per task).
 	 */
 	private buildEpicLines(plan: Plan, width: number): string[] {
@@ -1165,6 +1183,17 @@ export class PlanOverlayComponent {
 		lines.push(`created: ${plan.createdAt}`);
 		lines.push(`updated: ${plan.updatedAt}`);
 		lines.push("");
+		// standing rules (types.ts `notes`): plan-lifetime constraints every later
+		// mission carries — an operator who cannot see them is an operator who will
+		// contradict them. Capped with a visible marker; absent when unset (not "none").
+		if (plan.notes?.trim()) {
+			const n = plan.notes.trim();
+			const [capped, removed] = capToBytes(n, EPIC_NOTES_MAX_BYTES);
+			lines.push(`STANDING RULES (plan-lifetime — carried into every later mission, above its MISSION; ${Buffer.byteLength(n, "utf8")} B on disk, set with set_plan_notes)`);
+			if (removed > 0) lines.push(`     — shown capped at ${EPIC_NOTES_MAX_BYTES} B; the engine's own injection cut is marked inside the text below (full text: plan_status / plan.json \`notes\`)`);
+			lines.push(...wrap(capped, "  | "));
+			lines.push("");
+		}
 		lines.push(`OUTLOOK (${plan.outlook.length}):`);
 		if (plan.outlook.length === 0) lines.push("  (empty)");
 		plan.outlook.forEach((item, i) => {
@@ -1190,6 +1219,9 @@ export class PlanOverlayComponent {
 			const meta = [
 				t.profile ? `profile ${t.profile}` : null,
 				t.peakContextTokens ? `ctx ${formatTokensK(t.peakContextTokens)}` : null,
+				// git-derived landed line (worker.ts landedSummary); omitted when the task
+				// has no landed record — absence ≠ "landed nothing"
+				t.landed ? landedSummary(t, true) : null,
 				t.verifies ? `verifies ${t.verifies}` : null,
 				verifiedByEpic.get(t.id)?.length ? `verified by ${verifiedByEpic.get(t.id)?.join(", ")}` : null,
 				// whose words changed this task mid-flight (§7.5)

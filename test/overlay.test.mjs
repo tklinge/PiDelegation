@@ -649,6 +649,89 @@ function mkOverlayWithSink(snap, steerRunning) {
 	return { ov, out: () => ov.render(COLS), doneCalls: () => doneCalls };
 }
 
+// ---------------------------------------------------------------- 12. landed line + standing rules
+section("12. landed-line-and-standing-rules");
+{
+	// A task WITH a landed record renders the compact git-derived line — in the
+	// main task row AND the `p` Epic task log.
+	const landedTask = {
+		id: "t1",
+		title: "landed task",
+		status: "done",
+		landed: { added: 41, deleted: 3, files: 2 },
+	};
+	const lp = { ...plan, notes: undefined, tasks: [landedTask] };
+	const h = mkOverlay({ plan: lp, recoverable: [], running: null, liveLines: [] });
+	const main = h.out();
+	const row = main.find((l) => l.includes("t1")) ?? "(no t1 line)";
+	check("main-row-renders-compact-landed", row.includes("landed +41 \u22123 in 2 files"), row);
+	h.ov.handleInput("p");
+	const epic = collectPages(h.ov, COLS);
+	check("epic-renders-compact-landed", epic.some((l) => l.includes("t1") && l.includes("landed +41 \u22123 in 2 files")), epic.filter((l) => l.includes("t1")).join(" | "));
+	h.ov.dispose();
+
+	// The honesty/back-compat assertion: a plan.json predating `landed` (field
+	// ABSENT) renders NO landed text anywhere — absence is not "landed nothing".
+	const preLanded = { ...plan, notes: undefined, tasks: [{ id: "t2", title: "legacy record", status: "done" }] };
+	const h2 = mkOverlay({ plan: preLanded, recoverable: [], running: null, liveLines: [] });
+	const main2 = h2.out();
+	check("no-landed-field-renders-no-landed-text-main", !main2.some((l) => l.includes("landed")), main2.find((l) => l.includes("t2")) ?? "(no t2 line)");
+	h2.ov.handleInput("p");
+	const epic2 = collectPages(h2.ov, COLS);
+	check("no-landed-field-renders-no-landed-text-epic", !epic2.some((l) => l.includes("landed")), epic2.filter((l) => l.includes("t2")).join(" | "));
+	h2.ov.dispose();
+
+	// files === 0 (with git, measured) is the POSITIVE "landed nothing" claim —
+	// a different statement from the absent field above, and it must render.
+	const zeroTask = { ...plan, notes: undefined, tasks: [{ id: "t3", title: "zero task", status: "done", landed: { added: 0, deleted: 0, files: 0 } }] };
+	const h3 = mkOverlay({ plan: zeroTask, recoverable: [], running: null, liveLines: [] });
+	check("zero-files-renders-landed-nothing", (h3.out().find((l) => l.includes("t3")) ?? "").includes("landed nothing"), h3.out().find((l) => l.includes("t3")) ?? "(no t3 line)");
+	h3.ov.dispose();
+
+	// a landed record carrying unattributable paths says so (never silently sums
+	// them). Checked in the Epic view: the row's 80-col meta budget clips the long
+	// disclosure (the row drop order, documented §9.2), while the epic line carries
+	// the landed summary early enough that the disclosure survives the width clip.
+	// The engine's whole-string form is covered in tools.test.mjs (landedSummary).
+	const dirtyTask = { ...plan, notes: undefined, tasks: [{ id: "t4", title: "dirty", status: "done", landed: { added: 5, deleted: 0, files: 1, unattributable: ["x.ts"] } }] };
+	const h4 = mkOverlay({ plan: dirtyTask, recoverable: [], running: null, liveLines: [] });
+	h4.ov.handleInput("p");
+	check("unattributable-disclosed-in-epic", collectPages(h4.ov, COLS).some((l) => l.includes("landed +5 \u22120 in 1 file") && l.includes("unattributable")), "(no disclosure)");
+	h4.ov.dispose();
+
+	// -- standing rules (Plan.notes) in the `p` Epic view ------------------
+	// unset → no STANDING RULES section at all (a plan without rules must look
+	// exactly as before), and no landed text either on this fixture
+	const noNotes = { ...plan, notes: undefined, tasks: [] };
+	const h5 = mkOverlay({ plan: noNotes, recoverable: [], running: null, liveLines: [] });
+	h5.ov.handleInput("p");
+	check("no-notes-renders-no-standing-rules", !collectPages(h5.ov, COLS).some((l) => l.includes("STANDING RULES")), "(section present without notes)");
+	h5.ov.dispose();
+
+	// set → labeled, plan-lifetime wording, text visible
+	const shortNotes = "Locate by text, never by line number.\nKill what you spawn before reporting.";
+	const withNotes = { ...plan, notes: shortNotes, tasks: [] };
+	const h6 = mkOverlay({ plan: withNotes, recoverable: [], running: null, liveLines: [] });
+	h6.ov.handleInput("p");
+	const epic6 = collectPages(h6.ov, COLS);
+	check("standing-rules-section-labeled", epic6.some((l) => l.includes("STANDING RULES") && l.includes("plan-lifetime")), epic6.find((l) => l.includes("STANDING RULES")) ?? "(no header)");
+	check("standing-rules-text-visible", epic6.some((l) => l.includes("Locate by text, never by line number.")), "");
+	check("standing-rules-short-text-not-truncated", !epic6.some((l) => l.includes("truncated")), "");
+	h6.ov.dispose();
+
+	// over the display cap → visible truncation marker (the engine's own
+	// capToBytes marker), and the tail survives (middle-out: the last rule stays)
+	const manyRules = Array.from({ length: 40 }, (_, i) => `Rule ${String(i).padStart(2, "0")}: always verify the gate before reporting.`).join("\n");
+	const longNotes = { ...plan, notes: manyRules, tasks: [] };
+	const h7 = mkOverlay({ plan: longNotes, recoverable: [], running: null, liveLines: [] });
+	h7.ov.handleInput("p");
+	const epic7 = collectPages(h7.ov, COLS);
+	check("standing-rules-truncation-marked", epic7.some((l) => l.includes("truncated") && l.includes("bytes removed")), epic7.filter((l) => l.includes("truncated")).join(" | ") || "(no marker)");
+	check("standing-rules-truncated-block-caps-shown", epic7.some((l) => l.includes("shown capped at 600 B")), "");
+	check("standing-rules-tail-survives-the-cut", epic7.some((l) => l.includes("Rule 39:")), "");
+	h7.ov.dispose();
+}
+
 fs.rmSync(dir, { recursive: true, force: true });
 fs.rmSync(tmpHome, { recursive: true, force: true });
 const failures = check.failures;

@@ -405,3 +405,21 @@ follow-up. Each entry names the failure the run actually paid for.
   repo B was copied into a plan belonging to repo A; the copy now requires the realpath match and
   says so in the result text when it skips, because the recent-scouts list, the artifacts listing
   and `final-report.md` must agree about which plan a scout belongs to (§7.4).
+- **Two facts the engine knew, the overlay did not show.** The `/plan` overlay is what a
+  human actually reads during a run, and it had no place for either of them. `Task.landed`
+  (git-derived, §10) reached the dispatch result, `plan_status` and `final-report.md` but not
+  a single overlay line, so the operator's own view of a finished task still said only
+  turns and ctx; and `Plan.notes` standing rules (§8.1 `set_plan_notes`) were injected into
+  every mission, echoed by `plan_status`, printed in the final report — and visible nowhere
+  the operator would look, which is a rule they will contradict. The compact landed form
+  (`landed +41 −3 in 2 files`, the same `landedSummary(t, true)` the tool result uses — no
+  second renderer) now rides the main task row **and** the `p` Epic task log; the Epic line is
+  the canonical one, because it carries the whole disclosure (`+ 1 file unattributable: dirty
+  at task start`) that an 80-column row clips under the existing meta drop order. The honest
+  half is the **absence**: a `plan.json` predating the field, or a no-git run, renders no
+  landed text anywhere — `landed nothing` is the measured-zero form and a different claim
+  (§9.2, `test/overlay.test.mjs` §12). Standing rules render in the `p` Epic view under a
+  `STANDING RULES (plan-lifetime — carried into every later mission…)` header, capped at 600 B
+  with a `shown capped at 600 B` line and the engine's own middle-out marker inside the text
+  (the last rule survives the cut), and **absent entirely when `notes` is unset**. No new key,
+  no new modal, no engine change — rendering only.

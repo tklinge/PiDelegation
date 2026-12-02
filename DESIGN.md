@@ -847,7 +847,11 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
 ### 9.2 `/plan` overlay (custom TUI, read-only; `ctx.ui.custom`, TUI mode only)
 
 - **Tasks pane:** `id · status icon (✓ ✗ ⏳ ↷⌀) · title · peak ctx · duration · profile
-  tag`; when a line overflows the width, meta fields are dropped in the order
+  tag`, plus a compact `landed +N −M in K files` hint when the task carries a
+  `landed` record (`Task.landed`, §10) — a task whose `plan.json` predates the field (or
+  ran with no git) shows **no landed text at all**: absence is not `landed nothing`,
+  which is the positive zero-count form and a different claim.
+  When a line overflows the width, meta fields are dropped in the order
   hints → duration → ctx — the **profile tag is retained preferentially**.
 - **Outlook pane:** planned tasks — bare strings render as-is, object items render
   compact as `[profile] title` (brackets only when a profile is set); stale-marked if
@@ -857,9 +861,16 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   actually told to do). Both pagers **word-wrap at the terminal
   width** — long lines are wrapped, never clipped.
 - **Plan "Epic" view:** `p` → read-only pager of the whole plan: id, full goal
-  (wrapped, never truncated), repo, created/updated, every outlook item (compact line
+  (wrapped, never truncated), repo, created/updated, a `STANDING RULES` block when
+  `Plan.notes` is set (§8.1 `set_plan_notes`) — labeled plan-lifetime, capped at 600 B
+  with a `shown capped at 600 B` line above the text and the engine's own
+  `capToBytes` middle-out marker inside it (the tail, i.e. the last rule, survives), and
+  absent entirely when the plan has no notes; then every outlook item (compact line
   + `detail:`/`mission:` continuations for object items), then the executed task log
-  (status, profile, ctx, duration, digest first bullet).
+  (status, profile, ctx, landed line when recorded, duration, digest first bullet).
+  This is the overlay's canonical landed view: the Epic line has room for the full
+  disclosure (`… (+ 1 file unattributable: dirty at task start)`), which an 80-column
+  task row clips per the drop order above.
 - **Goal view:** `g` → read-only pager of the full goal text, never truncated.
 - **Live view:** `l` while a task runs → less-like, read-only pager over the
   running task's **full session transcript** (`~/.pi/plans/<id>/tasks/<t>/
