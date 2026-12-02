@@ -121,7 +121,13 @@ dispatch_task(
 ```
 
 The plan's `cumulative.diff` is the whole plan's working-tree delta vs where the plan
-started, rewritten after every task (`DESIGN.md §7.4`); `verifies="t7"` records the
+started, rewritten after every task (`DESIGN.md §7.4`) — but it is **capped** (middle-out,
+1 MiB default), so if `cumulative.stat.txt` says `CAPPED`/`TRUNCATED` the artifact is NOT
+the whole delta: verify against `git diff <baseline>` directly (the baseline sha is the
+stat file's `baseline:` line). The stat file's covered-paths list names which changed
+paths the cut removed — but if that list cannot tell you which files are missing (it is
+itself capped, or a path says `yes (header present)` and you need its full body), do the
+`git diff` regardless. `verifies="t7"` records the
 relationship so `/plan`, `plan_status` and `final-report.md` show "t7 … verified by t9".
 Nothing in the engine enforces "do not fix" — say it in the mission, and give the verifier
 a mission whose success condition is a *judgement*, not an edit. If the verifier reports

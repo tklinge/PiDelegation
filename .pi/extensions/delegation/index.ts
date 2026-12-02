@@ -26,7 +26,7 @@ import {
 	approvedDocPath,
 	atomicWrite,
 	artifactDir,
-	artifactsDir,
+	ensureArtifactsDir,
 	completePlan,
 	createPlan,
 	ensureTaskDir,
@@ -67,7 +67,7 @@ import {
 } from "./review.ts";
 import type { DocDriftShape } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
-import { buildMissionPrompt, capToBytes, workerProtocol } from "./prompts.ts";
+import { buildMissionPrompt, capToBytes, workerProtocol, STANDING_RULES_INJECT_MAX_BYTES } from "./prompts.ts";
 import { capDiffstat, changedFilesSummary, cumulativeState, extractReport, gitStatusBlock, landedFromDelta, landedSummary, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
 import type { WorkerResult } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
@@ -938,7 +938,14 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
  * Returns the diff path, or null when there is nothing to write (no baseline, repo is
  * not git, or `gitRecord: false`). Callers wrap it in try/catch: an artifact is a
  * convenience and must never fail a dispatch.
+ *
+ * When the diff is capped, `cumulative.stat.txt` also lists every changed path with a
+ * covered/not-covered marker (capped at `CUMULATIVE_COVERED_LIST_CAP` paths) — a reader
+ * must be able to tell WHICH files the elision ate, or a half-delta artifact reads as
+ * complete.
  */
+const CUMULATIVE_COVERED_LIST_CAP = 200;
+
 export function writeCumulativeArtifacts(plan: Plan, task: Task, cfg: DelegationConfig): string | null {
 	if (!cfg.gitRecord) return null;
 	const base = plan.tasks.find((t) => t.preSha)?.preSha ?? task.preSha;
@@ -948,12 +955,25 @@ export function writeCumulativeArtifacts(plan: Plan, task: Task, cfg: Delegation
 	const diffPath = path.join(planDir(plan.id), "cumulative.diff");
 	const statPath = path.join(planDir(plan.id), "cumulative.stat.txt");
 	const diffBytes = Buffer.byteLength(st.diff, "utf8");
+	// When the diff was capped, name the paths the elision may have eaten. `covered: yes`
+	// means the path's diff header/section start survives IN the capped file — the cut can
+	// still fall inside a covered path's body (middle-out elides the middle of the whole
+	// diff, not per-file), so `yes` is a floor, not a promise. A path whose header fell into
+	// the cut region is `no` — that part of the delta is provably NOT in the artifact.
+	let coveredSection = "";
+	if (st.truncated && st.files.length > 0) {
+		const shown = st.files.slice(0, CUMULATIVE_COVERED_LIST_CAP);
+		const lines = shown.map((p) => `- ${p} — covered by cumulative.diff: ${st.diff.includes(` b/${p}`) ? "yes (header present; the cut may still fall inside)" : "NO — not in the artifact, verify against the git diff below"}`);
+		if (st.files.length > shown.length) lines.push(`… (+${st.files.length - shown.length} more paths not listed — verify against the git diff below)`);
+		coveredSection = `\n## TRUNCATED: every changed path, covered by cumulative.diff (cap ${cfg.cumulativeDiffCapBytes} B, ${st.removedBytes} B elided middle-out; list capped at ${CUMULATIVE_COVERED_LIST_CAP} paths)\n${lines.join("\n")}\nWhen anything says NO — or the list is capped, or in doubt — verify against \`git diff ${base}\` directly.\n`;
+	}
 	const stat = [
 		"# cumulative working-tree state vs the plan's baseline",
 		`plan: ${plan.id}`,
 		`baseline: ${base} (HEAD at the first task's start)`,
 		`generated: ${new Date().toISOString()} after task: ${task.id}`,
-		`diff: cumulative.diff (${diffBytes} bytes${st.truncated ? ` — CAPPED middle-out at ${cfg.cumulativeDiffCapBytes}: ${st.removedBytes} bytes elided; read the files for the cut region` : ", complete"})`,
+		`diff: cumulative.diff (${diffBytes} bytes${st.truncated ? ` — CAPPED middle-out at ${cfg.cumulativeDiffCapBytes}: ${st.removedBytes} bytes elided; the covered-paths section below names what the cut removed; read the files for the cut region` : ", complete"})`,
+		...(coveredSection ? [coveredSection] : []),
 		"",
 		`## git diff --stat ${base}`,
 		st.stat || "(no tracked changes)",
@@ -1018,38 +1038,63 @@ function recentScoutReports(repo: string): { id: string; status: string; reportP
 }
 
 /**
- * Copy a scout's report into the ACTIVE plan's artifact dir (§7.4): the scratch plan
+ * Copy a scout's durable output into the ACTIVE plan's artifact dir (§7.4): the scratch plan
  * is terminal and absent from `plan_status`/the recovery scan, so without this copy a
- * scout's findings are reachable only through an unrelated timestamped dir. Lives
- * beside the per-task dirs as `artifacts/scout-<n>-<slug>/`. Pure convenience —
- * wrapped in try/catch by the caller, exactly like `writeCumulativeArtifacts`, so a
- * copy failure can never fail a scout.
+ * scout's findings are reachable only through an unrelated timestamped dir. The copy is the
+ * WHOLE scratch artifact dir (everything the scout wrote there, not just `report.md`) plus
+ * `report.md` itself — the mission tells every worker its artifact dir is durable, and when a
+ * plan is active this copy is what makes that promise true for a scout too. Lands beside the
+ * per-task dirs as `artifacts/scout-<n>-<slug>-<scratch-plan-id>/`: the scratch plan id (a
+ * timestamp, unique per plan) is what makes the name collision-proof where `<n>` alone is
+ * not — a deleted scout dir lets `<n>` repeat, and two scouts in the same second would share
+ * it. Pure convenience — wrapped in try/catch by the caller, exactly like
+ * `writeCumulativeArtifacts`, so a copy failure can never fail a scout.
  *
  * The CALLER must first verify the active plan's repo matches the scout's (realpath) — a scout
  * run in repo B must not be attributed to a plan in repo A, because the recent-scouts list,
  * the artifacts listing and `final-report.md` all have to agree about which plan a scout
  * belongs to. Consistency beats convenience here.
  */
-function copyScoutReportToActivePlan(activePlanId: string, reportSrc: string | undefined, title: string): string | null {
-	if (!reportSrc || !fs.existsSync(reportSrc)) return null;
-	const root = artifactsDir(activePlanId);
+function copyScoutArtifactsToActivePlan(
+	activePlanId: string,
+	scratchPlanId: string,
+	taskId: string,
+	reportSrc: string | undefined,
+	title: string,
+): string | null {
+	const hasReport = !!reportSrc && fs.existsSync(reportSrc);
+	const scratchArt = artifactDir(scratchPlanId, taskId);
+	let hasArtifacts = false;
+	try {
+		hasArtifacts = fs.existsSync(scratchArt) && fs.readdirSync(scratchArt).length > 0;
+	} catch {
+		/* unreadable scratch dir → treat as absent; the report copy can still proceed */
+	}
+	if (!hasReport && !hasArtifacts) return null;
+	const root = ensureArtifactsDir(activePlanId);
 	let existing: string[] = [];
 	try {
 		existing = fs.readdirSync(root).filter((n) => n.startsWith("scout-"));
 	} catch {
-		/* no artifacts dir yet */
+		/* no artifacts dir yet (ensureArtifactsDir just failed best-effort) — start at 1 */
 	}
 	const slug = scoutSlug(title);
-	const dir = path.join(root, `scout-${existing.length + 1}-${slug}`);
+	const dir = path.join(root, `scout-${existing.length + 1}-${slug}-${scratchPlanId}`);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	try {
 		fs.chmodSync(dir, 0o700); // explicit: mkdir's mode is umask-masked
 	} catch {
 		/* best-effort */
 	}
-	const dst = path.join(dir, "report.md");
-	fs.copyFileSync(reportSrc, dst);
-	return dst;
+	if (hasReport) fs.copyFileSync(reportSrc as string, path.join(dir, "report.md"));
+	if (hasArtifacts) {
+		try {
+			fs.cpSync(scratchArt, dir, { recursive: true });
+		} catch {
+			/* best-effort: a partial copy still beats losing the whole scratch dir */
+		}
+	}
+	return dir;
 }
 
 // ---------------------------------------------------------------- conductor result text
@@ -1431,9 +1476,10 @@ function outlookEchoLines(items: Array<string | OutlookItem>): string {
 
 // Standing rules (`Plan.notes`, types.ts): the write-boundary ceiling. Two layers by design —
 // the WRITE rejects above this so the conductor is told to trim while trimming is cheap (the
-// rules still exist only in its context), and the INJECTION caps middle-out at 2048
-// (`prompts.ts buildMissionPrompt`) so a rules blob can never crowd out the mission of a task
-// dispatched later, by a plan that grew its rules one append at a time.
+// rules still exist only in its context), and the INJECTION caps middle-out at
+// STANDING_RULES_INJECT_MAX_BYTES (`prompts.ts`, 2048 — exactly half this) so a rules blob can
+// never crowd out the mission of a task dispatched later, by a plan that grew its rules one
+// append at a time.
 const PLAN_NOTES_MAX_BYTES = 4096;
 // Echo length in the set_plan_notes result — enough to confirm what landed, short of re-reading it.
 const PLAN_NOTES_ECHO_CHARS = 200;
@@ -2155,7 +2201,9 @@ function registerTools(pi: ExtensionAPI): void {
 			if (!saved) savePlan(plan);
 			setPlanWidget(ctx as UiCtx, saved ?? plan, null);
 			const bytes = Buffer.byteLength(notes, "utf8");
-			const overInject = bytes > 2048 ? ` — ⚠ missions carry these capped middle-out at 2048 bytes, so ${bytes - 2048} bytes will fall in the cut: trim.` : "";
+			const overInject = bytes > STANDING_RULES_INJECT_MAX_BYTES
+				? ` — ⚠ missions carry these capped middle-out at ${STANDING_RULES_INJECT_MAX_BYTES} bytes, so ${bytes - STANDING_RULES_INJECT_MAX_BYTES} bytes will fall in the cut: trim.`
+				: "";
 			const echo = Array.from(notes).slice(0, PLAN_NOTES_ECHO_CHARS).join("").replace(/\n/g, " | ") + (Array.from(notes).length > PLAN_NOTES_ECHO_CHARS ? "…" : "");
 			return {
 				content: [{ type: "text", text: `Standing rules ${mode === "append" ? "appended" : "replaced"} (${bytes} bytes)${overInject}:\n${echo}` }],
@@ -2368,12 +2416,12 @@ function registerTools(pi: ExtensionAPI): void {
 				lines.push(`outlook (${plan.outlook.length}): ${plan.outlook.map(renderOutlookItem).join(" · ") || "none"}`);
 				// standing rules (types.ts `notes`): the conductor must be able to see what every
 				// later worker is being told without re-reading plan.json. Byte count first because
-				// the injection cap (2048) is what decides whether the full text reaches a mission.
+				// the injection cap is what decides whether the full text reaches a mission.
 				if (plan.notes?.trim()) {
 					const n = plan.notes.trim();
 					const bytes = Buffer.byteLength(n, "utf8");
-					const [capped] = capToBytes(n, 2048);
-					lines.push(`standing rules: ${bytes} bytes${bytes > 2048 ? " (⚠ injected copy is capped middle-out at 2048 — trim)" : ""} — set with set_plan_notes; in every later mission, above MISSION`);
+					const [capped] = capToBytes(n, STANDING_RULES_INJECT_MAX_BYTES);
+					lines.push(`standing rules: ${bytes} bytes${bytes > STANDING_RULES_INJECT_MAX_BYTES ? ` (⚠ injected copy is capped middle-out at ${STANDING_RULES_INJECT_MAX_BYTES} — trim)` : ""} — set with set_plan_notes; in every later mission, above MISSION`);
 					lines.push(...capped.split("\n").map((l) => `  | ${l}`));
 				}
 				// the outlook↔tN bridge, printed rather than held in the conductor's head (skipped
@@ -2455,17 +2503,18 @@ function registerTools(pi: ExtensionAPI): void {
 			// active plan owns them, so a scout running under a plan inherits them (they are
 			// repo-execution constraints — how to locate an edit, what to tear down — and a scout
 			// works in that repo with those same tools) while a scout with no active plan is composed
-			// exactly as before.
+			// without them. Composed HERE, always: the `executeTask` default prompt carries no
+			// planContext, and the requirement text names "the ARTIFACT DIR named in the mission" —
+			// a scout must actually be given that dir, because it is the dir the copy-back collects.
 			const scoutPlan = getActivePlan();
-			const scoutMissionPrompt = scoutPlan?.notes?.trim()
-				? buildMissionPrompt({
-						taskId,
-						title: task.title,
-						mission: params.mission,
-						reportCapBytes: cfg.reportCapBytes,
-						standingRules: scoutPlan.notes,
-						})
-					: undefined;
+			const scoutMissionPrompt = buildMissionPrompt({
+				taskId,
+				title: task.title,
+				mission: params.mission,
+				reportCapBytes: cfg.reportCapBytes,
+				standingRules: scoutPlan?.notes?.trim() ? scoutPlan.notes : undefined,
+				planContext: cfg.planDocPointer ? { artifactDir: artifactDir(plan.id, taskId) } : undefined,
+			});
 			// Operator surface (PROPOSAL §9): a scout used to be invisible — no widget line, no
 			// notification, nothing while it burned the same inference server a gated plan waited
 			// behind. Same affordance as dispatch_task, prefixed "scout" so a reader never mistakes
@@ -2509,8 +2558,9 @@ function registerTools(pi: ExtensionAPI): void {
 				const firstBullet = doneTask.digest?.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
 				completePlan(plan, `Scout [${doneTask.status}] ${doneTask.title} — ${firstBullet ?? "(no digest)"}`);
 				// when a plan is active for this session AND belongs to this scout's repo, its
-				// artifacts dir gets a copy (§7.4): the scratch plan is terminal and invisible, so
-				// the copy is what makes the scout's findings reachable by plan. The repo check is
+				// artifacts dir gets a copy of the scout's WHOLE durable output — report plus scratch
+				// artifact dir (§7.4): the scratch plan is terminal and invisible, so the copy is what
+				// makes the scout's findings reachable by plan. The repo check is
 				// not politeness — a scout run in repo B attributed to a plan in repo A makes the
 				// artifacts listing, the recent-scouts block and final-report.md disagree. When it
 				// does not match the copy is skipped and the result says so. Best-effort otherwise:
@@ -2521,7 +2571,7 @@ function registerTools(pi: ExtensionAPI): void {
 				try {
 					const active = getActivePlan();
 					if (active && sameRepo(active.repo, repo)) {
-						const copy = copyScoutReportToActivePlan(active.id, doneTask.reportPath, doneTask.title);
+						const copy = copyScoutArtifactsToActivePlan(active.id, plan.id, doneTask.id, doneTask.reportPath, doneTask.title);
 						if (copy) {
 							scoutCopyPath = copy;
 							scoutCopyPlanId = active.id;
@@ -2547,7 +2597,7 @@ function registerTools(pi: ExtensionAPI): void {
 								`scout ${doneTask.id} [${doneTask.status}${doneTask.failureReason ? `: ${doneTask.failureReason}` : ""}] ${doneTask.title}`,
 								doneTask.digest ? `digest:\n${doneTask.digest.trim()}` : "digest: (none)",
 								`report: ${doneTask.reportPath}`,
-								scoutCopyPath ? `artifact copy (active plan ${scoutCopyPlanId}): ${scoutCopyPath}` : null,
+								scoutCopyPath ? `artifact copy (dir, active plan ${scoutCopyPlanId}): ${scoutCopyPath}` : null,
 								scoutCopySkippedRepo ? `no artifact copy (active plan ${scoutCopySkippedRepo} belongs to a different repo than this scout's cwd)` : null,
 								`turns ${doneTask.turns ?? 0} · ctx peak ${doneTask.peakContextTokens ?? 0}`,
 							]

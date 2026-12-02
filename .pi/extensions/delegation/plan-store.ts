@@ -73,7 +73,8 @@ export function approvedDocPath(planId: string): string {
  * The plan's durable ARTIFACT directory (`DESIGN.md` §7.4): worker output that is
  * not a report (findings files, harnesses, generated data) — outside the repo, so
  * never in `cumulative.diff`, and durable (unlike `/tmp`). Per-task subdir: `artifactDir()`.
- * Scout copies land as `artifacts/scout-<n>-<slug>/` (no task id — a scout is not a task).
+ * Scout copies land as `artifacts/scout-<n>-<slug>-<scratch-plan-id>/` (no task id — a scout
+ * is not a task; the plan-id suffix is what makes the name collision-proof, §7.4).
  */
 export function artifactsDir(planId: string): string {
 	return path.join(planDir(planId), "artifacts");
@@ -81,6 +82,24 @@ export function artifactsDir(planId: string): string {
 
 export function artifactDir(planId: string, taskId: string): string {
 	return path.join(artifactsDir(planId), taskId);
+}
+
+/**
+ * Create the plan's `artifacts/` PARENT dir with the same 0700 treatment as its
+ * per-task subdirs (`ensureTaskDir`): mkdir's mode is umask-masked and recursive
+ * creation leaves intermediate dirs at the ambient default (0775 observed), so chmod
+ * explicitly, best-effort. Called from `ensureTaskDir` and the scout-copy path so no
+ * creator of an artifact dir can land a 0775 parent by accident.
+ */
+export function ensureArtifactsDir(planId: string): string {
+	const dir = artifactsDir(planId);
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	try {
+		fs.chmodSync(dir, 0o700); // explicit: mkdir's mode is umask-masked
+	} catch {
+		/* best-effort */
+	}
+	return dir;
 }
 
 /** Max entries the artifact listing shows per dir (writing is uncapped; LISTING is capped). */
@@ -358,7 +377,9 @@ export function ensureTaskDir(planId: string, taskId: string): void {
 		/* best-effort */
 	}
 	// the task's durable artifact dir (§7.4) is created with it, so the mission can
-	// name a path that exists before the worker starts
+	// name a path that exists before the worker starts (the 0700 parent first, so the
+	// recursive creation below never lands an ambient-mode `artifacts/` dir)
+	ensureArtifactsDir(planId);
 	const adir = artifactDir(planId, taskId);
 	fs.mkdirSync(adir, { recursive: true, mode: 0o700 });
 	try {

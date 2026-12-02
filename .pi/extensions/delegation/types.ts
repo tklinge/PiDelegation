@@ -288,7 +288,13 @@ export interface DelegationConfig {
 	 * Byte cap for the per-plan `cumulative.diff` artifact (working tree vs the plan's
 	 * baseline), capped middle-out like reports. Generous on purpose: it exists so a
 	 * verification worker can read the whole plan's delta in one file instead of
-	 * re-deriving it from git; the stat sidecar records when a cut happened.
+	 * re-deriving it from git; the stat sidecar records when a cut happened AND, when
+	 * it did, which changed paths the elided region may have eaten. Sized at 1 MiB
+	 * because a test-heavy plan blows the old 256 KiB default without anyone noticing:
+	 * one real 3.6k-insertion plan had ~45% of its diff (README, RELEASING, every test
+	 * file but one's tail) silently elided by the 256 KiB cap — a verification artifact
+	 * that quietly contains half the delta is worse than none, since the next reader
+	 * takes it as complete.
 	 */
 	cumulativeDiffCapBytes: number;
 	/**
@@ -335,7 +341,7 @@ export const DEFAULT_CONFIG: DelegationConfig = {
 	reportCapBytes: 8_192,
 	digestCapBytes: 1_536,
 	maxAttachedReportBytes: 32_768,
-	cumulativeDiffCapBytes: 262_144,
+	cumulativeDiffCapBytes: 1_048_576,
 	maxTurns: 120,
 	handoffGraceMs: 45_000,
 	loopThresholdWarn: 3,

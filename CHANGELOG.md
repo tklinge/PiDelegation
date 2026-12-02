@@ -445,3 +445,15 @@ follow-up. Each entry names the failure the run actually paid for.
   tier is no longer listed as unconsumed (§6.1, §8.1; `test/tools.test.mjs` → "Outlook map matcher
   tiers": the four real pairs, both failure directions — a fuzzy tier that matches anything is the
   new failure mode — and an exact match beating a fuzzier competitor).
+- **The verification artifact quietly contained half the delta.** `cumulative.diff` — the one
+  file `CONDUCTING.md` names as a verifier's input — is capped middle-out, and its old 256 KiB
+  default swallowed README, RELEASING and every test file but one's tail on a doc/test-heavy
+  self-run plan (~1.6k of 3.6k insertions elided) while `cumulative.stat.txt` disclosed only the
+  byte count, never *which files* vanished — so the next verifier reads a half-delta as complete,
+  which is worse than having no artifact. Three-part fix: default cap raised to **1 MiB**
+  (`DEFAULT_CONFIG.cumulativeDiffCapBytes`, types.ts); when a cut *does* happen the stat file now
+  lists every changed path with a `covered by cumulative.diff: yes/no` marker (capped at 200
+  paths, and saying so when capped) plus a "verify against `git diff <baseline>`" instruction;
+  and `CONDUCTING.md` → "Verifying a worker's result" tells the operator to fall back to the
+  git diff whenever the stat file says truncated or cannot name what is missing (§7.4;
+  `test/tools.test.mjs` → `cumulative-truncated-stat-names-elided-paths`).

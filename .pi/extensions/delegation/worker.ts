@@ -1539,13 +1539,17 @@ export function cumulativeState(
 	repo: string,
 	baseSha: string,
 	capBytes: number,
-): { diff: string; stat: string; untracked: string[]; truncated: boolean; removedBytes: number } | null {
+): { diff: string; stat: string; untracked: string[]; files: string[]; truncated: boolean; removedBytes: number } | null {
 	if (!baseSha) return null;
 	if (runGit(repo, ["rev-parse", "--is-inside-work-tree"]) !== "true\n") return null;
 	if (runGit(repo, ["cat-file", "-e", `${baseSha}^{commit}`]) === null) return null;
 	const rawDiff = runGit(repo, ["diff", "--no-ext-diff", baseSha]) ?? "";
 	const [diff, removedBytes] = capToBytes(rawDiff, capBytes);
 	const statRaw = runGit(repo, ["diff", "--stat", baseSha]) ?? "";
+	// every path the (uncapped) diff touches — the caller marks which of these survive
+	// the cap, so a truncated artifact can say WHICH files it does not cover
+	const filesRaw = runGit(repo, ["diff", "--name-only", baseSha]) ?? "";
+	const files = filesRaw.split("\n").map((l) => l.trim()).filter(Boolean);
 	const porcelain = runGit(repo, ["status", "--porcelain", "-uall"]) ?? "";
 	const untracked = porcelain
 		.split("\n")
@@ -1556,6 +1560,7 @@ export function cumulativeState(
 		diff,
 		stat: statRaw.trim(),
 		untracked,
+		files,
 		truncated: removedBytes > 0,
 		removedBytes,
 	};

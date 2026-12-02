@@ -15,9 +15,10 @@ import { kNotation } from "./config.ts";
 
 export const PROTOCOL_CUSTOM_TYPE = "delegation-protocol";
 
-/** The conductor protocol — 7678 chars of BODY; a substituted profile table adds ~1.07k, so
- * the 4-profile example renders 8745 chars ≈ 2.19k tokens. Cite the BODY figure: the
- * table-substituted number moves whenever someone rewords a profile description.
+/** The conductor protocol — 7678 chars of BODY; a substituted profile table adds ~1.0k
+ * (fixture-dependent — see DESIGN.md §8.2, which pins the 2026-12-01 fixture; the stale
+ * 8745 pair was retired there). Cite the BODY figure: the rendered figure moves with the
+ * profile table AND the plan fixture, so nothing but the body is citable across runs.
  * Measured, see DESIGN.md §8.2 — it rides every request of an active plan, so grow it only
  * for a line that prevents a measured failure; long form lives in CONDUCTING.md.
  * `globalBudget` is the configured (repo-merged) context budget — rendered into the budget

@@ -131,7 +131,8 @@ export function buildMissionPrompt(opts: {
 	/**
 	 * Plan-lifetime standing rules (`Plan.notes`, set by the conductor via `set_plan_notes`;
 	 * DESIGN.md §6.1, §7.3). Rendered as a labelled block ABOVE `MISSION` and capped
-	 * middle-out at 2048 bytes — the worker sees the plan's execution constraints before its
+	 * middle-out at `STANDING_RULES_INJECT_MAX_BYTES` — the worker sees the plan's execution
+	 * constraints before its
 	 * own task text, and the label says out loud that they do not change the acceptance
 	 * criteria below. Absent/blank → no block (a plan that never used the feature composes an
 	 * unchanged mission).
@@ -144,7 +145,7 @@ export function buildMissionPrompt(opts: {
 	// them under the mission heading would read as task scope (they are also the last thing to
 	// survive a cap — see capToBytes' middle-out rationale).
 	if (opts.standingRules?.trim()) {
-		const [rules] = capToBytes(opts.standingRules.trim(), 2048);
+		const [rules] = capToBytes(opts.standingRules.trim(), STANDING_RULES_INJECT_MAX_BYTES);
 		parts.push(
 			`\nSTANDING RULES (plan-lifetime constraints — they apply to this task in addition to the mission; they do not change the acceptance criteria below)\n${rules}`,
 		);
@@ -228,6 +229,16 @@ ${REPORT_FORMAT}`);
  * price than losing the tail. A marker longer than its reserve degrades to the
  * short form rather than blowing the budget.
  */
+/**
+ * Byte cap on the STANDING RULES block at INJECTION (middle-out, so the tail survives).
+ * ONE definition: `buildMissionPrompt` applies it, and `index.ts` (set_plan_notes warning,
+ * plan_status echo) references it so the reported cap cannot drift from the applied one.
+ * Its documented relative is the WRITE cap, `PLAN_NOTES_MAX_BYTES` (index.ts, 4096) —
+ * exactly 2× this, so notes that pass the write gate can still be cut at injection,
+ * by design (the write cap bounds the blob; this one protects the mission).
+ */
+export const STANDING_RULES_INJECT_MAX_BYTES = 2048;
+
 export function capToBytes(text: string, maxBytes: number): [string, number] {
 	const total = Buffer.byteLength(text, "utf8");
 	if (total <= maxBytes) return [text, 0];

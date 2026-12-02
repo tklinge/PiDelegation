@@ -79,6 +79,16 @@ section("1. renderPlanReviewMarkdown");
 	check("render-deterministic", review.renderPlanReviewMarkdown(plan, { now: "2026-09-07T12:00:00.000Z" }) === doc);
 	const empty = review.renderPlanReviewMarkdown({ ...plan, outlook: [] }, { now: "t" });
 	check("render-empty-outlook", empty.includes("- (no outlook yet)"));
+
+	// THE notes invariant (verifier t12-J): standing rules must NEVER reach the review doc —
+	// the doc's hash is the review gate, so any notes text in the render would turn
+	// `set_plan_notes` (conductor-only, unreviewed) into an intent channel next to the
+	// human-approved plan of record. Byte-identity is the strongest form: it pins that
+	// adding notes changes NOTHING, and it holds for every hash computed over the render.
+	const NOTES = "SMUGGLED STANDING RULE — must never appear in the plan of record.";
+	const docWithNotes = review.renderPlanReviewMarkdown({ ...plan, notes: NOTES }, { now: "2026-09-07T12:00:00.000Z" });
+	check("render-ignores-standing-rules-bytewise", docWithNotes === doc, `Δ${docWithNotes.length - doc.length} chars`);
+	check("render-stands-rules-out-of-doc", !docWithNotes.includes(NOTES) && !docWithNotes.includes("SMUGGLED"), docWithNotes.slice(0, 80));
 }
 
 // ---------------------------------------------------------------- 2. parser

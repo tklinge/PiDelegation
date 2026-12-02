@@ -1506,8 +1506,8 @@ section("graceful-finish-turns");
 		check("aggregate-caveats-only-real-lines", JSON.stringify(aggregateCaveats(plan)) === JSON.stringify([{ taskId: "t1", lines: ["- not tested on Windows", "- the flaky suite was left running"] }]), JSON.stringify(aggregateCaveats(plan)));
 		const fr = buildFinalReport(plan, "summary");
 		const frLines = fr.split("\n");
-		const caveatsIdx = frLines.findIndex((l) => l === "## Caveats / could not verify");
-		const issuesIdx = frLines.findIndex((l) => l === "## Open Issues / Needs Decision");
+		const caveatsIdx = frLines.indexOf("## Caveats / could not verify");
+		const issuesIdx = frLines.indexOf("## Open Issues / Needs Decision");
 		check("final-report-caveats-section-before-open-issues", caveatsIdx >= 0 && issuesIdx > caveatsIdx, `caveats@${caveatsIdx} issues@${issuesIdx}`);
 		check("final-report-caveats-lines", frLines[caveatsIdx + 1] === "- [t1] not tested on Windows" && frLines[caveatsIdx + 2] === "- [t1] the flaky suite was left running", frLines.slice(caveatsIdx + 1, caveatsIdx + 3).join(" | "));
 		// the aggregation must NOT have leaked caveats into Needs Decision, nor dropped its lines
@@ -1516,7 +1516,7 @@ section("graceful-finish-turns");
 		// back-compat: a plan whose reports predate the section prints None, never crashes
 		const legacyPlan = { ...plan, tasks: [taskLegacy, taskNoCaveats] };
 		const frLegacy = buildFinalReport(legacyPlan, "summary");
-		const lIdx = frLegacy.split("\n").findIndex((l) => l === "## Caveats / could not verify");
+		const lIdx = frLegacy.split("\n").indexOf("## Caveats / could not verify");
 		check("final-report-caveats-none-when-empty", frLegacy.split("\n")[lIdx + 1] === "None", frLegacy.split("\n").slice(lIdx, lIdx + 2).join(" | "));
 		// corrupt recorded path is skipped, never read
 		check("aggregate-caveats-skips-corrupt-path", !aggregateCaveats({ ...plan, tasks: [badPath] }).some((e) => e.lines.some((l) => /root:/.test(l))), JSON.stringify(aggregateCaveats({ ...plan, tasks: [badPath] })));
@@ -2939,6 +2939,10 @@ section("plan-state integrity");
 			check("perm-plan-dir-0700", mode(planDirE) === 0o700, `0${mode(planDirE).toString(8)}`);
 			check("perm-plan-json-0600", mode(path.join(planDirE, "plan.json")) === 0o600, `0${mode(path.join(planDirE, "plan.json")).toString(8)}`);
 			check("perm-task-dir-0700", mode(t1dir) === 0o700, `0${mode(t1dir).toString(8)}`);
+			// the artifacts PARENT gets the same 0700 as its task subdirs (recursive mkdir
+			// otherwise lands it at the ambient 0775 — verifier defect t12-L7)
+			check("perm-artifacts-parent-0700", mode(path.join(planDirE, "artifacts")) === 0o700, `0${mode(path.join(planDirE, "artifacts")).toString(8)}`);
+			check("perm-artifacts-task-dir-0700", mode(path.join(planDirE, "artifacts", "t1")) === 0o700, `0${mode(path.join(planDirE, "artifacts", "t1")).toString(8)}`);
 			check("perm-report-0600", mode(path.join(t1dir, "report.md")) === 0o600, `0${mode(path.join(t1dir, "report.md")).toString(8)}`);
 			check("perm-session-0600", mode(path.join(t1dir, "session.jsonl")) === 0o600, `0${mode(path.join(t1dir, "session.jsonl")).toString(8)}`);
 			check("perm-final-report-0600", mode(path.join(planDirE, "final-report.md")) === 0o600, `0${mode(path.join(planDirE, "final-report.md")).toString(8)}`);
@@ -4055,7 +4059,7 @@ section("t9-scout-surface");
 	workerMod9.runWorker = real9;
 	check(
 		"scout-artifact-copy-still-works-same-repo",
-		typeof sSame.details.artifactCopy === "string" && fs.existsSync(sSame.details.artifactCopy) && /artifact copy \(active plan/.test(sSame.content[0].text),
+		typeof sSame.details.artifactCopy === "string" && fs.existsSync(sSame.details.artifactCopy) && /artifact copy \(dir, active plan/.test(sSame.content[0].text),
 		sSame.content[0].text.split("\n").find((l) => l.startsWith("artifact copy")) ?? "(no copy line)",
 	);
 	// widget hand-back: with a plan active the scout's line is replaced by the plan's own line
@@ -4268,6 +4272,28 @@ section("cumulative-and-verify");
 		cRes2.content[0].text.split("\n").find((l) => l.includes("cumulative")) ?? "(no pointer line)",
 	);
 
+	// TRUNCATION DISCLOSURE (verifier t12-L1): a capped cumulative.diff must name which
+	// changed paths the elision ate — a half-delta artifact read as complete is worse than
+	// none. Direct call with a deliberately tiny cap (the 1 MiB default is what keeps real
+	// plans uncut; only the disclosure logic is under test here). Re-calling
+	// writeCumulativeArtifacts rewrites both artifacts, which nothing below re-reads.
+	{
+		const indexModCum = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "index.ts"));
+		fs.writeFileSync(path.join(cRepo, "m_big.txt"), Array.from({ length: 60 }, (_, i) => `big line ${i} padded padded padded padded padded`).join("\n") + "\n");
+		fs.writeFileSync(path.join(cRepo, "z_last.txt"), Array.from({ length: 12 }, (_, i) => `z tail line ${i} padded out long enough`).join("\n") + "\n");
+		cgit("add -A");
+		const cumPlan = planStore.loadPlan(cPlanId);
+		const cumPath = indexModCum.writeCumulativeArtifacts(cumPlan, cumPlan.tasks[cumPlan.tasks.length - 1], { gitRecord: true, cumulativeDiffCapBytes: 800 });
+		const statT = fs.readFileSync(path.join(planDir(cPlanId), "cumulative.stat.txt"), "utf8");
+		const diffT = fs.readFileSync(path.join(planDir(cPlanId), "cumulative.diff"), "utf8");
+		check(
+			"cumulative-truncated-stat-names-elided-paths",
+			!!cumPath && Buffer.byteLength(diffT, "utf8") <= 800 && /TRUNCATED/.test(statT) && statT.includes("z_last.txt — covered by cumulative.diff: NO") && statT.includes("m_big.txt — covered by cumulative.diff: yes"),
+			statT.split("\n").filter((l) => l.includes("covered by")).join(" | ").slice(0, 220),
+		);
+		check("cumulative-truncated-stat-says-verify-against-git", /verify against `git diff /.test(statT), statT.split("\n").find((l) => l.startsWith("When anything")) ?? "(no guidance line)");
+	}
+
 	// verify convention: recorded, refused for unknown ids, and rendered everywhere
 	const cVer = await tools.dispatch_task.execute(
 		"tcum3",
@@ -4393,24 +4419,62 @@ section("plan-artifacts");
 			fs.existsSync(planStoreA.artifactDir(aId, "t2")) && !/artifacts:/m.test(aText2),
 			aText2.split("\n").filter((l) => l.startsWith("artifacts:")).join(" | ") || "(silent, as intended)",
 		);
-		// a scout with an ACTIVE plan leaves a copy in the plan's artifacts dir
-		workerModA.runWorker = async () => okA("scouted the repo");
+		// a scout with an ACTIVE plan leaves a copy in the plan's artifacts dir — the WHOLE
+		// scratch artifact dir, not just report.md: the mission tells the scout its artifact
+		// dir is durable, and this copy is what makes that true under an active plan. The stub
+		// writes into the dir NAMED IN ITS OWN MISSION, so the test also proves the named dir
+		// is the collected dir.
+		let scoutDbg = "";
+		workerModA.runWorker = async (opts) => {
+			const mm = opts.missionPrompt ?? "";
+			const adirMatch = /Artifact dir: (\S+)/.exec(mm);
+			if (adirMatch) {
+				fs.mkdirSync(adirMatch[1], { recursive: true });
+				fs.writeFileSync(path.join(adirMatch[1], "scout-findings.md"), "durable scout output\n");
+			}
+			scoutDbg = `adir=${adirMatch ? adirMatch[1] : "NONE"} hasMISSION=${mm.includes("MISSION")} keys=${Object.keys(opts).join(",")}`;
+			return okA("scouted the repo");
+		};
 		const aScout = await tools.dispatch_scout.execute("tarts1", { mission: "Audit the repo layout", title: "Layout audit: repo" }, new AbortController().signal, () => {}, aCtx);
 		const aScoutText = aScout.content[0].text;
-		const copyRel = path.join("artifacts", "scout-1-Layout-audit-repo");
+		const scoutRoot = path.join(planStoreA.planDir(aId), "artifacts");
+		const copyDir1 = typeof aScout.details.artifactCopy === "string" ? aScout.details.artifactCopy : "";
 		check(
 			"scout-copied-into-active-plan-artifacts",
-			fs.existsSync(path.join(planStoreA.planDir(aId), copyRel, "report.md")) && aScoutText.includes("artifact copy") && aScoutText.includes(copyRel) && /report: .*report\.md/.test(aScoutText),
+			copyDir1.startsWith(scoutRoot) && /^scout-1-Layout-audit-repo-\d{8}-\d{6}/.test(path.basename(copyDir1)) && fs.existsSync(path.join(copyDir1, "report.md")) && aScoutText.includes("artifact copy") && /report: .*report\.md/.test(aScoutText),
 			`${aScoutText.split("\n").find((l) => l.startsWith("artifact copy")) ?? "(no copy line)"}`,
 		);
-		// second scout → n increments (and a non-alnum-heavy slug stays inside 40 chars)
+		check(
+			"scout-copy-carries-whole-artifact-dir-not-just-report",
+			fs.existsSync(path.join(copyDir1, "scout-findings.md")) && fs.readFileSync(path.join(copyDir1, "scout-findings.md"), "utf8").includes("durable scout output"),
+			`${fs.existsSync(copyDir1) ? fs.readdirSync(copyDir1).join(",") : "(no copy dir)"} :: ${scoutDbg.slice(0, 160)}`,
+		);
+		check(
+			"scout-artifacts-parent-and-scout-dir-0700",
+			(fs.statSync(scoutRoot).mode & 0o777) === 0o700 && (fs.statSync(copyDir1).mode & 0o777) === 0o700,
+			`parent 0${(fs.statSync(scoutRoot).mode & 0o777).toString(8)} dir 0${(fs.statSync(copyDir1).mode & 0o777).toString(8)}`,
+		);
+		// second scout → n increments (and a non-alnum-heavy slug stays inside 40 chars);
+		// the scratch-plan-id suffix makes the name collision-proof, so the slug cap is now
+		// checked on the slug SEGMENT, not the whole dir name
 		const aScout2 = await tools.dispatch_scout.execute("tarts2", { mission: "Probe X", title: "!!! weird /// title ??? that is very long indeed" }, new AbortController().signal, () => {}, aCtx);
-		const scoutDirs = fs.readdirSync(path.join(planStoreA.planDir(aId), "artifacts")).filter((n) => n.startsWith("scout-")).sort();
+		const scoutDirs = fs.readdirSync(scoutRoot).filter((n) => n.startsWith("scout-")).sort();
 		check(
 			"scout-copy-numbered-and-slug-capped",
-			scoutDirs.length === 2 && scoutDirs[1].startsWith("scout-2-") && scoutDirs[1].length <= "scout-2-".length + 40 && aScout2.content[0].text.includes(scoutDirs[1]),
+			scoutDirs.length === 2 && scoutDirs[1].startsWith("scout-2-") && scoutDirs[1].includes("weird-title-that-is-very-long-indeed".slice(0, 40)) && /^scout-2-.{1,40}-\d{8}-\d{6}/.test(scoutDirs[1]) && aScout2.content[0].text.includes(scoutDirs[1]),
 			JSON.stringify(scoutDirs),
 		);
+		// collision-proof: DELETE a copy and re-dispatch — `n` repeats, but the scratch-plan-id
+		// suffix keeps the dir distinct (this is exactly the reuse a bare counter cannot survive)
+		fs.rmSync(path.join(scoutRoot, scoutDirs[1]), { recursive: true, force: true });
+		const aScout2b = await tools.dispatch_scout.execute("tarts2b", { mission: "Probe X again", title: "!!! weird /// title ??? that is very long indeed" }, new AbortController().signal, () => {}, aCtx);
+		const scoutDirsB = fs.readdirSync(scoutRoot).filter((n) => n.startsWith("scout-")).sort();
+		check(
+			"scout-copy-name-collision-proof-after-delete",
+			scoutDirsB.length === 2 && scoutDirsB.some((n) => n.startsWith("scout-2-") && n !== scoutDirs[1]) && typeof aScout2b.details.artifactCopy === "string" && fs.existsSync(aScout2b.details.artifactCopy),
+			JSON.stringify({ before: scoutDirs[1], after: scoutDirsB }),
+		);
+		workerModA.runWorker = async () => okA("scouted the repo");
 		// final report: ## Artifacts lists the non-empty task dir + the scout copies
 		const aFinal = planStoreA.buildFinalReport(planStoreA.loadPlan(aId), "artifact drill");
 		const artSection = aFinal.split("## Artifacts")[1]?.split("\n")[1] ?? "";
@@ -5372,7 +5436,7 @@ section("standing-rules");
 		const nWarn = await tools.set_plan_notes.execute("tn6", { notes: "r\n".repeat(1400) }, new AbortController().signal, () => {}, nCtx);
 		check(
 			"standing-rules-over-injection-cap-warns",
-			nWarn.content[0].text.includes("2048") && Buffer.byteLength(nNotes(), "utf8") > 2048 && Buffer.byteLength(nNotes(), "utf8") <= 4096,
+			nWarn.content[0].text.includes(String(promptsN.STANDING_RULES_INJECT_MAX_BYTES)) && Buffer.byteLength(nNotes(), "utf8") > promptsN.STANDING_RULES_INJECT_MAX_BYTES && Buffer.byteLength(nNotes(), "utf8") <= 2 * promptsN.STANDING_RULES_INJECT_MAX_BYTES,
 			nWarn.content[0].text.split("\n")[0],
 		);
 
