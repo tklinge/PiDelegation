@@ -253,8 +253,15 @@ thing without warning.
    TUI. A running `dispatch_task` shows as the widget line
    `⏳ <slug> … t1 running <n>s` — poll for it before sending Esc.
 3. **Esc-abort semantics:** Esc in the TUI mid-tool-call aborts the agent turn
-   → the `dispatch_task` execute signal fires → RPC `abort` (graceful) → 10s SIGTERM → 15s SIGKILL → task
-   `cancelled` (`failureReason: aborted`) + partial report. Esc while the
+   → the `dispatch_task` execute signal fires → RPC `abort` (graceful) → SIGTERM at 10s → SIGKILL at 15s → task
+   `cancelled` (`failureReason: aborted`) + partial report. That 10s/15s pair is the **Esc/default**
+   ladder (`ABORT_KILL_DELAYS`, `worker.ts`), and 15s is *absolute from the abort*, not 15s after the
+   TERM: `abort()` arms `scheduleKillLadder({termMs, killMs: termMs + 5_000})`, so SIGKILL follows
+   SIGTERM by 5s. Other ladders have their own timings: the turn-cap handoff arms the same ladder at
+   `handoffGraceMs` (default 45s) +5s and deliberately sends **no** abort command (the abort cancels
+   the turn the handoff report is written in); the post-`agent_settled` reap backstop is SIGTERM +5s
+   then SIGKILL +10s; the orphan/recovery kill (`killProcessLadder`) is SIGTERM → ~5s liveness poll →
+   SIGKILL. Esc while the
    `/plan` overlay is open is consumed by the overlay (never cancels a
    worker); Esc during a *command* is a no-op by design.
 4. **jiti test loading:** see Conventions — the jiti `alias` maps, the stub,
@@ -276,10 +283,18 @@ thing without warning.
    and the bundled `examples/extensions/subagent/index.ts` (the worker-spawn
    pattern this extension is built on).
 7. **pi internals observed on the installed pi (re-check after an upgrade —
-   there is no pin):** `setActiveTools`
-   updates `agent.state.tools`, re-sliced for every LLM call (tools enabled
-   mid-run are callable in the same agent run), but the system prompt's
-   "Available tools" text is NOT re-rendered mid-run.
+   there is no pin):** re-verified against pi **1.7.0**
+   (`~/.pi/agent/install/releases/1.7.0/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js`):
+   `setActiveTools` → `_setActiveTools()` updates `agent.state.tools` (re-sliced for every LLM call, so
+   tools enabled mid-run are callable in the same agent run) **and calls `_rebuildSystemPrompt(...)`**,
+   which recomputes `_baseSystemPromptOptions` — the earlier claim here, that the system prompt's
+   "Available tools" text is NOT re-rendered mid-run, is wrong as of that version. What the rebuild does
+   *not* do is rewrite an in-flight request: the new options reach the model as a diffed system message
+   on the **next agent turn** (pi's own comment on `setActiveToolsByName`: "Changes take effect on the
+   next agent turn") — which is the effect the old note was reaching for. **Moot for this extension:** we
+   never call `setActiveTools` — all eight tools are registered always-active (DESIGN.md §8), so no path
+   of ours reaches any of this. Keep treating this entry as *version-scoped observation* rather than
+   law: pi's internals are not a contract we hold, so re-check on every upgrade.
    `pi.sendUserMessage` **throws while streaming** — always pass
    `deliverAs` when not idle: `followUp` while a worker runs, `steer` while
    the conductor is mid-turn, plain call only when idle (this is the
@@ -298,17 +313,22 @@ thing without warning.
    conductor's next message.
 - **`reviewDocAbs()` reads one file, on purpose:** `plan.review.file`, never the plan-dir
   mirror (`~/.pi/plans/<id>/plan.md`), which exists only to point WORKERS at the plan
-  (`planContext.planDocPath`). Both readers (`reviewDriftCheck`, `manualApproveReview`) go
-  through this function, so the old mirror fallback was a gate-integrity bug, not a wart: a
-  deleted repo doc let approval bind mirror bytes the human never sees, and let drift compare
+  (`planContext.planDocPath`). Every reader of the doc of record — the gate's
+  `reviewDriftCheck`, `manualApproveReview`, `resubmitReview`, and the `/planreview show` command —
+  resolves through the one `readReviewDoc()` wrapper into this function, so the old mirror fallback
+  was a gate-integrity bug, not a wart: a deleted repo doc let approval bind mirror bytes the human
+  never sees, and let drift compare
   that stale copy instead of reporting "unreadable". Do not reintroduce a fallback — if a
   worker needs the doc, fix the pointer. An unreadable doc must stay a three-way no: approval
   refused, `plan_status` says `NOT READABLE`, hard-gate dispatch re-arms and blocks
   (evidence line `contentHash: null` = "no bytes to hash", not "changed"). DESIGN.md §12.10.
 8. **`ctx.ui.custom` facts:** the factory gets `(tui, theme, keybindings,
    done)`; return a Component whose `render(width)` returns string lines (pi
-   wraps it; the editor is hidden while open, `done()` restores it). Parse
-   keys with `matchesKey`/`parseKey` from `@earendil-works/pi-tui`.
+   wraps it; the editor is hidden while open, `done()` restores it). This code
+   matches keys with `matchesKey` from `@earendil-works/pi-tui` and wraps it in the overlay's own
+   private `parseKey(data)` (a small key vocabulary — escape/home/end/ctrlC/enter/backspace/arrows —
+   where raw control bytes are checked *before* the single-char catch-all that would otherwise swallow
+   them); pi-tui does export its own `parseKey`, but the overlay does not import it.
    `tui.requestRender()` triggers a repaint (used by the live-view interval).
    Extension slash-commands execute immediately even during streaming, so
    `/plan` opens mid-task.
@@ -353,11 +373,13 @@ thing without warning.
     (process exit is only the crash/kill fallback); mid-task `steer` and graceful
     `abort` ride the same stdin channel. The `--no-extensions` flag is deliberate (in
     the transport): no recursion into the delegation extension, no project-trust prompt
-    hangs. Don't "fix" this. `getPiInvocation()` runs pi's own entry script when
-    `process.argv[1]` is recognizably inside `@earendil-works/pi-coding-agent`, and
-    falls back to `pi` on PATH otherwise — that gate is load-bearing: trusting
-    argv[1] outright makes any non-pi host (test harness, SDK embedder) spawn *itself*
-    as the worker, which is how `test/tools.test.mjs` once recursed into a fork bomb.
+    hangs. Don't "fix" this. `getPiInvocation()` has **three** branches: (1) `process.argv[1]`
+    is an existing file recognizably inside `@earendil-works/pi-coding-agent` (and not a bun virtual
+    `/$bunfs/root/` path) → run that entry script with the current interpreter; (2) the interpreter is
+    neither node nor bun → re-run the current host binary with the same args (they are pi's args); (3)
+    otherwise → `pi` on PATH, which is also where a bun virtual-script host lands. That gate is
+    load-bearing: trusting argv[1] outright makes any non-pi host (test harness, SDK embedder) spawn
+    *itself* as the worker, which is how `test/tools.test.mjs` once recursed into a fork bomb.
 16. **Local-model serving efficiency:** switching to a conductor session with
     a large context re-prefills its KV cache — size the llama.cpp KV cache
     large enough to hold your biggest conductor context, or expect full
@@ -366,10 +388,13 @@ thing without warning.
     tasks whose heartbeat is >30s old/missing; a crash inside the grace
     window is picked up at the *next* session start (DESIGN.md Known Issues).
 18. **pty marker races:** TUI frames render in bursts — a marker drawn in the
-    same repaint as one you already waited on is "stale". Capture
-    `len(out)` *before* the triggering keypress and check new bytes with an
-    offset window (`saw(marker, since)` pattern), not a second sequential
-    `wait_for`.
+    same repaint as one you already waited on is "stale". The pattern: capture the output
+    length *before* the triggering keypress, then poll only the bytes appended after that
+    offset (an offset window) for the marker — rather than issuing a second sequential
+    `wait_for`, which can never see a marker that arrived inside a chunk you already
+    consumed. This is a pattern to write into an ad-hoc pty harness, **not a committed
+    helper**: no such function exists in this repo, and neither shipped drill under
+    `test/scripts/` waits on TUI markers at all (they poll `/proc` and the plan dir).
 19. **The review gate is first-party — do not re-externalise it.** `start_plan`
     writes the plan-of-record doc and `sha256`-hashes it; `dispatch_task` throws
     while `plan.review.status === "pending"`. Three mechanisms, one gate:
@@ -384,8 +409,11 @@ thing without warning.
     is `manualApproveReview` (`index.ts`). **`/planreview resubmit`** is the
     conductor-facing re-arm: re-hash the repo doc, flip to `pending`, clear the
     stale approval evidence, re-sync the plan-dir mirror. **`set_outlook(reReview:
-    true)`** is the Tier-1 re-arm after an outlook change — bumps `plan.version`
-    (so the `reviewed@vN, now vM` indicator is real) and delegates to
+    true)`** is the Tier-1 re-arm after an outlook change — bumps `plan.version` **only when the
+    outlook actually changed** (`set_outlook` compares `JSON.stringify(p.outlook)` against the prior
+    value, so re-writing an identical outlook re-arms the gate but leaves the version alone; a
+    reordering *does* bump — the outlook is ordered and the human approved an order), which is what
+    keeps the `reviewed@vN, now vM` indicator honest — and delegates to
     `resubmitReview`. **The teeth stay at dispatch:** `dispatch_task` re-verifies
     the doc of record (`plan.review.file`, repo-relative — NOT the plan-dir
     mirror) against the **approved-at** hash on every dispatch and re-arms on

@@ -1254,6 +1254,8 @@ PiDelegation/
 ├── LICENSE                    MIT
 ├── package.json               npm + pi package manifest (v0.1.0; `pi` manifest, files allowlist, check-only scripts, pinned devDeps)
 ├── package-lock.json          `npm ci` reproducibility for the two dev tools (never packed)
+├── .npmrc                     `legacy-peer-deps=true` — load-bearing: without it `npm ci` resolves and installs a second full copy of pi (AGENTS.md → "Dev installs must not fetch a copy of pi")
+├── .gitignore                 node_modules/, *.tgz, local/, and `.pi/plan-review/` (the review docs of record are runtime output)
 ├── tsconfig.json              typecheck settings (strict, noUncheckedIndexedAccess, noEmit, nodenext) — no build
 ├── biome.json                 lint scope + rules + formatter (tabs, 180 cols; assist off)
 ├── scripts/
@@ -1263,12 +1265,12 @@ PiDelegation/
 │   ├── delegation.example.json # annotated example config (published sample)
 │   └── extensions/
 │       └── delegation/
-│           ├── index.ts       # entry: register tools/commands/events; wire modules
-│           ├── types.ts       # Plan, Task, TaskStatus, FailureReason, Config
-│           ├── config.ts      # defaults, global/repo loading, effective-budget resolver, profile table
-│           ├── plan-store.ts  # ~/.pi/plans IO, atomic writes, recovery scan
-│           ├── review.ts      # review gate: plan-doc rendering, hashing, approval-evidence policy
-│           ├── worker.ts      # spawn, RPC stream parse, guards, abort, report extract
+│           ├── index.ts       # entry: register tools/commands/events + the review-gate I/O (doc of record, approved-bytes evidence, drift check, approve/resubmit), the task executor (heartbeat, steer-channel registry, cumulative artifacts, dispatch-result formatting), plan notes
+│           ├── types.ts       # Plan, Task, TaskStatus, FailureReason, Config — and `DEFAULT_CONFIG`, the defaults table config.ts only imports
+│           ├── config.ts      # global/repo loading + defaults merge (via types.ts `DEFAULT_CONFIG`), effective-budget resolver, profile table
+│           ├── plan-store.ts  # ~/.pi/plans IO, atomic writes, recovery scan, the artifact-dir surface (listings), report parsing/aggregation, outlook→task matching, and `final-report.md` assembly on complete/supersede
+│           ├── review.ts      # review gate: plan-doc rendering, hashing, approval-evidence policy, drift *classification* (what changed, in words), evidence store
+│           ├── worker.ts      # spawn, RPC stream parse, guards, abort, report extract, the git-evidence layer (pre/post snapshots, per-task file delta, `landed:`, cumulative state — what DESIGN §10 documents), orphan-kill guards (/proc liveness + starttime)
 │           ├── prompts.ts     # worker protocol (system append), mission assembly, report format
 │           ├── conductor.ts   # protocol message text + (re)injection logic
 │           ├── transcript.ts  # worker session.jsonl → display lines (live view)
@@ -1289,7 +1291,8 @@ entry declares (users install pi; nothing of ours gets vendored at runtime).
 `package.json` is a real package manifest, not just metadata: the `pi` key
 tells pi's loader which file to load, `files` is the tarball allowlist, and the
 scripts are **checks only** (`typecheck`, `lint`, `format`, `test`, `test:load`,
-and `check` chaining them) backed by two exact-pinned devDependencies
+and `check` chaining them) plus one fixer, `format:write`
+(`biome format --write`, the only script that edits files), backed by two exact-pinned devDependencies
 (`typescript`, `@biomejs/biome`). Those tools live in this repo: `scripts/`,
 `test/`, `tsconfig.json`, `biome.json` and `package-lock.json` stay out of the
 published tarball, which carries the extension, the example config and the
