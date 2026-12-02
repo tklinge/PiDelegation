@@ -63,10 +63,7 @@ section("1. renderPlanReviewMarkdown");
 		createdAt: "x",
 		updatedAt: "x",
 		status: "active",
-		outlook: [
-			"String task one",
-			{ title: "Item two", profile: "deep", detail: "Does the thing. Why: reasons." },
-		],
+		outlook: ["String task one", { title: "Item two", profile: "deep", detail: "Does the thing. Why: reasons." }],
 		tasks: [],
 	};
 	const doc = review.renderPlanReviewMarkdown(plan, { now: "2026-09-07T12:00:00.000Z" });
@@ -96,8 +93,15 @@ section("2. parsePlanFile");
 {
 	const doc = review.renderPlanReviewMarkdown(
 		{
-			id: "p1", version: 1, goal: "Goal X", repo: "/r", createdAt: "", updatedAt: "", status: "active",
-			outlook: ["Alpha", { title: "Beta", profile: "fast", detail: "D1" }], tasks: [],
+			id: "p1",
+			version: 1,
+			goal: "Goal X",
+			repo: "/r",
+			createdAt: "",
+			updatedAt: "",
+			status: "active",
+			outlook: ["Alpha", { title: "Beta", profile: "fast", detail: "D1" }],
+			tasks: [],
 		},
 		{ now: "t" },
 	);
@@ -122,29 +126,41 @@ section("2b. outlook-intent-fields");
 {
 	const mission = "Read test/guards.test.mjs, then append a section that asserts X.\nRun the suite. Acceptance: ALL GUARD TESTS PASSED.";
 	const plan = {
-		id: "p6", version: 1, goal: "Goal 6", repo: "/r", createdAt: "", updatedAt: "", status: "active",
+		id: "p6",
+		version: 1,
+		goal: "Goal 6",
+		repo: "/r",
+		createdAt: "",
+		updatedAt: "",
+		status: "active",
 		tasks: [],
-		outlook: [
-			{ title: "With intent", profile: "balanced", detail: "Why this exists.", mission },
-			{ title: "Title only" },
-		],
+		outlook: [{ title: "With intent", profile: "balanced", detail: "Why this exists.", mission }, { title: "Title only" }],
 	};
 	const doc = review.renderPlanReviewMarkdown(plan, { now: "t" });
-	check("render-item-mission", doc.includes("  - mission: Read test/guards.test.mjs, then append a section that asserts X. Run the suite. Acceptance: ALL GUARD TESTS PASSED."), doc.split("\n").filter((l) => l.includes("mission")).join(" | ").slice(0, 120));
+	check(
+		"render-item-mission",
+		doc.includes("  - mission: Read test/guards.test.mjs, then append a section that asserts X. Run the suite. Acceptance: ALL GUARD TESTS PASSED."),
+		doc
+			.split("\n")
+			.filter((l) => l.includes("mission"))
+			.join(" | ")
+			.slice(0, 120),
+	);
 	check("render-mission-one-line", doc.split("\n").filter((l) => l.includes("mission")).length === 1, "mission must not re-flow the doc");
 	check("render-mission-absent-when-none", !doc.includes("mission", doc.indexOf("Title only")), doc.split("\n").slice(-6).join(" | "));
 
 	// the doc is the plan of record: what the reviewer reads must include the intent
 	const parsed = review.parsePlanFile(doc);
-	check("parse-mission", parsed.outlook[0]?.mission === "Read test/guards.test.mjs, then append a section that asserts X. Run the suite. Acceptance: ALL GUARD TESTS PASSED.", JSON.stringify(parsed.outlook[0]));
+	check(
+		"parse-mission",
+		parsed.outlook[0]?.mission === "Read test/guards.test.mjs, then append a section that asserts X. Run the suite. Acceptance: ALL GUARD TESTS PASSED.",
+		JSON.stringify(parsed.outlook[0]),
+	);
 	check("parse-mission-not-detail", parsed.outlook[0]?.detail === "Why this exists.", JSON.stringify(parsed.outlook[0]?.detail));
 	check("parse-mission-absent", parsed.outlook[1]?.mission === undefined, JSON.stringify(parsed.outlook[1]));
 
 	// a mission longer than the doc's cap is truncated MIDDLE-OUT, not cut at the end
-	const huge = review.renderPlanReviewMarkdown(
-		{ ...plan, outlook: [{ title: "Long", mission: `HEAD ${"MID ".repeat(700)} END-MARKER-ACCEPTS` }] },
-		{ now: "t" },
-	);
+	const huge = review.renderPlanReviewMarkdown({ ...plan, outlook: [{ title: "Long", mission: `HEAD ${"MID ".repeat(700)} END-MARKER-ACCEPTS` }] }, { now: "t" });
 	const mline = huge.split("\n").find((l) => l.trim().startsWith("- mission:")) ?? "";
 	check(
 		"render-mission-capped-middle-out",
@@ -176,7 +192,11 @@ section("2b. outlook-intent-fields");
 
 	// what createPlan/setOutlook persist is always the object form (index.ts passes raw args)
 	const p6 = store.createPlan("Goal 6", "/r", ["Alpha", { title: "Beta", mission }]);
-	check("createplan-normalizes", p6.outlook.every((o) => o && typeof o === "object" && typeof o.title === "string"), JSON.stringify(p6.outlook));
+	check(
+		"createplan-normalizes",
+		p6.outlook.every((o) => o && typeof o === "object" && typeof o.title === "string"),
+		JSON.stringify(p6.outlook),
+	);
 	check("createplan-keeps-mission", store.loadPlan(p6.id).outlook[1].mission === mission, "mission lost between tool and disk");
 	store.setOutlook(p6, ["gamma"]);
 	check("setoutlook-normalizes", JSON.stringify(store.loadPlan(p6.id).outlook) === JSON.stringify([{ title: "gamma" }]), JSON.stringify(store.loadPlan(p6.id).outlook));
@@ -203,11 +223,7 @@ section("4. evidence store");
 	check("evidence-latest", es.latest("p1") && es.latest("p1").event === "approved");
 	check("evidence-all", es.all("p1").length === 2 && es.all("p2").length === 1);
 	check("evidence-none", es.latest("nope") === undefined);
-	check(
-		"evidence-append",
-		appends.length === 3 && appends[1][0] === "delegation-review-evidence" && appends[1][1].event === "approved",
-		JSON.stringify(appends),
-	);
+	check("evidence-append", appends.length === 3 && appends[1][0] === "delegation-review-evidence" && appends[1][1].event === "approved", JSON.stringify(appends));
 	const quiet = review.createEvidenceStore(); // no appendEntry → must not throw
 	quiet.record({ planId: "p1", event: "pending", at: "t" });
 	check("evidence-no-append-ok", quiet.latest("p1").event === "pending");
@@ -267,15 +283,19 @@ section("6. plan-store review round-trip");
 		JSON.stringify(re?.review),
 	);
 	re.review = {
-		status: "approved", source: "manual", file: ".pi/plan-review/x.md",
-		contentHash: "ab".repeat(32), approvedAt: "t", feedback: "lgtm", reviewedVersion: 2,
+		status: "approved",
+		source: "manual",
+		file: ".pi/plan-review/x.md",
+		contentHash: "ab".repeat(32),
+		approvedAt: "t",
+		feedback: "lgtm",
+		reviewedVersion: 2,
 	};
 	store.savePlan(re);
 	re = store.loadPlan(p.id);
 	check(
 		"store-approved-roundtrip",
-		re?.review && re.review.status === "approved" && re.review.source === "manual" &&
-			re.review.contentHash === "ab".repeat(32) && re.review.reviewedVersion === 2,
+		re?.review && re.review.status === "approved" && re.review.source === "manual" && re.review.contentHash === "ab".repeat(32) && re.review.reviewedVersion === 2,
 		JSON.stringify(re?.review),
 	);
 	store.updatePlan(re, { status: "superseded" });
@@ -293,11 +313,7 @@ section("6. plan-store review round-trip");
 	raw.review = { status: "approved", file: "f.md", reviewedVersion: 1, extra: "ignored" };
 	fs.writeFileSync(jsonPath, JSON.stringify(raw));
 	const ok = store.loadPlan(re.id);
-	check(
-		"store-valid-review-keeps-known",
-		ok?.review && ok.review.file === "f.md" && ok.review.reviewedVersion === 1 && ok.review.extra === undefined,
-		JSON.stringify(ok?.review),
-	);
+	check("store-valid-review-keeps-known", ok?.review && ok.review.file === "f.md" && ok.review.reviewedVersion === 1 && ok.review.extra === undefined, JSON.stringify(ok?.review));
 	// The drift-classification baseline (types.ts `approvedBytesPath`) is a KNOWN field: it must
 	// survive a reload, or classification would work until the first restart and then degrade.
 	// Its ABSENCE is the back-compat case — an older plan.json still loads with a review block.
@@ -306,11 +322,7 @@ section("6. plan-store review round-trip");
 		raw2.review = { status: "approved", file: "f.md", reviewedVersion: 1, contentHash: "cd".repeat(32), approvedBytesPath: store.approvedDocPath(re.id) };
 		fs.writeFileSync(store.planJsonPath(re.id), JSON.stringify(raw2));
 		const withBaseline = store.loadPlan(re.id);
-		check(
-			"store-approved-bytes-path-roundtrips",
-			withBaseline?.review?.approvedBytesPath === store.approvedDocPath(re.id),
-			JSON.stringify(withBaseline?.review ?? null),
-		);
+		check("store-approved-bytes-path-roundtrips", withBaseline?.review?.approvedBytesPath === store.approvedDocPath(re.id), JSON.stringify(withBaseline?.review ?? null));
 		raw2.review = { status: "approved", file: "f.md", reviewedVersion: 1, approvedBytesPath: 42 };
 		fs.writeFileSync(store.planJsonPath(re.id), JSON.stringify(raw2));
 		const badBaseline = store.loadPlan(re.id);
@@ -321,11 +333,7 @@ section("6. plan-store review round-trip");
 		);
 		delete raw2.review.approvedBytesPath;
 		fs.writeFileSync(store.planJsonPath(re.id), JSON.stringify(raw2));
-		check(
-			"store-plan-without-baseline-still-loads",
-			store.loadPlan(re.id)?.review?.status === "approved",
-			"a review block from before the baseline field must still load",
-		);
+		check("store-plan-without-baseline-still-loads", store.loadPlan(re.id)?.review?.status === "approved", "a review block from before the baseline field must still load");
 	}
 }
 
@@ -341,10 +349,7 @@ section("7. buildMissionPrompt planContext");
 	});
 	check("mission-pc-heading", withPc.includes("PLAN OF RECORD"));
 	check("mission-pc-doc", withPc.includes("Plan of record: /p/plan.md — read for context."));
-	check(
-		"mission-pc-reports",
-		withPc.includes("Prior task reports: /p/t1.md, /p/t2.md — attach-reports content was inlined above; read further detail from these files."),
-	);
+	check("mission-pc-reports", withPc.includes("Prior task reports: /p/t1.md, /p/t2.md — attach-reports content was inlined above; read further detail from these files."));
 	const docOnly = prompts.buildMissionPrompt({ ...base, planContext: { planDocPath: "/p/plan.md" } });
 	check("mission-pc-doc-only", docOnly.includes("Plan of record: /p/plan.md") && !docOnly.includes("Prior task reports:"));
 	check("mission-pc-empty-omitted", !prompts.buildMissionPrompt({ ...base, planContext: {} }).includes("PLAN OF RECORD"));
@@ -356,8 +361,16 @@ section("8. applyApprovalEvidence (approval binds the doc as it stands)");
 	const doc = "# Gate\n\n## Steps\n\n- [ ] A\n";
 	const hash = (s) => review.sha256Hex(s);
 	const mkPlan = (reviewBlock) => ({
-		id: "p-approval", version: 3, goal: "Gate", repo: "/r", createdAt: "", updatedAt: "", status: "active",
-		outlook: [], tasks: [], review: reviewBlock,
+		id: "p-approval",
+		version: 3,
+		goal: "Gate",
+		repo: "/r",
+		createdAt: "",
+		updatedAt: "",
+		status: "active",
+		outlook: [],
+		tasks: [],
+		review: reviewBlock,
 	});
 	const pending = { status: "pending", file: ".pi/plan-review/p.md", contentHash: hash("# OLD\n"), reviewedVersion: 1 };
 
@@ -431,8 +444,15 @@ section("9. classifyDocDrift / describeDocDrift");
 {
 	const doc = review.renderPlanReviewMarkdown(
 		{
-			id: "p9", version: 1, goal: "Classify the drift", repo: "/r", createdAt: "", updatedAt: "", status: "active",
-			outlook: ["Step one", "Step two"], tasks: [],
+			id: "p9",
+			version: 1,
+			goal: "Classify the drift",
+			repo: "/r",
+			createdAt: "",
+			updatedAt: "",
+			status: "active",
+			outlook: ["Step one", "Step two"],
+			tasks: [],
 		},
 		{ now: "t" },
 	);
@@ -446,9 +466,17 @@ section("9. classifyDocDrift / describeDocDrift");
 		check("classify-appendix-added-lines", s && s.added === addedLines && s.removed === 0, `${JSON.stringify(s)} expected +${addedLines}/−0`);
 		check("classify-appendix-touched", s && JSON.stringify(s.headingsTouched) === JSON.stringify(["## Appendix"]), JSON.stringify(s?.headingsTouched));
 		check("classify-appendix-only-additions", s?.headingsOnlyAdditions === true, String(s?.headingsOnlyAdditions));
-		check("classify-appendix-goal-untouched", s?.headingsUnchanged.includes("# Classify the drift") && s?.headingsUnchanged.includes("## Steps"), JSON.stringify(s?.headingsUnchanged));
+		check(
+			"classify-appendix-goal-untouched",
+			s?.headingsUnchanged.includes("# Classify the drift") && s?.headingsUnchanged.includes("## Steps"),
+			JSON.stringify(s?.headingsUnchanged),
+		);
 		const line = review.describeDocDrift(s);
-		check("classify-appendix-message", line.includes(`+${addedLines}/\u22120 lines`) && line.includes('new "## Appendix" only') && line.includes('no change under "# Classify the drift", "## Steps"'), line);
+		check(
+			"classify-appendix-message",
+			line.includes(`+${addedLines}/\u22120 lines`) && line.includes('new "## Appendix" only') && line.includes('no change under "# Classify the drift", "## Steps"'),
+			line,
+		);
 	}
 
 	// the goal rewritten: the binding part of the doc changed — no "new section" softening
@@ -479,13 +507,21 @@ section("9. classifyDocDrift / describeDocDrift");
 
 	// whitespace-only: the hash differs, the text does not — say exactly that
 	{
-		const cur = doc.split("\n").map((l) => `${l}  `).join("\n") + "\n\n";
+		const cur =
+			doc
+				.split("\n")
+				.map((l) => `${l}  `)
+				.join("\n") + "\n\n";
 		const s = review.classifyDocDrift(doc, cur);
 		check("classify-whitespace-flagged", s?.identicalExceptWhitespace === true, JSON.stringify(s));
 		check("classify-whitespace-zero-counts", s?.added === 0 && s?.removed === 0 && s?.headingsTouched.length === 0, JSON.stringify(s));
 		check("classify-whitespace-message", review.describeDocDrift(s).includes("whitespace/newline-only edit"), review.describeDocDrift(s));
 		// CRLF vs LF is the same trap in disguise: split the same way parsePlanFile does
-		check("classify-crlf-not-phantom-drift", review.classifyDocDrift(doc, doc.replace(/\n/g, "\r\n"))?.identicalExceptWhitespace === true, "CRLF reflow must not read as a content change");
+		check(
+			"classify-crlf-not-phantom-drift",
+			review.classifyDocDrift(doc, doc.replace(/\n/g, "\r\n"))?.identicalExceptWhitespace === true,
+			"CRLF reflow must not read as a content change",
+		);
 		check("classify-identical-input", review.classifyDocDrift(doc, doc)?.identicalExceptWhitespace === true, "byte-identical input is not a content change");
 	}
 
@@ -526,17 +562,39 @@ section("10. approval baseline (approvedBytesPath)");
 	const doc = "# Gate\n\n## Steps\n\n- [ ] A\n";
 	const hash = (s) => review.sha256Hex(s);
 	const mkPlan = (reviewBlock) => ({
-		id: "p-baseline", version: 1, goal: "Gate", repo: "/r", createdAt: "", updatedAt: "", status: "active",
-		outlook: [], tasks: [], review: reviewBlock,
+		id: "p-baseline",
+		version: 1,
+		goal: "Gate",
+		repo: "/r",
+		createdAt: "",
+		updatedAt: "",
+		status: "active",
+		outlook: [],
+		tasks: [],
+		review: reviewBlock,
 	});
 	const armed = { status: "pending", file: ".pi/plan-review/p.md", contentHash: review.sha256Hex("# OLD\n"), reviewedVersion: 1 };
 
 	const withBaseline = review.applyApprovalEvidence(mkPlan({ ...armed }), doc, "t1", { approvedBytesPath: "/home/u/.pi/plans/p-baseline/approved-doc.md" });
 	check("baseline-recorded-on-approval", withBaseline.review?.approvedBytesPath === "/home/u/.pi/plans/p-baseline/approved-doc.md", JSON.stringify(withBaseline.review ?? null));
-	check("baseline-not-in-evidence", Object.keys(withBaseline.evidence ?? {}).sort().join(",") === "at,contentHash,event,planId,source", JSON.stringify(withBaseline.evidence ?? null));
+	check(
+		"baseline-not-in-evidence",
+		Object.keys(withBaseline.evidence ?? {})
+			.sort()
+			.join(",") === "at,contentHash,event,planId,source",
+		JSON.stringify(withBaseline.evidence ?? null),
+	);
 
 	// a re-approval after drift must not keep the PRE-drift baseline
-	const stale = { status: "approved", source: "manual", file: "f.md", contentHash: review.sha256Hex("# OLD\n"), approvedAt: "e", reviewedVersion: 1, approvedBytesPath: "/old/baseline.md" };
+	const stale = {
+		status: "approved",
+		source: "manual",
+		file: "f.md",
+		contentHash: review.sha256Hex("# OLD\n"),
+		approvedAt: "e",
+		reviewedVersion: 1,
+		approvedBytesPath: "/old/baseline.md",
+	};
 	const reApproved = review.applyApprovalEvidence(mkPlan(stale), doc, "t2");
 	check("baseline-replaced-not-inherited", reApproved.kind === "approved" && reApproved.review?.approvedBytesPath === undefined, JSON.stringify(reApproved.review ?? null));
 	const reApprovedNew = review.applyApprovalEvidence(mkPlan(stale), doc, "t2", { approvedBytesPath: "/new/baseline.md" });

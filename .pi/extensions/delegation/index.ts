@@ -13,11 +13,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type } from "typebox";
-import type {
-	ExtensionAPI,
-	ExtensionCommandContext,
-	ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { DelegationConfig, OutlookItem, Plan, SteerNote, Task } from "./types.ts";
 import { IS_RESUMABLE_TASK, DEFAULT_CONFIG } from "./types.ts";
 import { loadConfig, renderProfileTable, resolveEffectiveBudget } from "./config.ts";
@@ -68,7 +64,20 @@ import {
 import type { DocDriftShape } from "./review.ts";
 import type { AttachedReport, WorkingState } from "./prompts.ts";
 import { buildMissionPrompt, capToBytes, workerProtocol, STANDING_RULES_INJECT_MAX_BYTES } from "./prompts.ts";
-import { capDiffstat, changedFilesSummary, cumulativeState, extractReport, gitStatusBlock, landedFromDelta, landedSummary, noReportDigest, recordGitState, runGit, taskFileDelta, runWorker } from "./worker.ts";
+import {
+	capDiffstat,
+	changedFilesSummary,
+	cumulativeState,
+	extractReport,
+	gitStatusBlock,
+	landedFromDelta,
+	landedSummary,
+	noReportDigest,
+	recordGitState,
+	runGit,
+	taskFileDelta,
+	runWorker,
+} from "./worker.ts";
 import type { WorkerResult } from "./worker.ts";
 import { PROTOCOL_CUSTOM_TYPE, conductorProtocolText, protocolInjection } from "./conductor.ts";
 import {
@@ -176,9 +185,7 @@ export function globalProfileTableSuffix(): string {
 		const t = renderProfileTable(loadConfig(), "Global model profiles:");
 		return t ? `\n${t}` : "";
 	} catch (err) {
-		console.warn(
-			`[delegation] startup: could not render global profile table (${err}) — continuing without it; a bad global defaultProfile will surface at first dispatch.`,
-		);
+		console.warn(`[delegation] startup: could not render global profile table (${err}) — continuing without it; a bad global defaultProfile will surface at first dispatch.`);
 		return "";
 	}
 }
@@ -229,10 +236,7 @@ export interface ResolveWorkerModelCtx {
 	model?: { provider: string; id: string } | null;
 	thinkingLevel?: string;
 	modelRegistry?: {
-		find(
-			provider: string,
-			modelId: string,
-		): { reasoning?: boolean; thinkingLevelMap?: Record<string, unknown> } | undefined;
+		find(provider: string, modelId: string): { reasoning?: boolean; thinkingLevelMap?: Record<string, unknown> } | undefined;
 	} | null;
 }
 
@@ -244,11 +248,7 @@ export interface ResolveWorkerModelCtx {
  * combination would otherwise surface only as a worker that fails silently.
  * Registry miss (unknown model / registry not ready) → warn and pass through.
  */
-function validateModelThinking(
-	model: string | undefined,
-	thinking: string | null,
-	registry: ResolveWorkerModelCtx["modelRegistry"],
-): void {
+function validateModelThinking(model: string | undefined, thinking: string | null, registry: ResolveWorkerModelCtx["modelRegistry"]): void {
 	if (!model) return; // inherit — nothing to validate
 	if (!thinking) return; // no --thinking — nothing to validate
 	const i = model.indexOf("/");
@@ -300,12 +300,7 @@ export function resolveWorkerModel(
 	const profileName = params.profile ?? cfg.defaultProfile ?? null;
 	const profile = profileName ? (cfg.profiles?.[profileName] ?? null) : null;
 	if (profileName && !profile) {
-		throw new Error(
-			`Unknown profile '${profileName}'. Available: ` +
-				[...Object.entries(cfg.profiles ?? {})]
-					.map(([n, p]) => `${n} — ${p.description ?? ""}`)
-					.join(", "),
-		);
+		throw new Error(`Unknown profile '${profileName}'. Available: ` + [...Object.entries(cfg.profiles ?? {})].map(([n, p]) => `${n} — ${p.description ?? ""}`).join(", "));
 	}
 	let model: string | undefined;
 	// a selected profile is AUTHORITATIVE for its dimensions — no fall-through
@@ -317,7 +312,8 @@ export function resolveWorkerModel(
 
 	let thinking: string | null;
 	if (params.thinking != null) thinking = params.thinking;
-	else if (profile) thinking = profile.thinking; // may be null => no --thinking flag
+	else if (profile)
+		thinking = profile.thinking; // may be null => no --thinking flag
 	else if (cfg.thinking != null) thinking = cfg.thinking;
 	else thinking = conductorThinking;
 
@@ -633,9 +629,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 	const sessionFile = verifyTaskFilePath(plan.id, task.id, task.sessionPath, "session");
 	const reportFile = verifyTaskFilePath(plan.id, task.id, task.reportPath, "report");
 	if (sessionFile === null || reportFile === null) {
-		console.warn(
-			`[delegation] task ${task.id} (plan ${plan.id}): recorded file path outside the plan dir (corrupt plan.json) — refusing to run`,
-		);
+		console.warn(`[delegation] task ${task.id} (plan ${plan.id}): recorded file path outside the plan dir (corrupt plan.json) — refusing to run`);
 		Object.assign(task, { status: "failed", failureReason: "error", endedAt: now() });
 		try {
 			const fresh = loadPlan(plan.id);
@@ -662,9 +656,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		if (!fresh) {
 			if (!corruptSaveWarned.has(plan.id)) {
 				corruptSaveWarned.add(plan.id);
-				console.warn(
-					`[delegation] plan ${plan.id} missing or corrupt on disk at executor save (task ${task.id}) — skipping save; stale snapshot not resurrected`,
-				);
+				console.warn(`[delegation] plan ${plan.id} missing or corrupt on disk at executor save (task ${task.id}) — skipping save; stale snapshot not resurrected`);
 			}
 			return;
 		}
@@ -709,30 +701,23 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 	// The tick is wrapped: it is the only unguarded async callback
 	// in the executor, and a disk I/O error (ENOSPC/EACCES) here must log
 	// once and continue — never crash the conductor process.
-	const heartbeatTimer = setInterval(
-		() => {
-			try {
-				saveTask({ heartbeatAt: new Date().toISOString() });
-			} catch (err) {
-				if (!ioSaveWarned) {
-					ioSaveWarned = true;
-					console.warn(
-						`[delegation] heartbeat save failed for ${task.id} (plan ${plan.id}): ${err instanceof Error ? err.message : String(err)} — continuing`,
-					);
-				}
+	const heartbeatTimer = setInterval(() => {
+		try {
+			saveTask({ heartbeatAt: new Date().toISOString() });
+		} catch (err) {
+			if (!ioSaveWarned) {
+				ioSaveWarned = true;
+				console.warn(`[delegation] heartbeat save failed for ${task.id} (plan ${plan.id}): ${err instanceof Error ? err.message : String(err)} — continuing`);
 			}
-		},
-		10_000,
-	);
+		}
+	}, 10_000);
 
 	try {
-		const missionPrompt =
-			opts.missionPromptOverride ??
-			buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission, reportCapBytes: cfg.reportCapBytes });
-			// NOTE: deliberately no standingRules here — /delegation-test is the dev harness for the
-			// mission assembly itself (workerProtocol + REQUIREMENTS rendering with the configured
-			// caps); it runs against a synthetic task, not a live plan, so there are no plan-lifetime
-			// rules to inject. The dispatch_task path above is the one that composes them.
+		const missionPrompt = opts.missionPromptOverride ?? buildMissionPrompt({ taskId: task.id, title: task.title, mission: task.mission, reportCapBytes: cfg.reportCapBytes });
+		// NOTE: deliberately no standingRules here — /delegation-test is the dev harness for the
+		// mission assembly itself (workerProtocol + REQUIREMENTS rendering with the configured
+		// caps); it runs against a synthetic task, not a live plan, so there are no plan-lifetime
+		// rules to inject. The dispatch_task path above is the one that composes them.
 
 		let result: WorkerResult;
 		try {
@@ -798,8 +783,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		// BEFORE the digest is composed because the landed line is git-derived, and a
 		// cut-off worker's own words are not the evidence for what it landed
 		const postGit = cfg.gitRecord ? recordGitState(plan.repo) : null;
-		const delta =
-			preGit?.isGit && postGit?.isGit ? taskFileDelta(preGit, postGit, plan.repo) : null;
+		const delta = preGit?.isGit && postGit?.isGit ? taskFileDelta(preGit, postGit, plan.repo) : null;
 		const landed = delta ? landedFromDelta(delta) : undefined;
 		if (noReport) {
 			extracted.digest = noReportDigest({
@@ -828,9 +812,7 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			// partial report: last assistant text + git state (DESIGN.md §5.2)
 			const extra: string[] = [`\n\n<!-- failure: ${result.failureReason} -->`];
 			if (postGit?.isGit) {
-				extra.push(
-					`\n## Git State At Stop\n- HEAD: ${postGit.preSha ?? "?"}\n- dirty: ${postGit.dirty ? "yes" : "no"}`,
-				);
+				extra.push(`\n## Git State At Stop\n- HEAD: ${postGit.preSha ?? "?"}\n- dirty: ${postGit.dirty ? "yes" : "no"}`);
 				if (postGit.dirty) {
 					extra.push(postGit.statusLines.map((l) => `  ${l}`).join("\n"));
 					// size of the delta, not just porcelain lines: capped diffstat, indented like gitStatusBlock
@@ -873,9 +855,9 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 			// graceful finish: the done+overBudget distinction is carried by overBudget
 			failureReason: gracefulFinish ? null : result.failureReason,
 			// graceful-finish: hard-ceiling stop that still produced a valid report
-			overBudget: gracefulFinish && result.failureReason === "context_budget_exceeded" || undefined,
+			overBudget: (gracefulFinish && result.failureReason === "context_budget_exceeded") || undefined,
 			// graceful-finish: turn-cap stop that still produced a valid handoff report
-			overTurns: gracefulFinish && result.failureReason === "max_turns" || undefined,
+			overTurns: (gracefulFinish && result.failureReason === "max_turns") || undefined,
 			digest: extracted.digest,
 			digestDerived: extracted.digestDerived || undefined,
 			// a cap stop with no report at all: `digest` is the executor's record of
@@ -963,7 +945,10 @@ export function writeCumulativeArtifacts(plan: Plan, task: Task, cfg: Delegation
 	let coveredSection = "";
 	if (st.truncated && st.files.length > 0) {
 		const shown = st.files.slice(0, CUMULATIVE_COVERED_LIST_CAP);
-		const lines = shown.map((p) => `- ${p} — covered by cumulative.diff: ${st.diff.includes(` b/${p}`) ? "yes (header present; the cut may still fall inside)" : "NO — not in the artifact, verify against the git diff below"}`);
+		const lines = shown.map(
+			(p) =>
+				`- ${p} — covered by cumulative.diff: ${st.diff.includes(` b/${p}`) ? "yes (header present; the cut may still fall inside)" : "NO — not in the artifact, verify against the git diff below"}`,
+		);
 		if (st.files.length > shown.length) lines.push(`… (+${st.files.length - shown.length} more paths not listed — verify against the git diff below)`);
 		coveredSection = `\n## TRUNCATED: every changed path, covered by cumulative.diff (cap ${cfg.cumulativeDiffCapBytes} B, ${st.removedBytes} B elided middle-out; list capped at ${CUMULATIVE_COVERED_LIST_CAP} paths)\n${lines.join("\n")}\nWhen anything says NO — or the list is capped, or in doubt — verify against \`git diff ${base}\` directly.\n`;
 	}
@@ -1055,13 +1040,7 @@ function recentScoutReports(repo: string): { id: string; status: string; reportP
  * the artifacts listing and `final-report.md` all have to agree about which plan a scout
  * belongs to. Consistency beats convenience here.
  */
-function copyScoutArtifactsToActivePlan(
-	activePlanId: string,
-	scratchPlanId: string,
-	taskId: string,
-	reportSrc: string | undefined,
-	title: string,
-): string | null {
+function copyScoutArtifactsToActivePlan(activePlanId: string, scratchPlanId: string, taskId: string, reportSrc: string | undefined, title: string): string | null {
 	const hasReport = !!reportSrc && fs.existsSync(reportSrc);
 	const scratchArt = artifactDir(scratchPlanId, taskId);
 	let hasArtifacts = false;
@@ -1172,7 +1151,9 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	if (t.steerings?.length) {
 		const bySource = new Map<string, number>();
 		for (const n of t.steerings) bySource.set(n.source, (bySource.get(n.source) ?? 0) + 1);
-		lines.push(`steered: ${t.steerings.length} note(s) — ${[...bySource].map(([s, c]) => `${c} ${s}`).join(", ")} — at turn(s) ${t.steerings.map((n) => n.turnAtSend ?? "?").join(", ")}`);
+		lines.push(
+			`steered: ${t.steerings.length} note(s) — ${[...bySource].map(([s, c]) => `${c} ${s}`).join(", ")} — at turn(s) ${t.steerings.map((n) => n.turnAtSend ?? "?").join(", ")}`,
+		);
 	}
 	// the plan-wide delta the next (verification) task should read instead of re-deriving it
 	if (fs.existsSync(path.join(planDir(plan.id), "cumulative.diff"))) {
@@ -1183,17 +1164,14 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 	{
 		const adir = artifactDir(plan.id, t.id);
 		const listing = listDirListing(adir);
-		if (listing && listing.entries.length > 0)
-			lines.push(`artifacts: ${adir} — ${formatDirListing(listing)} (durable; listing only, contents not read)`);
+		if (listing && listing.entries.length > 0) lines.push(`artifacts: ${adir} — ${formatDirListing(listing)} (durable; listing only, contents not read)`);
 	}
 	if (t.reportPath) lines.push(`report: ${t.reportPath}`);
 	// resume hint only when the resume guard (IS_RESUMABLE_TASK) will accept it —
 	// a plain done task's session is not resumable
 	if (t.sessionPath) lines.push(`worker session: ${t.sessionPath}${IS_RESUMABLE_TASK(t) ? ` (resume with resumeTaskId="${t.id}")` : ""}`);
 	if (t.overBudget) {
-		lines.push(
-			`Over budget: peak ${t.peakContextTokens} exceeded the ceiling — the report may be incomplete: accept it, or resume via resumeTaskId="${t.id}".`,
-		);
+		lines.push(`Over budget: peak ${t.peakContextTokens} exceeded the ceiling — the report may be incomplete: accept it, or resume via resumeTaskId="${t.id}".`);
 	} else if (t.reportMissing) {
 		lines.push(
 			`NO REPORT: the worker was cut off (${t.turns ?? 0} turns) without writing the report format and no handoff arrived. The digest above is the executor's record of the interruption, NOT a summary of completed work — verify with git, then resume via resumeTaskId="${t.id}" or re-dispatch with a narrower mission and a larger maxTurns.`,
@@ -1203,9 +1181,7 @@ function formatDispatchResult(plan: Plan, t: Task): string {
 			`Over turns: ${t.turns ?? 0} turns reached the turn cap — the handoff report may be incomplete: accept it, or resume via resumeTaskId="${t.id}" for a fresh turn budget.`,
 		);
 	} else if (t.status !== "done") {
-		lines.push(
-			`Failure decision is yours: re-run fresh (sharpen the mission), resume via resumeTaskId="${t.id}", re-scope, or drop from the outlook — say what you chose.`,
-		);
+		lines.push(`Failure decision is yours: re-run fresh (sharpen the mission), resume via resumeTaskId="${t.id}", re-scope, or drop from the outlook — say what you chose.`);
 	}
 	const echo = profileEchoBlock(plan);
 	if (echo) lines.push(echo.trimEnd());
@@ -1231,15 +1207,9 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (changed.length > 0) {
-			let summary = changed
-				.map(
-					(p) =>
-						`${p.id} (${p.repo}) — ${p.tasks.filter((t) => t.status === "interrupted").length} interrupted task(s)`,
-				)
-				.join("; ");
+			let summary = changed.map((p) => `${p.id} (${p.repo}) — ${p.tasks.filter((t) => t.status === "interrupted").length} interrupted task(s)`).join("; ");
 			if (orphans.length > 0) {
-				summary +=
-					`; killed ${orphans.length} orphan worker process(es): ${orphans.map((o) => `${o.taskId}@${o.planId} (pid ${o.pid})`).join(", ")}`;
+				summary += `; killed ${orphans.length} orphan worker process(es): ${orphans.map((o) => `${o.taskId}@${o.planId} (pid ${o.pid})`).join(", ")}`;
 			}
 			notifyUser(ctx, `Recovery: marked stale running tasks interrupted — ${summary}`, orphans.length > 0 ? "warning" : "info");
 		}
@@ -1286,13 +1256,12 @@ export default function (pi: ExtensionAPI) {
 
 	// /plan overlay (DESIGN.md §9.2) — TUI: custom component; other modes: text summary.
 	pi.registerCommand("plan", {
-		description:
-			"Delegation plan: tasks, outlook, report browser (r), live worker tail (l) — TUI overlay; text summary in other modes",
+		description: "Delegation plan: tasks, outlook, report browser (r), live worker tail (l) — TUI overlay; text summary in other modes",
 		handler: async (_args, ctx) => {
 			if (ctx.mode === "tui" && ctx.hasUI && typeof ctx.ui?.custom === "function") {
-				await ctx.ui.custom<void>((tui, theme, _keybindings, done) =>
-					new PlanOverlayComponent(
-						{
+				await ctx.ui.custom<void>(
+					(tui, theme, _keybindings, done) =>
+						new PlanOverlayComponent({
 							tui: tui as unknown as { requestRender(): void; terminal: { columns: number; rows: number } },
 							theme: theme as unknown as { fg(color: string, text: string): string; bold(text: string): string },
 							done: () => done(undefined),
@@ -1326,9 +1295,7 @@ export default function (pi: ExtensionAPI) {
 								// This session's own live task first (the overlay's `running` line is
 								// session-local too); fall back to any task still marked running whose
 								// channel this process holds.
-								const live =
-									overlayState.running?.taskId ??
-									p.tasks.find((x) => x.status === "running" && steerChannels.has(`${p.id}/${x.id}`))?.id;
+								const live = overlayState.running?.taskId ?? p.tasks.find((x) => x.status === "running" && steerChannels.has(`${p.id}/${x.id}`))?.id;
 								if (!live) return { ok: false, why: "no task running in this session" };
 								const trimmed = text.trim();
 								if (!trimmed) return { ok: false, why: "empty note" };
@@ -1336,16 +1303,13 @@ export default function (pi: ExtensionAPI) {
 								if (!send) return { ok: false, why: `no live channel for ${live}` };
 								return send(trimmed, "human") ? { ok: true } : { ok: false, why: "the worker's stdin rejected it" };
 							},
-						},
-					),
+						}),
 				);
 				return;
 			}
 			// non-TUI (print/json): plain text summary instead (§9.2)
 			const plan = getActivePlan();
-			const lines = plan
-				? [planSummaryText(plan, overlayState.running)]
-				: ["No active plan in this session (start one with start_plan)."];
+			const lines = plan ? [planSummaryText(plan, overlayState.running)] : ["No active plan in this session (start one with start_plan)."];
 			let stale: Plan[] = [];
 			try {
 				stale = listRecoverablePlans().filter((p) => p.id !== plan?.id);
@@ -1356,9 +1320,7 @@ export default function (pi: ExtensionAPI) {
 				lines.push("", "Non-terminal plans on disk (recovery affordance):");
 				for (const p of stale) {
 					const age = formatDuration(Date.now() - new Date(p.updatedAt).getTime());
-					lines.push(
-						`  ${p.id} — ${p.goal} — repo ${p.repo} — ${p.tasks.length} task(s) — updated ${age === "unknown" ? "at unknown time" : `${age} ago`}`,
-					);
+					lines.push(`  ${p.id} — ${p.goal} — repo ${p.repo} — ${p.tasks.length} task(s) — updated ${age === "unknown" ? "at unknown time" : `${age} ago`}`);
 				}
 			}
 			emit(ctx, lines.join("\n"));
@@ -1370,7 +1332,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Review gate (headless): /planreview [status|approve|show|resubmit]",
 		handler: async (args, ctx) => {
 			lastUiCtx = ctx as UiCtx;
-			const parts = ((args ?? "").trim().split(/\s+/)).filter(Boolean);
+			const parts = (args ?? "").trim().split(/\s+/).filter(Boolean);
 			const plan = getActivePlan();
 			if (!plan) {
 				emit(ctx, "No active plan in this session.");
@@ -1453,9 +1415,7 @@ const OUTLOOK_ITEM_SCHEMA = Type.Object({
 	title: Type.String({ description: "Short task title (one line)" }),
 	profile: Type.Optional(Type.String({ description: "Intended model profile name" })),
 	detail: Type.Optional(Type.String({ description: "1-3 sentences: what this task will do and why" })),
-	mission: Type.Optional(
-		Type.String({ description: "Optional pre-drafted full mission text (advisory — the conductor adapts it at dispatch)" }),
-	),
+	mission: Type.Optional(Type.String({ description: "Optional pre-drafted full mission text (advisory — the conductor adapts it at dispatch)" })),
 });
 
 // Echo back the STORED
@@ -1496,8 +1456,14 @@ const PLAN_NOTES_ECHO_CHARS = 200;
  * meant to add.
  */
 export function appendPlanNotes(existing: string | undefined, addition: string): string {
-	const cur = (existing ?? "").split("\n").map((l) => l.trim()).filter((l) => l !== "");
-	const lines = addition.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+	const cur = (existing ?? "")
+		.split("\n")
+		.map((l) => l.trim())
+		.filter((l) => l !== "");
+	const lines = addition
+		.split("\n")
+		.map((l) => l.trim())
+		.filter((l) => l !== "");
 	for (const line of lines) if (!cur.includes(line)) cur.push(line);
 	return cur.join("\n\n");
 }
@@ -1513,12 +1479,8 @@ function registerTools(pi: ExtensionAPI): void {
 			"Use start_plan ONLY when the work genuinely spans 2+ tasks or would bloat this session's context (long research, many files). For trivial one-shot work — version bumps, typo fixes, single small edits — do it directly with edit/bash and do NOT create a plan. One active plan per session; advance it with dispatch_task.",
 		],
 		parameters: Type.Object({
-			goal: Type.Optional(
-				Type.String({ description: "What the plan accomplishes (1-2 sentences). Optional when planFile has a '# <goal>' heading." }),
-			),
-			repo: Type.Optional(
-				Type.String({ description: "Absolute path of the target repo (default: current working directory)" }),
-			),
+			goal: Type.Optional(Type.String({ description: "What the plan accomplishes (1-2 sentences). Optional when planFile has a '# <goal>' heading." })),
+			repo: Type.Optional(Type.String({ description: "Absolute path of the target repo (default: current working directory)" })),
 			outlook: Type.Optional(
 				Type.Array(OUTLOOK_ITEM_SCHEMA, {
 					description:
@@ -1537,9 +1499,7 @@ function registerTools(pi: ExtensionAPI): void {
 			const sf = sessionFileOf(ctx);
 			const existing = sf ? listRecoverablePlans().find((p) => p.ownerSession === sf) : undefined;
 			if (existing) {
-				throw new Error(
-					`This session already owns active plan ${existing.id} — advance it with plan_status / dispatch_task (one active plan per session).`,
-				);
+				throw new Error(`This session already owns active plan ${existing.id} — advance it with plan_status / dispatch_task (one active plan per session).`);
 			}
 			const repo = params.repo ? path.resolve(ctx.cwd, params.repo) : ctx.cwd;
 			let repoIsDir = false;
@@ -1583,9 +1543,7 @@ function registerTools(pi: ExtensionAPI): void {
 			if (cfg.reviewGate !== "off") {
 				const doc = planDocContent ?? renderPlanReviewMarkdown(plan, { now: new Date().toISOString() });
 				const hash = sha256Hex(doc);
-				const docRel = planDocContent
-					? path.relative(repo, path.resolve(repo, params.planFile as string))
-					: path.join(cfg.reviewDocDir, `${plan.id}.md`);
+				const docRel = planDocContent ? path.relative(repo, path.resolve(repo, params.planFile as string)) : path.join(cfg.reviewDocDir, `${plan.id}.md`);
 				atomicWrite(path.join(planDir(plan.id), "plan.md"), doc); // plan-dir copy (plan of record for workers)
 				if (!planDocContent) writePlanDoc(repo, cfg.reviewDocDir, `${plan.id}.md`, doc);
 				const prior = evidenceStore.findApprovedByHash(hash);
@@ -1621,10 +1579,9 @@ function registerTools(pi: ExtensionAPI): void {
 				content: [
 					{
 						type: "text",
-						text: `Plan ${plan.id} created (repo: ${repo}).\n` +
-							(plan.outlook.length
-								? `outlook (${plan.outlook.length}):\n${outlookEchoLines(plan.outlook)}\n`
-								: "outlook (0): (none)\n") +
+						text:
+							`Plan ${plan.id} created (repo: ${repo}).\n` +
+							(plan.outlook.length ? `outlook (${plan.outlook.length}):\n${outlookEchoLines(plan.outlook)}\n` : "outlook (0): (none)\n") +
 							profileEchoBlock(plan) +
 							(plan.outlook.length < 2
 								? "Note: 0-1 item plan — if the underlying request is a trivial one-shot edit, do it directly instead of dispatching, then clear this plan with a one-line complete_plan.\n"
@@ -1643,7 +1600,8 @@ function registerTools(pi: ExtensionAPI): void {
 		name: "dispatch_task",
 		label: "Dispatch Task",
 		description:
-			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path. Model profiles: the table below (when global profiles exist) is a GLOBAL-config summary only — repo-level profiles and their effective budgets are NOT listed in this description; the effective profile table for the active plan's repo is echoed in the start_plan and dispatch_task results, so choose profiles from the most recently echoed table." + globalProfileTableSuffix(),
+			"Run ONE worker on the active plan (serial; refuses a second dispatch while one runs). The worker gets a fresh session, the mission, optionally attached prior reports and (on resume) its own prior session. Long-running: streams live. Returns status, digest, changed files, usage/peak context and the report path. Model profiles: the table below (when global profiles exist) is a GLOBAL-config summary only — repo-level profiles and their effective budgets are NOT listed in this description; the effective profile table for the active plan's repo is echoed in the start_plan and dispatch_task results, so choose profiles from the most recently echoed table." +
+			globalProfileTableSuffix(),
 		promptSnippet: "Run one worker task serially on the active plan (long-running)",
 		promptGuidelines: [
 			"dispatch_task missions must name exact file paths and acceptance criteria; attach prior reports via attachReports when their content matters; when a fix task follows an audit task, say the files may have moved since the audit and to locate by text (quote the phrase), not by line number.",
@@ -1672,12 +1630,14 @@ function registerTools(pi: ExtensionAPI): void {
 				}),
 			),
 			contextBudgetTokens: Type.Optional(
-				Type.Number({ description: "Per-task context HARD-ceiling override (graceful-abort threshold; precedence: dispatch param > profile > global; the wrap-up nudge fires once at 75% of the effective budget)" }),
+				Type.Number({
+					description:
+						"Per-task context HARD-ceiling override (graceful-abort threshold; precedence: dispatch param > profile > global; the wrap-up nudge fires once at 75% of the effective budget)",
+				}),
 			),
 			maxTurns: Type.Optional(
 				Type.Number({
-					description:
-						`Per-task turn cap override (default ${DEFAULT_CONFIG.maxTurns}). Size it: a mechanical edit needs ~15–25, code-with-tests ~40–60, code+tests+verification 90–130. At the cap the worker is asked for a handoff report and gets ${Math.round(DEFAULT_CONFIG.handoffGraceMs / 1000)}s to write it; a task cut off with no report is recorded reportMissing — NOT a conclusion (docs: CONDUCTING.md §Sizing).`,
+					description: `Per-task turn cap override (default ${DEFAULT_CONFIG.maxTurns}). Size it: a mechanical edit needs ~15–25, code-with-tests ~40–60, code+tests+verification 90–130. At the cap the worker is asked for a handoff report and gets ${Math.round(DEFAULT_CONFIG.handoffGraceMs / 1000)}s to write it; a task cut off with no report is recorded reportMissing — NOT a conclusion (docs: CONDUCTING.md §Sizing).`,
 				}),
 			),
 			profile: Type.Optional(Type.String({ description: "Model profile name (see available profiles). Omit for the default." })),
@@ -1742,7 +1702,11 @@ function registerTools(pi: ExtensionAPI): void {
 				clearApprovedBytes(plan);
 				savePlan(plan);
 				evidenceStore.record({ planId: plan.id, event: "pending", contentHash: null, at: new Date().toISOString() });
-				announceReviewRearm(ctx, plan, `the plan of record (${plan.review.file}) is not readable on disk, so the approval cannot be re-verified — no bytes to hash, and no change to classify. `);
+				announceReviewRearm(
+					ctx,
+					plan,
+					`the plan of record (${plan.review.file}) is not readable on disk, so the approval cannot be re-verified — no bytes to hash, and no change to classify. `,
+				);
 				throw new Error(
 					`dispatch_task blocked: plan ${plan.id}'s plan of record (${plan.review.file}) is not readable on disk, so the approval cannot be re-verified — the gate is re-armed. ` +
 						`Restore or rewrite that file (the plan-dir copy at ~/.pi/plans/${plan.id}/plan.md is a worker-facing mirror, not the doc of record), then have the human re-approve: /plan (key a) or /planreview approve.`,
@@ -1788,17 +1752,13 @@ function registerTools(pi: ExtensionAPI): void {
 				for (const id of params.attachReports) {
 					const t = plan.tasks.find((x) => x.id === id);
 					if (!t?.reportPath || !fs.existsSync(t.reportPath)) {
-						throw new Error(
-							`attachReports: unknown task or missing report "${id}" (tasks: ${plan.tasks.map((x) => x.id).join(", ") || "none"})`,
-						);
+						throw new Error(`attachReports: unknown task or missing report "${id}" (tasks: ${plan.tasks.map((x) => x.id).join(", ") || "none"})`);
 					}
 					// path trust boundary: a recorded reportPath outside
 					// the plan dir is refused, never read
 					const rp = verifyTaskFilePath(plan.id, t.id, t.reportPath, "report");
 					if (rp === null) {
-						throw new Error(
-							`attachReports: task ${t.id}'s recorded reportPath (${t.reportPath}) is outside the plan dir (corrupt plan.json) — refusing to read it.`,
-						);
+						throw new Error(`attachReports: task ${t.id}'s recorded reportPath (${t.reportPath}) is outside the plan dir (corrupt plan.json) — refusing to read it.`);
 					}
 					const content = fs.readFileSync(rp, "utf8");
 					totalBytes += Buffer.byteLength(content, "utf8");
@@ -1807,8 +1767,8 @@ function registerTools(pi: ExtensionAPI): void {
 				if (totalBytes > cfg.maxAttachedReportBytes) {
 					throw new Error(
 						`Dispatch rejected: attached reports total ${totalBytes} bytes, exceeding maxAttachedReportBytes ${cfg.maxAttachedReportBytes}. ` +
-						`Drop attachments or split the work across tasks — or attach nothing and put the report PATHS in the mission instead: a worker can read ` +
-						`~/.pi/plans/${plan.id}/tasks/<id>/report.md itself (that scales past the byte budget and is the better default for long plans).`,
+							`Drop attachments or split the work across tasks — or attach nothing and put the report PATHS in the mission instead: a worker can read ` +
+							`~/.pi/plans/${plan.id}/tasks/<id>/report.md itself (that scales past the byte budget and is the better default for long plans).`,
 					);
 				}
 			}
@@ -1842,8 +1802,7 @@ function registerTools(pi: ExtensionAPI): void {
 					// drop a trailing corrupt line left by a power cut
 					// mid-append BEFORE the session is read for the preamble / resumed
 					const r = sanitizeSessionFile(eff);
-					if (r && r.droppedBytes > 0)
-						console.warn(`[delegation] sanitized worker session for ${resumedTask.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
+					if (r && r.droppedBytes > 0) console.warn(`[delegation] sanitized worker session for ${resumedTask.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
 					return {
 						resumedTaskId: t.id,
 						resumedTaskStatus: t.status,
@@ -1875,9 +1834,7 @@ function registerTools(pi: ExtensionAPI): void {
 				// worker really continues its own session; the new task keeps its own
 				// report path + task dir. Non-resume: fresh session file. The session
 				// value is the verified (plan-dir-confined) path from above.
-				sessionPath: resumedTask
-					? (resumedSession ?? sessionPath(plan.id, resumedTask.id))
-					: sessionPath(plan.id, taskId),
+				sessionPath: resumedTask ? (resumedSession ?? sessionPath(plan.id, resumedTask.id)) : sessionPath(plan.id, taskId),
 				profile: resolved.profile,
 				model: resolved.model,
 				thinking: resolved.thinking,
@@ -1918,12 +1875,11 @@ function registerTools(pi: ExtensionAPI): void {
 				planContext: cfg.planDocPointer
 					? (() => {
 							const inPlanDir = path.join(planDir(plan.id), "plan.md");
-							const planDocPath = fs.existsSync(inPlanDir)
-								? inPlanDir
-								: plan.review
-									? path.resolve(plan.repo, plan.review.file)
-									: undefined;
-							const prior = plan.tasks.filter((t) => t.status === "done" && t.reportPath).slice(-5).map((t) => t.reportPath as string);
+							const planDocPath = fs.existsSync(inPlanDir) ? inPlanDir : plan.review ? path.resolve(plan.repo, plan.review.file) : undefined;
+							const prior = plan.tasks
+								.filter((t) => t.status === "done" && t.reportPath)
+								.slice(-5)
+								.map((t) => t.reportPath as string);
 							// absolute artifact dir so the worker has a DURABLE place to put
 							// output a later task must read (DESIGN.md §7.4; /tmp is not durable)
 							return { planDocPath, priorReportPaths: prior.length > 0 ? prior : undefined, artifactDir: artifactDir(plan.id, taskId) };
@@ -1937,7 +1893,15 @@ function registerTools(pi: ExtensionAPI): void {
 			// names a profile books that profile's budget (never the "custom" label)
 			const budget = resolveEffectiveBudget(cfg, resolved.selectedProfile, params.contextBudgetTokens);
 			const turnsBudget = params.maxTurns ?? cfg.maxTurns;
-			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile, budgetTokens: budget, turnsBudget };
+			const running: RunningInfo = {
+				taskId,
+				startedAt: new Date(startedAtMs).toISOString(),
+				peakContextTokens: 0,
+				turns: 0,
+				profile: resolved.profile,
+				budgetTokens: budget,
+				turnsBudget,
+			};
 			let lastWidgetUpdate = 0;
 			// expose live state to the /plan overlay (§9.2) + live tool row (§9.3)
 			overlayState.running = running;
@@ -2015,11 +1979,7 @@ function registerTools(pi: ExtensionAPI): void {
 
 				setPlanWidget(ctx, plan, null);
 				if (doneTask.status !== "done") {
-					notifyUser(
-						ctx,
-						`Task ${doneTask.id} ${doneTask.status}${doneTask.failureReason ? ` (${doneTask.failureReason})` : ""} — ${plan.id}`,
-						"warning",
-					);
+					notifyUser(ctx, `Task ${doneTask.id} ${doneTask.status}${doneTask.failureReason ? ` (${doneTask.failureReason})` : ""} — ${plan.id}`, "warning");
 				}
 				// §9.3 expanded row: "Open Issues / Needs Decision" lines from the report
 				let openIssues: string[] = [];
@@ -2074,9 +2034,7 @@ function registerTools(pi: ExtensionAPI): void {
 		description:
 			"Replace the advisory outlook (ordered list of intended-but-undispatched task titles) of the active plan. The outlook is advisory — progress insight and re-briefing, not a contract.",
 		promptSnippet: "Replace the advisory outlook list of the active plan",
-		promptGuidelines: [
-			"Use set_outlook when reality diverges from the plan's intended task list (add, drop, reorder, rename).",
-		],
+		promptGuidelines: ["Use set_outlook when reality diverges from the plan's intended task list (add, drop, reorder, rename)."],
 		parameters: Type.Object({
 			titles: Type.Array(OUTLOOK_ITEM_SCHEMA, {
 				description:
@@ -2084,8 +2042,7 @@ function registerTools(pi: ExtensionAPI): void {
 			}),
 			reReview: Type.Optional(
 				Type.Boolean({
-					description:
-						"Tier 1: re-open the human review gate after this outlook change (the approach holds, the scope changed) — update the plan of record first.",
+					description: "Tier 1: re-open the human review gate after this outlook change (the approach holds, the scope changed) — update the plan of record first.",
 				}),
 			),
 		}),
@@ -2174,9 +2131,13 @@ function registerTools(pi: ExtensionAPI): void {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const plan = getActivePlan();
-			if (!plan) throw new Error("set_plan_notes: no active plan in this session — standing rules are plan-scoped, so start_plan first (repo-wide defaults belong in .pi/delegation.json).");
+			if (!plan)
+				throw new Error("set_plan_notes: no active plan in this session — standing rules are plan-scoped, so start_plan first (repo-wide defaults belong in .pi/delegation.json).");
 			const incoming = params.notes ?? "";
-			if (!incoming.trim()) throw new Error("set_plan_notes: `notes` is empty — pass the rule text (this tool has no clear mode on purpose: replace with the text you actually want, or leave the rules alone).");
+			if (!incoming.trim())
+				throw new Error(
+					"set_plan_notes: `notes` is empty — pass the rule text (this tool has no clear mode on purpose: replace with the text you actually want, or leave the rules alone).",
+				);
 			const mode = params.mode === "append" ? "append" : "replace";
 			// Disk-fresh merge write (same reason as set_outlook: pi runs sibling tool calls in
 			// parallel, so merging against on-disk state is the only way a concurrent write is
@@ -2201,9 +2162,10 @@ function registerTools(pi: ExtensionAPI): void {
 			if (!saved) savePlan(plan);
 			setPlanWidget(ctx as UiCtx, saved ?? plan, null);
 			const bytes = Buffer.byteLength(notes, "utf8");
-			const overInject = bytes > STANDING_RULES_INJECT_MAX_BYTES
-				? ` — ⚠ missions carry these capped middle-out at ${STANDING_RULES_INJECT_MAX_BYTES} bytes, so ${bytes - STANDING_RULES_INJECT_MAX_BYTES} bytes will fall in the cut: trim.`
-				: "";
+			const overInject =
+				bytes > STANDING_RULES_INJECT_MAX_BYTES
+					? ` — ⚠ missions carry these capped middle-out at ${STANDING_RULES_INJECT_MAX_BYTES} bytes, so ${bytes - STANDING_RULES_INJECT_MAX_BYTES} bytes will fall in the cut: trim.`
+					: "";
 			const echo = Array.from(notes).slice(0, PLAN_NOTES_ECHO_CHARS).join("").replace(/\n/g, " | ") + (Array.from(notes).length > PLAN_NOTES_ECHO_CHARS ? "…" : "");
 			return {
 				content: [{ type: "text", text: `Standing rules ${mode === "append" ? "appended" : "replaced"} (${bytes} bytes)${overInject}:\n${echo}` }],
@@ -2228,7 +2190,8 @@ function registerTools(pi: ExtensionAPI): void {
 			message: Type.String({ description: "The note (short; it is delivered verbatim, labelled as from the conductor)" }),
 			taskId: Type.Optional(
 				Type.String({
-					description: "Optional guard: the task id you believe is running. Execution is serial so there is only one — a mismatch rejects rather than steering a task you did not mean to touch.",
+					description:
+						"Optional guard: the task id you believe is running. Execution is serial so there is only one — a mismatch rejects rather than steering a task you did not mean to touch.",
 				}),
 			),
 		}),
@@ -2306,8 +2269,7 @@ function registerTools(pi: ExtensionAPI): void {
 			if (!plan) throw new Error("No active plan in this session — call start_plan first.");
 			if (isBusy(plan.id)) throw new Error("A task is still running — wait for it to finish before completing the plan.");
 			if (params.superseded) {
-				if (!params.reason?.trim())
-					throw new Error("complete_plan(superseded: true) requires reason — why the pathway failed and what the successor should carry over.");
+				if (!params.reason?.trim()) throw new Error("complete_plan(superseded: true) requires reason — why the pathway failed and what the successor should carry over.");
 				const finalReport = supersedePlan(plan, params.summary, params.reason.trim(), params.successorPlanFile);
 				activePlanId = null;
 				clearPlanWidget(ctx);
@@ -2354,9 +2316,7 @@ function registerTools(pi: ExtensionAPI): void {
 					{
 						type: "text",
 						text:
-							`Plan ${plan.id} complete.\nfinal report: ${finalReport}` +
-							warn +
-							`\nNow tell the user: what was accomplished, what you verified and how, and anything still open.`,
+							`Plan ${plan.id} complete.\nfinal report: ${finalReport}` + warn + `\nNow tell the user: what was accomplished, what you verified and how, and anything still open.`,
 					},
 				],
 				details: { planId: plan.id, finalReport, tasks: plan.tasks.length, notDone, openTasks: open.length, closedByResume: closed.length },
@@ -2407,9 +2367,14 @@ function registerTools(pi: ExtensionAPI): void {
 					`tasks: ${plan.tasks.length} total (${done} done, ${notDone} ${closedResume.length > 0 ? "genuinely open" : "not done"}, ${closedResume.length > 0 ? `${closedResume.length} closed by resume (${closedResume.map((t) => `${t.id}→${t.resumedBy}`).join(", ")}), ` : ""}${runningTasks} running)`,
 				);
 				for (const t of plan.tasks) {
-					lines.push(`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.landed ? ` · ${landedSummary(t, true)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.resumedBy ? ` · → resumed by ${t.resumedBy}` : ""}${t.resumedFrom ? ` · resumes ${t.resumedFrom}` : ""}${t.steerings?.length ? ` · steered ×${t.steerings.length}` : ""}${t.profile ? ` · ${t.profile}` : ""}`);
+					lines.push(
+						`  ${t.id} [${t.status}] ${t.title}${t.peakContextTokens ? ` · ctx ${formatTokensK(t.peakContextTokens)}` : ""}${t.landed ? ` · ${landedSummary(t, true)}` : ""}${t.overBudget ? " · ⚠ over-budget" : ""}${t.overTurns ? " · ⚠ over-turns" : ""}${t.verifies ? ` · verifies ${t.verifies}` : ""}${t.resumedBy ? ` · → resumed by ${t.resumedBy}` : ""}${t.resumedFrom ? ` · resumes ${t.resumedFrom}` : ""}${t.steerings?.length ? ` · steered ×${t.steerings.length}` : ""}${t.profile ? ` · ${t.profile}` : ""}`,
+					);
 					if (t.digest) {
-						const firstBullet = t.digest.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
+						const firstBullet = t.digest
+							.split("\n")
+							.map((l) => l.trim())
+							.find((l) => l.startsWith("-"));
 						if (firstBullet) lines.push(`      ${firstBullet}`);
 					}
 				}
@@ -2421,7 +2386,9 @@ function registerTools(pi: ExtensionAPI): void {
 					const n = plan.notes.trim();
 					const bytes = Buffer.byteLength(n, "utf8");
 					const [capped] = capToBytes(n, STANDING_RULES_INJECT_MAX_BYTES);
-					lines.push(`standing rules: ${bytes} bytes${bytes > STANDING_RULES_INJECT_MAX_BYTES ? ` (⚠ injected copy is capped middle-out at ${STANDING_RULES_INJECT_MAX_BYTES} — trim)` : ""} — set with set_plan_notes; in every later mission, above MISSION`);
+					lines.push(
+						`standing rules: ${bytes} bytes${bytes > STANDING_RULES_INJECT_MAX_BYTES ? ` (⚠ injected copy is capped middle-out at ${STANDING_RULES_INJECT_MAX_BYTES} — trim)` : ""} — set with set_plan_notes; in every later mission, above MISSION`,
+					);
 					lines.push(...capped.split("\n").map((l) => `  | ${l}`));
 				}
 				// the outlook↔tN bridge, printed rather than held in the conductor's head (skipped
@@ -2469,7 +2436,9 @@ function registerTools(pi: ExtensionAPI): void {
 		description:
 			"One-off scout worker: runs a single self-contained research mission in a SCRATCH plan (never the active plan) and returns status + digest + report path. Use it for anything whose RESULT later work should read while nothing changes: a lookup, a repo-wide audit or inventory, a feasibility probe, a blast-radius check before a risky change. No plan required; works with an active plan. Advisory result — distinct from dispatch_task, which dispatches into the active plan.",
 		promptSnippet: "Run a one-off scout worker (no plan needed)",
-		promptGuidelines: ["Use dispatch_scout for self-contained research that must not touch the active plan: a lookup ('how does repo X do Y'), a repo-wide audit or inventory, a feasibility probe, or a blast-radius check before a risky change. Its report is advisory — put its path in the later missions that need it."],
+		promptGuidelines: [
+			"Use dispatch_scout for self-contained research that must not touch the active plan: a lookup ('how does repo X do Y'), a repo-wide audit or inventory, a feasibility probe, or a blast-radius check before a risky change. Its report is advisory — put its path in the later missions that need it.",
+		],
 		parameters: Type.Object({
 			mission: Type.String({ description: "Self-contained mission: exact question, paths to inspect, what to report" }),
 			title: Type.Optional(Type.String({ description: "Short title (default: first words of the mission)" })),
@@ -2522,7 +2491,15 @@ function registerTools(pi: ExtensionAPI): void {
 			const startedAtMs = Date.now();
 			const budget = resolveEffectiveBudget(cfg, resolved.selectedProfile, params.contextBudgetTokens);
 			const turnsBudget = params.maxTurns ?? cfg.maxTurns;
-			const running: RunningInfo = { taskId, startedAt: new Date(startedAtMs).toISOString(), peakContextTokens: 0, turns: 0, profile: resolved.profile, budgetTokens: budget, turnsBudget };
+			const running: RunningInfo = {
+				taskId,
+				startedAt: new Date(startedAtMs).toISOString(),
+				peakContextTokens: 0,
+				turns: 0,
+				profile: resolved.profile,
+				budgetTokens: budget,
+				turnsBudget,
+			};
 			const slug = scoutSlug(task.title);
 			let lastWidgetUpdate = 0;
 			setScoutWidget(ctx, slug, running);
@@ -2555,7 +2532,10 @@ function registerTools(pi: ExtensionAPI): void {
 				});
 				// terminal the scratch plan (its final report records the scout outcome) —
 				// it must never surface in the recovery scan (listRecoverablePlans)
-				const firstBullet = doneTask.digest?.split("\n").map((l) => l.trim()).find((l) => l.startsWith("-"));
+				const firstBullet = doneTask.digest
+					?.split("\n")
+					.map((l) => l.trim())
+					.find((l) => l.startsWith("-"));
 				completePlan(plan, `Scout [${doneTask.status}] ${doneTask.title} — ${firstBullet ?? "(no digest)"}`);
 				// when a plan is active for this session AND belongs to this scout's repo, its
 				// artifacts dir gets a copy of the scout's WHOLE durable output — report plus scratch
@@ -2638,15 +2618,13 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 			emit(ctx, `No such plan: ${planArg}`);
 			return;
 		}
-		const task = taskArg
-			? plan.tasks.find((t) => t.id === taskArg)
-			: [...plan.tasks].reverse().find((t) => IS_RESUMABLE_TASK(t));
+		const task = taskArg ? plan.tasks.find((t) => t.id === taskArg) : [...plan.tasks].reverse().find((t) => IS_RESUMABLE_TASK(t));
 		if (!task) {
 			emit(
 				ctx,
-				`Plan ${plan.id} has no resumable task${taskArg ? ` ${taskArg}` : ""} (resumable: failed/interrupted/cancelled, or done (over budget); statuses: ${plan.tasks
-					.map((t) => `${t.id}:${t.status}`)
-					.join(", ") || "empty"})`,
+				`Plan ${plan.id} has no resumable task${taskArg ? ` ${taskArg}` : ""} (resumable: failed/interrupted/cancelled, or done (over budget); statuses: ${
+					plan.tasks.map((t) => `${t.id}:${t.status}`).join(", ") || "empty"
+				})`,
 			);
 			return;
 		}
@@ -2687,12 +2665,20 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 		// sanitize the session file before resume (same guard as
 		// dispatch_task's resume branch) so a power-cut truncation never reaches the worker
 		const r = sanitizeSessionFile(devSession);
-		if (r && r.droppedBytes > 0)
-			console.warn(`[delegation] sanitized worker session for ${task.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
+		if (r && r.droppedBytes > 0) console.warn(`[delegation] sanitized worker session for ${task.id}: dropped ${r.droppedBytes} corrupt byte(s)`);
 		runningPlans.add(plan.id);
 		emit(ctx, `▶ ${plan.id} ${task.id}: resuming worker (session ${task.sessionPath})…`);
 		try {
-			const { task: doneTask } = await executeTask({ plan, task, model: resolved.model, thinking: resolved.thinking, profile: resolved.profile, selectedProfile: resolved.selectedProfile, onLine, missionPromptOverride: prompt });
+			const { task: doneTask } = await executeTask({
+				plan,
+				task,
+				model: resolved.model,
+				thinking: resolved.thinking,
+				profile: resolved.profile,
+				selectedProfile: resolved.selectedProfile,
+				onLine,
+				missionPromptOverride: prompt,
+			});
 			emitTaskOutcome(ctx, plan, doneTask);
 		} finally {
 			runningPlans.delete(plan.id);
@@ -2724,7 +2710,15 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 	runningPlans.add(plan.id);
 	emit(ctx, `▶ ${plan.id} ${task.id}: running worker (cwd ${plan.repo})…`);
 	try {
-		const { task: doneTask } = await executeTask({ plan, task, model: resolved.model, thinking: resolved.thinking, profile: resolved.profile, selectedProfile: resolved.selectedProfile, onLine });
+		const { task: doneTask } = await executeTask({
+			plan,
+			task,
+			model: resolved.model,
+			thinking: resolved.thinking,
+			profile: resolved.profile,
+			selectedProfile: resolved.selectedProfile,
+			onLine,
+		});
 		emitTaskOutcome(ctx, plan, doneTask);
 	} finally {
 		runningPlans.delete(plan.id);

@@ -25,7 +25,8 @@ export const PROTOCOL_CUSTOM_TYPE = "delegation-protocol";
  * bullet instead of a hard-coded default. */
 export function conductorProtocolText(plan: Plan, profileTable?: string, globalBudget?: number): string {
 	const budget = typeof globalBudget === "number" && Number.isFinite(globalBudget) && globalBudget > 0 ? globalBudget : DEFAULT_CONFIG.contextBudgetTokens;
-	return `Delegation protocol — plan ${plan.id} is ACTIVE.
+	return (
+		`Delegation protocol — plan ${plan.id} is ACTIVE.
 Goal: ${plan.goal}
 Repo: ${plan.repo}
 Plan truth lives on disk (~/.pi/plans/${plan.id}/). Your context is persisted and resumable, but re-deriving what you already knew costs what you already paid — anything a later task must know belongs on disk: the plan doc, a mission, or a report.
@@ -47,7 +48,9 @@ Loop (one decision at a time):
 3. Don't do planned work yourself — a dispatched mission's work belongs to the worker (read files and run checks to VERIFY results; that is your job). Out-of-plan or trivial work you may handle directly, with one test: if making the edit yourself means reading more than a screenful, dispatch it and put what you learned into the mission instead.
 4. Weigh every user message at each decision point: substantial direction folds into the next mission or outlook; trivial or off-plan asks you may handle directly and note it.
 5. On task failure you choose: re-run fresh (sharpen the mission), resume via resumeTaskId, re-scope, or drop — and say what you chose. A context_budget_exceeded failure is re-run with a LARGER contextBudgetTokens (+50–100k) AND a sharpened mission — never the same budget unchanged.
-6. Before complete_plan, verify independently: review the cumulative git diff since the plan started, run the repo's checks on the touched files, and resolve or explicitly defer each task's "Needs Decision" items. Committing is yours: prefer one commit per task over one at the end (a defect is bisectable only if the work is separable), and checkpoint before a task that renames or renumbers text others have touched. Messages like "plan ${plan.id} t<n>: <title>". Workers never commit — they share your working tree, so their commits would interleave and be unattributable; that changes only if a worker ever gets its own tree.` + (profileTable ? `\n\n${profileTable}` : "");
+6. Before complete_plan, verify independently: review the cumulative git diff since the plan started, run the repo's checks on the touched files, and resolve or explicitly defer each task's "Needs Decision" items. Committing is yours: prefer one commit per task over one at the end (a defect is bisectable only if the work is separable), and checkpoint before a task that renames or renumbers text others have touched. Messages like "plan ${plan.id} t<n>: <title>". Workers never commit — they share your working tree, so their commits would interleave and be unattributable; that changes only if a worker ever gets its own tree.` +
+		(profileTable ? `\n\n${profileTable}` : "")
+	);
 }
 
 /** True when the active session context already carries the protocol message. */
@@ -55,8 +58,7 @@ function sessionHasProtocolMessage(ctx: ExtensionContext): boolean {
 	try {
 		return ctx.sessionManager
 			.buildContextEntries()
-			.some((e) => (e as { type?: string; customType?: string })?.type === "custom_message" &&
-				(e as { customType?: string }).customType === PROTOCOL_CUSTOM_TYPE);
+			.some((e) => (e as { type?: string; customType?: string })?.type === "custom_message" && (e as { customType?: string }).customType === PROTOCOL_CUSTOM_TYPE);
 	} catch {
 		return false;
 	}

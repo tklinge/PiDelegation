@@ -127,7 +127,7 @@ export function buildMissionPrompt(opts: {
 	/** Report size cap in bytes rendered into the report-format instruction (default 8192). */
 	reportCapBytes?: number;
 	/** Plan-of-record + prior-report paths (paths only — the worker reads files itself). */
-	planContext?: { planDocPath?: string; priorReportPaths?: string[]; /** Durable per-task artifact dir (absolute); see DESIGN.md §7.4. */ artifactDir?: string };
+	planContext?: { planDocPath?: string; priorReportPaths?: string[] /** Durable per-task artifact dir (absolute); see DESIGN.md §7.4. */; artifactDir?: string };
 	/**
 	 * Plan-lifetime standing rules (`Plan.notes`, set by the conductor via `set_plan_notes`;
 	 * DESIGN.md §6.1, §7.3). Rendered as a labelled block ABOVE `MISSION` and capped
@@ -146,16 +146,12 @@ export function buildMissionPrompt(opts: {
 	// survive a cap — see capToBytes' middle-out rationale).
 	if (opts.standingRules?.trim()) {
 		const [rules] = capToBytes(opts.standingRules.trim(), STANDING_RULES_INJECT_MAX_BYTES);
-		parts.push(
-			`\nSTANDING RULES (plan-lifetime constraints — they apply to this task in addition to the mission; they do not change the acceptance criteria below)\n${rules}`,
-		);
+		parts.push(`\nSTANDING RULES (plan-lifetime constraints — they apply to this task in addition to the mission; they do not change the acceptance criteria below)\n${rules}`);
 	}
 	parts.push(`\nMISSION\n${opts.mission.trim()}`);
 
 	if (opts.attachedReports && opts.attachedReports.length > 0) {
-		const blocks = opts.attachedReports.map(
-			(r) => `## Report ${r.taskId}: ${r.title}\n${r.content.trim()}`,
-		);
+		const blocks = opts.attachedReports.map((r) => `## Report ${r.taskId}: ${r.title}\n${r.content.trim()}`);
 		parts.push(`\nCONTEXT FROM PRIOR TASKS\n${blocks.join("\n\n")}`);
 	}
 
@@ -188,9 +184,7 @@ export function buildMissionPrompt(opts: {
 				`Artifact dir: ${pc.artifactDir} — DURABLE output goes here: any file a later task (or you, on a resume) must read belongs in this dir. Throwaway scratch alone stays in /tmp.`,
 			);
 		if (pc.priorReportPaths && pc.priorReportPaths.length > 0)
-			lines.push(
-				`Prior task reports: ${pc.priorReportPaths.join(", ")} — attach-reports content was inlined above; read further detail from these files.`,
-			);
+			lines.push(`Prior task reports: ${pc.priorReportPaths.join(", ")} — attach-reports content was inlined above; read further detail from these files.`);
 		parts.push(`\nPLAN OF RECORD\n${lines.join("\n")}`);
 	}
 
@@ -328,11 +322,15 @@ export function capToBytes(text: string, maxBytes: number): [string, number] {
 		.filter((l) => /^#{1,6}[ \t]+\S/.test(l))
 		.filter((l) => !head.includes(l))
 		.map((l) => l.replace(/^#+[ \t]*/, "").trim());
-	let marker = `… [middle truncated: ${removed} bytes removed` +
+	let marker =
+		`… [middle truncated: ${removed} bytes removed` +
 		(elided.length > 0
-			? `; ${elided.length} section(s) elided: ${elided.slice(0, 4).map((h) => `"${h}"`).join(", ")}${elided.length > 4 ? ` +${elided.length - 4} more` : ""}`
-			: "; no section heading fell in the cut") + "]";
+			? `; ${elided.length} section(s) elided: ${elided
+					.slice(0, 4)
+					.map((h) => `"${h}"`)
+					.join(", ")}${elided.length > 4 ? ` +${elided.length - 4} more` : ""}`
+			: "; no section heading fell in the cut") +
+		"]";
 	if (Buffer.byteLength(marker, "utf8") > reserve) marker = `… [middle truncated: ${removed} bytes removed]`;
 	return [`${head}${marker}\n${tail}`, removed];
 }
-

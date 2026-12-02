@@ -9,7 +9,9 @@
 		"includes": [".pi/extensions/delegation/**/*.ts", "test/**/*.mjs"]
 	},
 	"formatter": {
-		"enabled": false
+		"enabled": true,
+		"indentStyle": "tab",
+		"lineWidth": 180
 	},
 	"assist": {
 		"enabled": false

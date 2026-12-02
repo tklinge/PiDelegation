@@ -15,17 +15,7 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import type { Plan, Task, TaskLanded, OutlookItem, PlanReview } from "./types.ts";
 import { IS_TERMINAL_PLAN } from "./types.ts";
 import { loadConfig } from "./config.ts";
-import {
-	changedFilesSummary,
-	landedSummary,
-	extractReport,
-	gitChangedSinceSha,
-	isPidAlive,
-	killProcessLadder,
-	readProcStartTime,
-	recordGitState,
-	runGit,
-} from "./worker.ts";
+import { changedFilesSummary, landedSummary, extractReport, gitChangedSinceSha, isPidAlive, killProcessLadder, readProcStartTime, recordGitState, runGit } from "./worker.ts";
 
 // ---------------------------------------------------------------- paths
 
@@ -148,9 +138,7 @@ export function formatDirListing(l: DirListing): string {
 export function newPlanId(goal: string): string {
 	const now = new Date();
 	const pad = (n: number) => String(n).padStart(2, "0");
-	const stamp =
-		`${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
-		`-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+	const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` + `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 	const slug =
 		goal
 			.toLowerCase()
@@ -207,12 +195,7 @@ export function writePrivateFile(file: string, data: string): void {
  * within the same plan, DESIGN §5.3). Anything else → null: the caller must
  * REFUSE (never read/write/truncate a file outside the plan dir).
  */
-export function verifyTaskFilePath(
-	planId: string,
-	taskId: string,
-	stored: string | undefined,
-	kind: "session" | "report",
-): string | null {
+export function verifyTaskFilePath(planId: string, taskId: string, stored: string | undefined, kind: "session" | "report"): string | null {
 	const derived = kind === "session" ? sessionPath(planId, taskId) : reportPath(planId, taskId);
 	if (typeof stored !== "string" || stored.length === 0) return derived;
 	const resolved = path.resolve(stored);
@@ -278,9 +261,7 @@ export function loadPlan(planId: string): Plan | null {
 		const parsed = JSON.parse(raw);
 		if (!parsed || typeof parsed !== "object" || !parsed.id || !Array.isArray(parsed.tasks)) return null;
 		// plan-level minimum shape
-		parsed.outlook = Array.isArray(parsed.outlook)
-			? parsed.outlook.filter((x: unknown) => typeof x === "string" || (x !== null && typeof x === "object"))
-			: [];
+		parsed.outlook = Array.isArray(parsed.outlook) ? parsed.outlook.filter((x: unknown) => typeof x === "string" || (x !== null && typeof x === "object")) : [];
 		if (typeof parsed.goal !== "string") parsed.goal = "";
 		if (typeof parsed.repo !== "string") parsed.repo = "";
 		if (parsed.status !== "active" && parsed.status !== "complete" && parsed.status !== "aborted" && parsed.status !== "superseded") parsed.status = "active";
@@ -535,11 +516,7 @@ export const RECOVERY_GRACE_MS = 30_000;
  * next dispatch's WORKING STATE preamble is complete after a power loss.
  * onOrphanKilled is invoked once per killed orphan (notify the user).
  */
-export function recoverStalePlans(
-	nowMs = Date.now(),
-	graceMs = RECOVERY_GRACE_MS,
-	onOrphanKilled?: (info: { planId: string; taskId: string; pid: number }) => void,
-): Plan[] {
+export function recoverStalePlans(nowMs = Date.now(), graceMs = RECOVERY_GRACE_MS, onOrphanKilled?: (info: { planId: string; taskId: string; pid: number }) => void): Plan[] {
 	const changed: Plan[] = [];
 	for (const plan of listRecoverablePlans()) {
 		let dirty = false;
@@ -559,11 +536,7 @@ export function recoverStalePlans(
 			if (typeof task.pid === "number") {
 				const alive = isPidAlive(task.pid);
 				const curStart = alive ? readProcStartTime(task.pid) : null;
-				const sameProc =
-					alive &&
-					typeof task.pidStartTime === "string" &&
-					curStart !== null &&
-					curStart === task.pidStartTime;
+				const sameProc = alive && typeof task.pidStartTime === "string" && curStart !== null && curStart === task.pidStartTime;
 				if (sameProc && killProcessLadder(task.pid)) {
 					onOrphanKilled?.({ planId: plan.id, taskId: task.id, pid: task.pid });
 				}
@@ -638,14 +611,16 @@ export function sanitizeSessionFile(file: string): { droppedBytes: number } | nu
 	let droppedBytes = 0;
 	const kept: string[] = [];
 	for (const line of raw.split("\n")) {
-		const ok = line.trim() === "" || (() => {
-			try {
-				JSON.parse(line);
-				return true;
-			} catch {
-				return false;
-			}
-		})();
+		const ok =
+			line.trim() === "" ||
+			(() => {
+				try {
+					JSON.parse(line);
+					return true;
+				} catch {
+					return false;
+				}
+			})();
 		if (ok) {
 			kept.push(line);
 		} else {
@@ -801,7 +776,35 @@ export type OutlookMatchVia = "exact" | "mission" | "title" | null;
 const TITLE_STOP = new Set(["the", "a", "an"]);
 /** Mission prose carries ordinary English, so its comparison drops a wider function-word set —
  * otherwise containment is dominated by shared stopwords and every pair looks alike. */
-const MISSION_STOP = new Set([...TITLE_STOP, "and", "or", "to", "of", "in", "on", "for", "with", "by", "at", "as", "is", "are", "be", "it", "its", "that", "this", "from", "do", "not", "so", "than", "into", "their", "they"]);
+const MISSION_STOP = new Set([
+	...TITLE_STOP,
+	"and",
+	"or",
+	"to",
+	"of",
+	"in",
+	"on",
+	"for",
+	"with",
+	"by",
+	"at",
+	"as",
+	"is",
+	"are",
+	"be",
+	"it",
+	"its",
+	"that",
+	"this",
+	"from",
+	"do",
+	"not",
+	"so",
+	"than",
+	"into",
+	"their",
+	"they",
+]);
 /** Title fuzz: token containment (shared / smaller side) over this, with at least this many shared
  * tokens. 2 shared is the floor because a real plan has short titles sharing one domain word
  * ("plan", "docs") and one shared word is not a mapping. */
@@ -1004,11 +1007,13 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 			// makes a failed predecessor and its done successor one thread of work
 			t.resumedBy ? `→ resumed by ${t.resumedBy}` : null,
 			t.resumedFrom ? `resumes ${t.resumedFrom}` : null,
-			t.steerings?.length ? `steered ×${t.steerings.length} (${t.steerings.map((n) => `${n.source}@t${n.turnAtSend ?? "?"}`).join(", ")})` : null,			// content-based delta, qualified when the baseline was already dirty
+			t.steerings?.length ? `steered ×${t.steerings.length} (${t.steerings.map((n) => `${n.source}@t${n.turnAtSend ?? "?"}`).join(", ")})` : null, // content-based delta, qualified when the baseline was already dirty
 			changedFilesSummary(t) !== "none" ? `files: ${changedFilesSummary(t)}` : null,
 			durationLabel(t),
 			t.reportPath ? `report: ${t.reportPath}` : null,
-		].filter(Boolean).join(" · ");
+		]
+			.filter(Boolean)
+			.join(" · ");
 		lines.push(`_${meta}_`);
 		if (t.digest) lines.push(t.digest);
 		lines.push("");
@@ -1021,7 +1026,9 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 		lines.push("No outlook items — nothing to map.");
 	} else {
 		lines.push(...outlookTaskMapLines(plan, "- "));
-		lines.push("Task ids are assigned in dispatch order; the left column is the task, the right the outlook item it came from (`—` = no outlook match, `(nearest match?)` = best-effort match on shared mission or title wording).");
+		lines.push(
+			"Task ids are assigned in dispatch order; the left column is the task, the right the outlook item it came from (`—` = no outlook match, `(nearest match?)` = best-effort match on shared mission or title wording).",
+		);
 	}
 	lines.push("");
 	lines.push("## Caveats / could not verify");
@@ -1059,21 +1066,22 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 	for (const t of plan.tasks) {
 		const adir = artifactDir(plan.id, t.id);
 		const listing = listDirListing(adir);
-		if (listing && listing.entries.length > 0)
-			artifactLines.push(`- \`${adir}\` (${t.id}): ${formatDirListing(listing)}`);
+		if (listing && listing.entries.length > 0) artifactLines.push(`- \`${adir}\` (${t.id}): ${formatDirListing(listing)}`);
 	}
 	const scoutRoot = artifactsDir(plan.id);
 	let scoutNames: string[] = [];
 	try {
-		scoutNames = fs.readdirSync(scoutRoot).filter((n) => n.startsWith("scout-")).sort();
+		scoutNames = fs
+			.readdirSync(scoutRoot)
+			.filter((n) => n.startsWith("scout-"))
+			.sort();
 	} catch {
 		/* no artifacts dir at all */
 	}
 	for (const name of scoutNames) {
 		const sdir = path.join(scoutRoot, name);
 		const listing = listDirListing(sdir);
-		if (listing && listing.entries.length > 0)
-			artifactLines.push(`- \`${sdir}\` (scout copy): ${formatDirListing(listing)}`);
+		if (listing && listing.entries.length > 0) artifactLines.push(`- \`${sdir}\` (scout copy): ${formatDirListing(listing)}`);
 	}
 	if (artifactLines.length === 0) lines.push("None.");
 	else {
@@ -1082,8 +1090,7 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 	}
 	lines.push("");
 	lines.push("## Plan commits (git log --stat)");
-	const log =
-		plan.repo && runGit(plan.repo, ["log", "--stat", `--grep=plan ${plan.id}`, "-20"])?.trim();
+	const log = plan.repo && runGit(plan.repo, ["log", "--stat", `--grep=plan ${plan.id}`, "-20"])?.trim();
 	if (log) lines.push("```\n" + log + "\n```");
 	else lines.push(`No commits matching the \`plan ${plan.id}\` convention found (convention: plan <id> t<n>: <title>).`);
 	return lines.join("\n") + "\n";

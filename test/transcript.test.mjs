@@ -39,25 +39,81 @@ const fixtureLines = [
 	JSON.stringify({ type: "model_change", id: "bbbb2222", parentId: "aaaa1111", timestamp: "2026-08-25T00:00:00.002Z", provider: "P", modelId: "m" }),
 	JSON.stringify({ type: "thinking_level_change", id: "cccc3333", parentId: "bbbb2222", timestamp: "2026-08-25T00:00:00.003Z", thinkingLevel: "high" }),
 	// skipped: user message (mission is shown elsewhere)
-	JSON.stringify({ type: "message", id: "00000001", parentId: "cccc3333", timestamp: "2026-08-25T00:00:00.004Z", message: { role: "user", content: [{ type: "text", text: "TASK: do the thing\n(full mission body here)" }], timestamp: 1787000000004 } }),
+	JSON.stringify({
+		type: "message",
+		id: "00000001",
+		parentId: "cccc3333",
+		timestamp: "2026-08-25T00:00:00.004Z",
+		message: { role: "user", content: [{ type: "text", text: "TASK: do the thing\n(full mission body here)" }], timestamp: 1787000000004 },
+	}),
 	// assistant: multi-line thinking, multi-line text, one toolCall with long path
-	JSON.stringify({ type: "message", id: "00000002", parentId: "00000001", timestamp: "2026-08-25T00:00:01.000Z", message: { role: "assistant", content: [
-		{ type: "thinking", thinking: "Plan A: check the file\nThen run the test", thinkingSignature: "s" },
-		{ type: "text", text: "Here is the answer.\nSecond paragraph line." },
-		{ type: "toolCall", id: "call_1", name: "read", arguments: { path: LONG_PATH } },
-	], api: "openai-completions", provider: "P", model: "m", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: 1787000001000 } }),
+	JSON.stringify({
+		type: "message",
+		id: "00000002",
+		parentId: "00000001",
+		timestamp: "2026-08-25T00:00:01.000Z",
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "Plan A: check the file\nThen run the test", thinkingSignature: "s" },
+				{ type: "text", text: "Here is the answer.\nSecond paragraph line." },
+				{ type: "toolCall", id: "call_1", name: "read", arguments: { path: LONG_PATH } },
+			],
+			api: "openai-completions",
+			provider: "P",
+			model: "m",
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: "toolUse",
+			timestamp: 1787000001000,
+		},
+	}),
 	// toolResult ok: very long multi-line body → ONE line, truncated
-	JSON.stringify({ type: "message", id: "00000003", parentId: "00000002", timestamp: "2026-08-25T00:00:02.000Z", message: { role: "toolResult", toolCallId: "call_1", toolName: "read", content: [
-		{ type: "text", text: LONG_BODY_LINE + "\n" + "C".repeat(500) + "\nthird line" },
-	], isError: false, timestamp: 1787000002000 } }),
+	JSON.stringify({
+		type: "message",
+		id: "00000003",
+		parentId: "00000002",
+		timestamp: "2026-08-25T00:00:02.000Z",
+		message: {
+			role: "toolResult",
+			toolCallId: "call_1",
+			toolName: "read",
+			content: [{ type: "text", text: LONG_BODY_LINE + "\n" + "C".repeat(500) + "\nthird line" }],
+			isError: false,
+			timestamp: 1787000002000,
+		},
+	}),
 	// toolResult error: short body kept verbatim
-	JSON.stringify({ type: "message", id: "00000004", parentId: "00000003", timestamp: "2026-08-25T00:00:03.000Z", message: { role: "toolResult", toolCallId: "call_2", toolName: "bash", content: [{ type: "text", text: "command not found" }], isError: true, timestamp: 1787000003000 } }),
+	JSON.stringify({
+		type: "message",
+		id: "00000004",
+		parentId: "00000003",
+		timestamp: "2026-08-25T00:00:03.000Z",
+		message: { role: "toolResult", toolCallId: "call_2", toolName: "bash", content: [{ type: "text", text: "command not found" }], isError: true, timestamp: 1787000003000 },
+	}),
 	// bashExecution (exit code set)
-	JSON.stringify({ type: "message", id: "00000005", parentId: "00000004", timestamp: "2026-08-25T00:00:04.000Z", message: { role: "bashExecution", command: "echo hello", output: "hello", exitCode: 0, cancelled: false, truncated: false, timestamp: 1787000004000 } }),
+	JSON.stringify({
+		type: "message",
+		id: "00000005",
+		parentId: "00000004",
+		timestamp: "2026-08-25T00:00:04.000Z",
+		message: { role: "bashExecution", command: "echo hello", output: "hello", exitCode: 0, cancelled: false, truncated: false, timestamp: 1787000004000 },
+	}),
 	// custom display:true → included as plain lines
-	JSON.stringify({ type: "message", id: "00000006", parentId: "00000005", timestamp: "2026-08-25T00:00:05.000Z", message: { role: "custom", customType: "delegation-protocol", content: "custom visible line", display: true, timestamp: 1787000005000 } }),
+	JSON.stringify({
+		type: "message",
+		id: "00000006",
+		parentId: "00000005",
+		timestamp: "2026-08-25T00:00:05.000Z",
+		message: { role: "custom", customType: "delegation-protocol", content: "custom visible line", display: true, timestamp: 1787000005000 },
+	}),
 	// custom display:false → skipped
-	JSON.stringify({ type: "message", id: "00000007", parentId: "00000006", timestamp: "2026-08-25T00:00:06.000Z", message: { role: "custom", customType: "delegation-protocol", content: "custom hidden line", display: false, timestamp: 1787000006000 } }),
+	JSON.stringify({
+		type: "message",
+		id: "00000007",
+		parentId: "00000006",
+		timestamp: "2026-08-25T00:00:06.000Z",
+		message: { role: "custom", customType: "delegation-protocol", content: "custom hidden line", display: false, timestamp: 1787000006000 },
+	}),
 	// malformed line → ignored
 	'{"type":"message","id":"00000008","parentId":"00000007","timestamp":"2026-08-25T00:00:07.000Z","message":{',
 	// unknown entry type → ignored
@@ -90,7 +146,11 @@ check("thinking-prefix", got[0]?.startsWith("◆ ") === true && got[1]?.startsWi
 check("text-no-prefix", got[2] === "Here is the answer." && !got[2].startsWith("◆ ") && !got[2].startsWith("→ "), JSON.stringify(got.slice(2, 4)));
 check("toolcall-reuses-summarize", got[4] === `→ read ${LONG_PATH.slice(0, 80)}`, JSON.stringify(got[4]));
 check("toolresult-one-line", got[5]?.startsWith("  ✓ read: ") === true && got[5].length === 2 + 1 + 1 + 4 + 2 + MAX + 1, `len=${got[5]?.length}`);
-check("toolresult-truncation-bound", got.every((l) => l.length <= MAX + 30), `longest=${Math.max(...got.map((l) => l.length))}`);
+check(
+	"toolresult-truncation-bound",
+	got.every((l) => l.length <= MAX + 30),
+	`longest=${Math.max(...got.map((l) => l.length))}`,
+);
 check("toolresult-error-mark", got[6] === "  ✗ bash: command not found", JSON.stringify(got[6]));
 check("no-mission-leak", !got.some((l) => l.includes("full mission body here")), "");
 check("no-hidden-custom", !got.some((l) => l.includes("custom hidden line")), "");
@@ -117,8 +177,28 @@ check("collapse-thinking-marker", JSON.stringify(collapsed) === JSON.stringify(e
 check("collapse-leaves-nonthinking-untouched", JSON.stringify(collapsed.slice(1)) === JSON.stringify(expected.slice(2)), `got=${JSON.stringify(collapsed.slice(1))}`);
 // empty thinking block → no marker at all
 const emptyThinkPath = path.join(dir, "emptythink.jsonl");
-fs.writeFileSync(emptyThinkPath, JSON.stringify({ type: "message", id: "00000001", parentId: null, timestamp: "2026-08-25T00:00:00.000Z", message: { role: "assistant", content: [ { type: "thinking", thinking: "   \n\n" }, { type: "text", text: "only text" } ] } }) + "\n", "utf8");
-check("collapse-empty-thinking-no-marker", JSON.stringify(transcriptLines(emptyThinkPath, { collapseThinking: true })) === JSON.stringify(["only text"]), JSON.stringify(transcriptLines(emptyThinkPath, { collapseThinking: true })));
+fs.writeFileSync(
+	emptyThinkPath,
+	JSON.stringify({
+		type: "message",
+		id: "00000001",
+		parentId: null,
+		timestamp: "2026-08-25T00:00:00.000Z",
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "   \n\n" },
+				{ type: "text", text: "only text" },
+			],
+		},
+	}) + "\n",
+	"utf8",
+);
+check(
+	"collapse-empty-thinking-no-marker",
+	JSON.stringify(transcriptLines(emptyThinkPath, { collapseThinking: true })) === JSON.stringify(["only text"]),
+	JSON.stringify(transcriptLines(emptyThinkPath, { collapseThinking: true })),
+);
 check("uncompressed-empty-thinking-no-lines", JSON.stringify(transcriptLines(emptyThinkPath)) === JSON.stringify(["only text"]), JSON.stringify(transcriptLines(emptyThinkPath)));
 
 // missing file → []

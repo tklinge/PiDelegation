@@ -40,7 +40,9 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 	// the same numbering (ids come from dispatch order). Say it in the doc the human reads,
 	// rather than re-deriving ids into the doc (which would re-hash an approved doc on every
 	// dispatch).
-	lines.push("_Advisory outlook. Each step becomes an engine task whose id (`tN`) is assigned in **dispatch order**, so the numbering here is editorial and can diverge from `tN` after a scope change — refer to tasks by `tN`._");
+	lines.push(
+		"_Advisory outlook. Each step becomes an engine task whose id (`tN`) is assigned in **dispatch order**, so the numbering here is editorial and can diverge from `tN` after a scope change — refer to tasks by `tN`._",
+	);
 	lines.push("");
 	for (const item of plan.outlook) {
 		if (typeof item === "string") {
@@ -64,12 +66,8 @@ export function renderPlanReviewMarkdown(plan: Plan, opts?: { now?: string }): s
 	lines.push("");
 	lines.push("## Ground rules");
 	lines.push("");
-	lines.push(
-		"- The Steps list is the advisory outlook; the conductor dispatches workers (or does work directly) — the boxes are not checkboxes to tick.",
-	);
-	lines.push(
-		"- While this plan's review is pending, dispatch_task stays gated until this document is approved (hash-checked).",
-	);
+	lines.push("- The Steps list is the advisory outlook; the conductor dispatches workers (or does work directly) — the boxes are not checkboxes to tick.");
+	lines.push("- While this plan's review is pending, dispatch_task stays gated until this document is approved (hash-checked).");
 	return lines.join("\n") + "\n";
 }
 
@@ -119,7 +117,8 @@ export function parsePlanFile(content: string): ParsedPlanDoc {
 				const pm = text.match(/^profile:\s*(.+)$/);
 				const mm = text.match(/^mission:\s*(.+)$/);
 				if (pm) current.profile = pm[1].trim();
-				else if (mm) current.mission = mm[1].trim(); // single-line in the doc form; the tool field is free-form
+				else if (mm)
+					current.mission = mm[1].trim(); // single-line in the doc form; the tool field is free-form
 				else current.detail = current.detail ? `${current.detail} ${text}` : text;
 			}
 		}
@@ -383,7 +382,10 @@ export function classifyDocDrift(approved: string | null, current: string | null
 	const a = approved.split(/\r?\n/);
 	const b = current.split(/\r?\n/);
 	const normalize = (lines: string[]) =>
-		lines.map((l) => l.replace(/\s+$/g, "")).join("\n").replace(/\s+$/g, "");
+		lines
+			.map((l) => l.replace(/\s+$/g, ""))
+			.join("\n")
+			.replace(/\s+$/g, "");
 	if (normalize(a) === normalize(b)) {
 		return { added: 0, removed: 0, headingsTouched: [], headingsUnchanged: [], headingsOnlyAdditions: false, identicalExceptWhitespace: true };
 	}

@@ -104,8 +104,7 @@ function parseProfiles(v: unknown): Record<string, Profile> | null {
 		else continue; // invalid thinking → drop the entry
 		const entry: Profile = { model: p.model.trim(), thinking };
 		if (typeof p.description === "string" && p.description.trim()) entry.description = p.description.trim();
-		if (typeof p.contextBudgetTokens === "number" && Number.isFinite(p.contextBudgetTokens) && p.contextBudgetTokens > 0)
-			entry.contextBudgetTokens = p.contextBudgetTokens;
+		if (typeof p.contextBudgetTokens === "number" && Number.isFinite(p.contextBudgetTokens) && p.contextBudgetTokens > 0) entry.contextBudgetTokens = p.contextBudgetTokens;
 		out[name] = entry;
 	}
 	return out;
@@ -114,7 +113,7 @@ function parseProfiles(v: unknown): Record<string, Profile> | null {
 /** k-notation for token budgets: 131_072 → "131k" (≥10k → whole k, else 1 decimal). */
 export function kNotation(n: number): string {
 	const k = n / 1000;
-	return `${k >= 10 ? Math.round(k) : (Math.round(k * 10) / 10)}k`;
+	return `${k >= 10 ? Math.round(k) : Math.round(k * 10) / 10}k`;
 }
 
 /**
@@ -159,7 +158,9 @@ export function renderProfileTable(cfg: DelegationConfig, header = "Available mo
 		lines.push(line);
 	}
 	if (cfg.defaultProfile) lines.push(`Choose the profile per task by nature of the work; default: ${cfg.defaultProfile}.`);
-	lines.push("Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large. Workers also get a turn nudge at 75% of the turn cap and a graceful handoff checkpoint at the cap.");
+	lines.push(
+		"Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large. Workers also get a turn nudge at 75% of the turn cap and a graceful handoff checkpoint at the cap.",
+	);
 	return lines.join("\n");
 }
 
@@ -200,8 +201,7 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 			} else if (key === "reviewGate") {
 				if (value === "hard" || value === "advisory" || value === "off") cfg.reviewGate = value;
 			} else if (key === "reviewDocDir") {
-				if (typeof value === "string" && value.trim() && !path.isAbsolute(value) && !value.split("/").includes(".."))
-					cfg.reviewDocDir = value.trim();
+				if (typeof value === "string" && value.trim() && !path.isAbsolute(value) && !value.split("/").includes("..")) cfg.reviewDocDir = value.trim();
 			} else if (key === "reviewReReview") {
 				if (value === "never" || value === "explicit" || value === "always") cfg.reviewReReview = value;
 			} else if (key === "planDocPointer") {
@@ -235,7 +235,7 @@ export function loadConfig(repoPath?: string): DelegationConfig {
 			`Config error: defaultProfile '${defaultProfile}' does not name a known profile. ` +
 				`Available profiles: ${Object.keys(profiles).join(", ") || "(none)"}. ` +
 				`Fix the config or remove the defaultProfile key.`,
-			);
+		);
 	}
 
 	// sanity: loop thresholds must be ordered

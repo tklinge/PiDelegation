@@ -100,10 +100,7 @@ export function nudgeMessage(usage: number, budget: number): string {
 }
 
 /** Reference nudge for the default budget, at its 75% tier. */
-export const NUDGE_MESSAGE = nudgeMessage(
-	Math.floor(DEFAULT_CONFIG.contextBudgetTokens * 0.75),
-	DEFAULT_CONFIG.contextBudgetTokens,
-);
+export const NUDGE_MESSAGE = nudgeMessage(Math.floor(DEFAULT_CONFIG.contextBudgetTokens * 0.75), DEFAULT_CONFIG.contextBudgetTokens);
 
 /** Turn-budget nudge: one-shot steer at 75% of the effective turn cap. */
 export function turnNudgeMessage(turns: number, budget: number): string {
@@ -112,10 +109,7 @@ export function turnNudgeMessage(turns: number, budget: number): string {
 }
 
 /** Reference turn nudge for the default turn cap, at its 75% tier. */
-export const TURN_NUDGE_MESSAGE = turnNudgeMessage(
-	Math.floor(DEFAULT_CONFIG.maxTurns * 0.75),
-	DEFAULT_CONFIG.maxTurns,
-);
+export const TURN_NUDGE_MESSAGE = turnNudgeMessage(Math.floor(DEFAULT_CONFIG.maxTurns * 0.75), DEFAULT_CONFIG.maxTurns);
 
 /** Final instruction at the hard ceiling, sent just before the graceful abort. */
 export const BUDGET_STOP_MESSAGE =
@@ -138,10 +132,7 @@ export const ABORT_KILL_DELAYS = { termMs: 10_000, killMs: 15_000 };
  * process is a no-op, but the guard is defensive). Returns the first timer
  * so the caller can track it (e.g. double-abort guard).
  */
-export function scheduleKillLadder(
-	kill: (signal: NodeJS.Signals) => void,
-	delays: { termMs: number; killMs: number } = ABORT_KILL_DELAYS,
-): NodeJS.Timeout {
+export function scheduleKillLadder(kill: (signal: NodeJS.Signals) => void, delays: { termMs: number; killMs: number } = ABORT_KILL_DELAYS): NodeJS.Timeout {
 	const term = setTimeout(() => {
 		try {
 			kill("SIGTERM");
@@ -225,10 +216,7 @@ class RpcTransport implements WorkerTransport {
 
 		let tmpSystemFile: string | null = null;
 		if (o.systemAppend?.trim()) {
-			tmpSystemFile = path.join(
-				fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-")),
-				"worker-protocol.md",
-			);
+			tmpSystemFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-")), "worker-protocol.md");
 			fs.writeFileSync(tmpSystemFile, o.systemAppend, { encoding: "utf8", mode: 0o600 });
 			args.push("--append-system-prompt", tmpSystemFile);
 		}
@@ -412,7 +400,7 @@ export function mapEventLine(line: string, onEvent: (ev: WorkerEvent) => void): 
 		case "message_update": {
 			const inner = isJsonObject(ev.assistantMessageEvent) ? ev.assistantMessageEvent : undefined;
 			const rawUsage = isJsonObject(ev.usage) ? ev.usage : undefined;
-			const usage: Usage & { totalTokens: number } | undefined =
+			const usage: (Usage & { totalTokens: number }) | undefined =
 				rawUsage && typeof rawUsage.totalTokens === "number"
 					? {
 							input: numField(rawUsage.input),
@@ -687,7 +675,8 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	const sendSteering = (text: string, source: "conductor" | "human"): boolean => {
 		const trimmed = text.trim();
 		if (!trimmed) return false;
-		const framed = `[${source === "human" ? "operator" : "conductor"} note, turn ${result.turns}] ${trimmed}\n` +
+		const framed =
+			`[${source === "human" ? "operator" : "conductor"} note, turn ${result.turns}] ${trimmed}\n` +
 			"This is new information from whoever is running you, arriving mid-task. Fold it into what you are doing; if it invalidates your approach, say so in your report. It does not change your mission's acceptance criteria or your budgets.";
 		const ok = safeSteer(framed);
 		if (ok) {
@@ -733,9 +722,12 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 		// real models, and the only way to learn it is to time the window every time it fires.
 		handoffRequestedAt = Date.now();
 		transport.abort({ graceMs: grace, sendAbortCommand: false });
-			setTimeout(() => {
+		setTimeout(
+			() => {
 				if (!guardEmittedRef.reportSeen) emit(`⚠ handoff window expired (${Math.round(grace / 1000)}s) — no report from the worker; using the interrupted-run record`);
-			}, Math.max(0, grace - 3_000)).unref?.();
+			},
+			Math.max(0, grace - 3_000),
+		).unref?.();
 	};
 
 	const onSignal = () => {
@@ -837,14 +829,11 @@ export async function runWorker(opts: RunWorkerOptions): Promise<WorkerResult> {
 	};
 
 	await new Promise<void>((resolve) => {
-		transport.start(
-			handleEvent,
-			({ code, stderr }) => {
-				result.exitCode = code;
-				result.stderrTail = stderr.slice(-2000);
-				resolve();
-			},
-		);
+		transport.start(handleEvent, ({ code, stderr }) => {
+			result.exitCode = code;
+			result.stderrTail = stderr.slice(-2000);
+			resolve();
+		});
 		// spawn happens synchronously inside transport.start, so the
 		// real RpcTransport already has a numeric pid here. Fake transports without
 		// one simply never fire onSpawn.
@@ -977,7 +966,10 @@ export function readProcStartTime(pid: number): string | null {
 		const raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
 		const close = raw.lastIndexOf(")");
 		if (close === -1 || close >= raw.length - 1) return null;
-		const fields = raw.slice(close + 1).split(/\s+/).filter(Boolean);
+		const fields = raw
+			.slice(close + 1)
+			.split(/\s+/)
+			.filter(Boolean);
 		// fields[0] is stat field 3 (state); field 22 => index 22 - 3 = 19
 		const v = fields[19];
 		return v && /^\d+$/.test(v) ? v : null;
@@ -1128,16 +1120,17 @@ export function recordGitState(repo: string, maxLines = 50): GitState {
 	const sha = runGit(repo, ["rev-parse", "HEAD"])?.trim();
 	const porcelain = runGit(repo, ["status", "--porcelain=v1"]) ?? "";
 	const lines = porcelain.split("\n").filter(Boolean);
-	const changedFiles = lines
-		.map((l) => (l.length >= 4 ? l.slice(3) : l))
-		.slice(0, 200);
+	const changedFiles = lines.map((l) => (l.length >= 4 ? l.slice(3) : l)).slice(0, 200);
 	return {
 		isGit: true,
 		preSha: sha,
 		dirty: lines.length > 0,
 		statusLines: lines.slice(0, maxLines),
 		changedFiles,
-		untrackedFiles: lines.filter((l) => l.startsWith("?? ")).map((l) => l.slice(3)).slice(0, 200),
+		untrackedFiles: lines
+			.filter((l) => l.startsWith("?? "))
+			.map((l) => l.slice(3))
+			.slice(0, 200),
 		contentHashes: hashWorkingTreePaths(repo, changedFiles),
 	};
 }
@@ -1487,11 +1480,7 @@ export function changedFilesSummary(t: { changedFiles?: string[]; preDirtyCount?
  * Cap a git diffstat at `maxLines` lines and `maxBytes` bytes (whichever hits
  * first), appending a "… N more line(s) omitted" marker line when truncated.
  */
-export function capDiffstat(
-	text: string,
-	maxLines = 30,
-	maxBytes = 4096,
-): string {
+export function capDiffstat(text: string, maxLines = 30, maxBytes = 4096): string {
 	const lines = text.split("\n");
 	let out = lines.slice(0, maxLines).join("\n");
 	if (Buffer.byteLength(out, "utf8") > maxBytes) {
@@ -1549,7 +1538,10 @@ export function cumulativeState(
 	// every path the (uncapped) diff touches — the caller marks which of these survive
 	// the cap, so a truncated artifact can say WHICH files it does not cover
 	const filesRaw = runGit(repo, ["diff", "--name-only", baseSha]) ?? "";
-	const files = filesRaw.split("\n").map((l) => l.trim()).filter(Boolean);
+	const files = filesRaw
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean);
 	const porcelain = runGit(repo, ["status", "--porcelain", "-uall"]) ?? "";
 	const untracked = porcelain
 		.split("\n")

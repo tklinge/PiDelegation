@@ -23,7 +23,30 @@ const section = wd.section;
 
 const { createJiti } = await importCreateJiti();
 const jiti = createJiti(import.meta.url);
-const { runWorker, parseMessageEnd, mapEventLine, LineBuffer, nudgeMessage, NUDGE_MESSAGE, BUDGET_STOP_MESSAGE, turnNudgeMessage, TURN_NUDGE_MESSAGE, TURN_STOP_MESSAGE, capDiffstat, recordGitState, gitStatusBlock, taskGitDelta, taskFileDelta, changedFilesSummary, landedFromDelta, landedSummary, hashWorkingTreePaths, getPiInvocation, noReportDigest, cumulativeState } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
+const {
+	runWorker,
+	parseMessageEnd,
+	mapEventLine,
+	LineBuffer,
+	nudgeMessage,
+	NUDGE_MESSAGE,
+	BUDGET_STOP_MESSAGE,
+	turnNudgeMessage,
+	TURN_NUDGE_MESSAGE,
+	TURN_STOP_MESSAGE,
+	capDiffstat,
+	recordGitState,
+	gitStatusBlock,
+	taskGitDelta,
+	taskFileDelta,
+	changedFilesSummary,
+	landedFromDelta,
+	landedSummary,
+	hashWorkingTreePaths,
+	getPiInvocation,
+	noReportDigest,
+	cumulativeState,
+} = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 const { DEFAULT_CONFIG } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/types.ts"));
 
 const CFG = {
@@ -94,11 +117,7 @@ section("1. loop-detector");
 		toolStart({ command: "ls" }),
 	]);
 	const r = await runWorker({ ...base, transport: t });
-	check(
-		"loop-detector",
-		r.failureReason === "loop_detected" && t.aborted,
-		`reason=${r.failureReason} aborted=${t.aborted}`,
-	);
+	check("loop-detector", r.failureReason === "loop_detected" && t.aborted, `reason=${r.failureReason} aborted=${t.aborted}`);
 }
 
 // 2. loop reset: alternating / different-args calls never trip
@@ -127,11 +146,7 @@ section("3. context-watchdog");
 		{ type: "text_delta", text: "working…", usage: usage(128001) },
 	]);
 	const r = await runWorker({ ...base, transport: t });
-	check(
-		"context-watchdog",
-		r.failureReason === "context_budget_exceeded" && t.aborted && r.peakContextTokens === 128001,
-		`reason=${r.failureReason} peak=${r.peakContextTokens}`,
-	);
+	check("context-watchdog", r.failureReason === "context_budget_exceeded" && t.aborted && r.peakContextTokens === 128001, `reason=${r.failureReason} peak=${r.peakContextTokens}`);
 }
 
 // 4. turn cap: 3 assistant messages with maxTurns=2 → max_turns
@@ -152,11 +167,7 @@ section("5. user-abort");
 	const p = runWorker({ ...base, transport: t, signal: ac.signal });
 	setTimeout(() => ac.abort(), 10);
 	const r = await p;
-	check(
-		"user-abort",
-		r.failureReason === "aborted" && t.aborted && t.steered.length === 0,
-		`reason=${r.failureReason} steered=${t.steered.length}`,
-	);
+	check("user-abort", r.failureReason === "aborted" && t.aborted && t.steered.length === 0, `reason=${r.failureReason} steered=${t.steered.length}`);
 }
 
 // 6. clean completion: finalText from message_end authoritative, usage summed
@@ -170,11 +181,7 @@ section("6. clean-completion");
 	const r = await runWorker({ ...base, transport: t });
 	check(
 		"clean-run",
-		r.failureReason === null &&
-			r.finalText === "### Digest\n- final text" &&
-			r.turns === 2 &&
-			r.peakContextTokens === 2000 &&
-			r.exitCode === 0,
+		r.failureReason === null && r.finalText === "### Digest\n- final text" && r.turns === 2 && r.peakContextTokens === 2000 && r.exitCode === 0,
 		`reason=${r.failureReason} final=${JSON.stringify(r.finalText)} turns=${r.turns}`,
 	);
 }
@@ -197,34 +204,19 @@ section("8. no-usage-turn-counting");
 		type: "message_end",
 		message: { role: "assistant", content: [{ type: "text", text: "hello" }] },
 	});
-	check(
-		"parse-message-end-no-usage",
-		parsed?.type === "turn" && parsed.turns === 1 && parsed.finalText === "hello" && parsed.usage === undefined,
-		JSON.stringify(parsed),
-	);
+	check("parse-message-end-no-usage", parsed?.type === "turn" && parsed.turns === 1 && parsed.finalText === "hello" && parsed.usage === undefined, JSON.stringify(parsed));
 	const withUsage = parseMessageEnd({
 		type: "message_end",
 		message: { role: "assistant", content: [{ type: "text", text: "hi" }], usage: { totalTokens: 42 } },
 	});
-	check(
-		"parse-message-end-with-usage",
-		withUsage?.turns === 1 && withUsage.usage?.totalTokens === 42,
-		JSON.stringify(withUsage),
-	);
-	check(
-		"parse-message-end-non-assistant",
-		parseMessageEnd({ type: "message_end", message: { role: "user", content: [] } }) === null,
-	);
+	check("parse-message-end-with-usage", withUsage?.turns === 1 && withUsage.usage?.totalTokens === 42, JSON.stringify(withUsage));
+	check("parse-message-end-non-assistant", parseMessageEnd({ type: "message_end", message: { role: "user", content: [] } }) === null);
 	// run: turns with no usage still trip the max_turns guard
 	const evs = [];
 	for (let i = 0; i < 3; i++) evs.push({ type: "turn", turns: 1, finalText: `m${i}` }); // no usage
 	const t = new FakeTransport(evs);
 	const r = await runWorker({ ...base, config: { ...CFG, maxTurns: 2 }, transport: t });
-	check(
-		"turn-cap-no-usage",
-		r.failureReason === "max_turns" && r.turns === 3 && t.aborted,
-		`reason=${r.failureReason} turns=${r.turns}`,
-	);
+	check("turn-cap-no-usage", r.failureReason === "max_turns" && r.turns === 3 && t.aborted, `reason=${r.failureReason} turns=${r.turns}`);
 }
 
 // 9. capDiffstat: short text unchanged; long text capped (lines/bytes) with marker
@@ -274,37 +266,21 @@ section("10. git-state-recording");
 	const r1 = makeRepo();
 	repos.push(r1.dir);
 	const clean = recordGitState(r1.dir);
-	check(
-		"gitstate-clean",
-		clean.isGit === true && clean.dirty === false && clean.changedFiles.length === 0 && clean.preSha !== undefined,
-		JSON.stringify(clean),
-	);
+	check("gitstate-clean", clean.isGit === true && clean.dirty === false && clean.changedFiles.length === 0 && clean.preSha !== undefined, JSON.stringify(clean));
 	check("gitstatusblock-clean-empty", gitStatusBlock(r1.dir) === "", JSON.stringify(gitStatusBlock(r1.dir)));
 
 	// (b) dirty one tracked file + one untracked: both listed in changedFiles
 	fs.writeFileSync(path.join(r1.dir, "a.txt"), "a modified\n");
 	fs.writeFileSync(path.join(r1.dir, "untracked.txt"), "new\n");
 	const dirty = recordGitState(r1.dir);
-	check(
-		"gitstate-dirty",
-		dirty.dirty === true && dirty.changedFiles.includes("a.txt") && dirty.changedFiles.includes("untracked.txt"),
-		JSON.stringify(dirty.changedFiles),
-	);
+	check("gitstate-dirty", dirty.dirty === true && dirty.changedFiles.includes("a.txt") && dirty.changedFiles.includes("untracked.txt"), JSON.stringify(dirty.changedFiles));
 
 	// (c) per-task delta: snapshot pre, touch ONE more file, snapshot post
 	const pre = recordGitState(r1.dir);
 	fs.writeFileSync(path.join(r1.dir, "b.txt"), "b\n");
 	const post = recordGitState(r1.dir);
-	check(
-		"gitdelta-only-new-file",
-		JSON.stringify(taskGitDelta(pre, post)) === JSON.stringify(["b.txt"]),
-		JSON.stringify(taskGitDelta(pre, post)),
-	);
-	check(
-		"gitdelta-empty-when-nothing-new",
-		taskGitDelta(post, post).length === 0,
-		JSON.stringify(taskGitDelta(post, post)),
-	);
+	check("gitdelta-only-new-file", JSON.stringify(taskGitDelta(pre, post)) === JSON.stringify(["b.txt"]), JSON.stringify(taskGitDelta(pre, post)));
+	check("gitdelta-empty-when-nothing-new", taskGitDelta(post, post).length === 0, JSON.stringify(taskGitDelta(post, post)));
 
 	// (d) non-git pre snapshot → []
 	const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-nogit-"));
@@ -345,11 +321,7 @@ section("10. git-state-recording");
 		check("filedelta-rewrote-predirty-file", d.touched.includes("a.txt") && d.alsoTouchedBefore.includes("a.txt"), dj);
 		check("filedelta-added-file", d.touched.includes("new.txt") && !d.alsoTouchedBefore.includes("new.txt"), dj);
 		check("filedelta-deleted-clean-file", d.touched.includes("gone.txt"), dj);
-		check(
-			"filedelta-untouched-carryover-not-attributed",
-			d.untouchedCarryover.length === 1 && d.untouchedCarryover[0] === "keep.txt" && !d.touched.includes("keep.txt"),
-			dj,
-		);
+		check("filedelta-untouched-carryover-not-attributed", d.untouchedCarryover.length === 1 && d.untouchedCarryover[0] === "keep.txt" && !d.touched.includes("keep.txt"), dj);
 		check("filedelta-predirty-count", d.preDirtyCount === 2 && d.unverified === false, dj);
 		// the old path-presence delta misses a.txt — asserted so nobody "simplifies"
 		// back to it: this is the exact shape that printed `changed files: none`
@@ -368,11 +340,7 @@ section("10. git-state-recording");
 		r2.git(["commit", "-qm", "task work"]);
 		const post2 = recordGitState(r2.dir);
 		const d2 = taskFileDelta(pre2, post2, r2.dir);
-		check(
-			"filedelta-committed-mid-task",
-			post2.dirty === false && d2.committed.includes("c.txt") && d2.touched.includes("c.txt"),
-			JSON.stringify(d2),
-		);
+		check("filedelta-committed-mid-task", post2.dirty === false && d2.committed.includes("c.txt") && d2.touched.includes("c.txt"), JSON.stringify(d2));
 		check(
 			"filedelta-commit-detection-needs-repo",
 			!taskFileDelta(pre2, post2).committed.includes("c.txt") && taskFileDelta(pre2, post2, r2.dir).committed.includes("c.txt"),
@@ -385,15 +353,10 @@ section("10. git-state-recording");
 		fs.writeFileSync(path.join(r3.dir, "a.txt"), "a\npre-existing\n");
 		const pre3 = recordGitState(r3.dir);
 		const d3 = taskFileDelta(pre3, recordGitState(r3.dir), r3.dir);
-		check(
-			"filedelta-no-op-on-dirty-baseline",
-			d3.touched.length === 0 && d3.untouchedCarryover.length === 1 && d3.preDirtyCount === 1,
-			JSON.stringify(d3),
-		);
+		check("filedelta-no-op-on-dirty-baseline", d3.touched.length === 0 && d3.untouchedCarryover.length === 1 && d3.preDirtyCount === 1, JSON.stringify(d3));
 		check(
 			"changedfiles-summary-noop-dirty-baseline",
-			changedFilesSummary({ changedFiles: [], preDirtyCount: 1 }) ===
-				"none by this task (1 path(s) were already dirty at task start, left untouched)",
+			changedFilesSummary({ changedFiles: [], preDirtyCount: 1 }) === "none by this task (1 path(s) were already dirty at task start, left untouched)",
 			changedFilesSummary({ changedFiles: [], preDirtyCount: 1 }),
 		);
 		check(
@@ -405,8 +368,7 @@ section("10. git-state-recording");
 		);
 		check(
 			"changedfiles-summary-qualifies-list",
-			changedFilesSummary({ changedFiles: ["a.txt", "b.txt"], preDirtyCount: 3 }) ===
-				"a.txt, b.txt (2 this task; 3 path(s) were already dirty at task start)",
+			changedFilesSummary({ changedFiles: ["a.txt", "b.txt"], preDirtyCount: 3 }) === "a.txt, b.txt (2 this task; 3 path(s) were already dirty at task start)",
 			changedFilesSummary({ changedFiles: ["a.txt", "b.txt"], preDirtyCount: 3 }),
 		);
 		check("changedfiles-summary-clean-baseline", changedFilesSummary({ changedFiles: [] }) === "none" && changedFilesSummary({ changedFiles: ["x"] }) === "x");
@@ -446,24 +408,24 @@ section("10. git-state-recording");
 				d4.unattributable.includes("pre-dirty.txt") &&
 					d4.numstat.find((n) => n.path === "pre-dirty.txt") === undefined &&
 					landedFromDelta(d4).unattributable?.includes("pre-dirty.txt") &&
-					!(landedSummary({ landed: landedFromDelta(d4) }).includes("pre-dirty")),
+					!landedSummary({ landed: landedFromDelta(d4) }).includes("pre-dirty"),
 				dj4,
 			);
 			// binary output ("-	-") yields null counts, surfaced as unmeasurable — not 0
 			check("numstat-binary-null-unmeasurable", ns("bin.dat")?.added === null && ns("bin.dat")?.deleted === null && landedFromDelta(d4).unmeasurable === 1, dj4);
 			const sum = landedFromDelta(d4);
-			check(
-				"numstat-sums-exclude-unattributable",
-				sum.added === 3 && sum.deleted === 3 && sum.files === 3,
-				JSON.stringify(sum),
-			);
+			check("numstat-sums-exclude-unattributable", sum.added === 3 && sum.deleted === 3 && sum.files === 3, JSON.stringify(sum));
 			check(
 				"numstat-summary-text-shape",
 				landedSummary({ landed: sum }) === "landed: +3 −3 in 3 files (+ 1 file unattributable: dirty at task start, no pre-image) (1 file binary/unmeasurable)" &&
 					landedSummary({ landed: sum }, true) === "landed +3 −3 in 3 files (+ 1 file unattributable: dirty at task start) (1 file binary/unmeasurable)",
 				landedSummary({ landed: sum }),
 			);
-			check("numstat-nothing-changed-renders-nothing", landedSummary({ landed: landedFromDelta(taskFileDelta(pre4, pre4, r4.dir)) }) === "landed: nothing (+0 −0)", JSON.stringify(landedFromDelta(taskFileDelta(pre4, pre4, r4.dir))));
+			check(
+				"numstat-nothing-changed-renders-nothing",
+				landedSummary({ landed: landedFromDelta(taskFileDelta(pre4, pre4, r4.dir)) }) === "landed: nothing (+0 −0)",
+				JSON.stringify(landedFromDelta(taskFileDelta(pre4, pre4, r4.dir))),
+			);
 		}
 
 		// (i3) a worker that committed mid-task (against the rule) is still
@@ -493,25 +455,21 @@ section("10. git-state-recording");
 			const offState = recordGitState(off);
 			const dOff = taskFileDelta(offState, offState, off);
 			check("numstat-nongit-empty", dOff.numstat.length === 0 && dOff.unattributable.length === 0, JSON.stringify(dOff));
-			check("numstat-nongit-summary-silent", landedSummary({ landed: landedFromDelta(dOff) }) === "landed: nothing (+0 −0)" && landedSummary({}) === "", "absent record renders nothing");
+			check(
+				"numstat-nongit-summary-silent",
+				landedSummary({ landed: landedFromDelta(dOff) }) === "landed: nothing (+0 −0)" && landedSummary({}) === "",
+				"absent record renders nothing",
+			);
 		}
 
 		// (i) hashing: 40-hex for a real path, marker for a missing one, {} off-repo
 		const hz = hashWorkingTreePaths(r.dir, ["a.txt", "not-there.txt", "R  old.txt -> new.txt"]);
-		check(
-			"hashworktree-paths-shapes",
-			/^[0-9a-f]{40}$/.test(hz["a.txt"]) && hz["not-there.txt"] === "<absent>" && /^[0-9a-f]{40}$/.test(hz["new.txt"]),
-			JSON.stringify(hz),
-		);
+		check("hashworktree-paths-shapes", /^[0-9a-f]{40}$/.test(hz["a.txt"]) && hz["not-there.txt"] === "<absent>" && /^[0-9a-f]{40}$/.test(hz["new.txt"]), JSON.stringify(hz));
 		// off-repo `hash-object` is just a hasher, so real paths still hash; what it
 		// must never do is invent a hash for a path it cannot read
 		fs.writeFileSync(path.join(nonGitDir, "f.txt"), "f\n");
 		const hzOff = hashWorkingTreePaths(nonGitDir, ["f.txt", "not-there.txt"]);
-		check(
-			"hashworktree-paths-off-repo-no-invented-hash",
-			/^[0-9a-f]{40}$/.test(hzOff["f.txt"]) && hzOff["not-there.txt"] === "<absent>",
-			JSON.stringify(hzOff),
-		);
+		check("hashworktree-paths-off-repo-no-invented-hash", /^[0-9a-f]{40}$/.test(hzOff["f.txt"]) && hzOff["not-there.txt"] === "<absent>", JSON.stringify(hzOff));
 
 		// (j) non-git snapshots degrade to an empty, non-crashing delta
 		check("filedelta-nongit-empty", taskFileDelta(nonGit, post, r.dir).touched.length === 0 && taskFileDelta(pre, nonGit, r.dir).touched.length === 0);
@@ -541,11 +499,7 @@ section("10. git-state-recording");
 			cs.untracked.includes("b.txt") && !cs.diff.includes("b untracked new file") && cs.stat.includes("a.txt"),
 			`${JSON.stringify(cs.untracked)} stat:${cs.stat.slice(0, 40)}`,
 		);
-		check(
-			"cumulative-gitignored-excluded",
-			!cs.untracked.some((p) => p.includes("secret.log")) && !cs.diff.includes("noise"),
-			JSON.stringify(cs.untracked),
-		);
+		check("cumulative-gitignored-excluded", !cs.untracked.some((p) => p.includes("secret.log")) && !cs.diff.includes("noise"), JSON.stringify(cs.untracked));
 		const csCap = cumulativeState(cr.dir, base, 60);
 		check(
 			"cumulative-capped-middle-out",
@@ -561,11 +515,7 @@ section("10. git-state-recording");
 		const rEmpty = makeRepo();
 		repos.push(rEmpty.dir);
 		const csEmpty = cumulativeState(rEmpty.dir, recordGitState(rEmpty.dir).preSha, 4096);
-		check(
-			"cumulative-clean-is-empty-not-null",
-			csEmpty !== null && csEmpty.diff === "" && csEmpty.stat === "" && csEmpty.untracked.length === 0,
-			JSON.stringify(csEmpty),
-		);
+		check("cumulative-clean-is-empty-not-null", csEmpty !== null && csEmpty.diff === "" && csEmpty.stat === "" && csEmpty.untracked.length === 0, JSON.stringify(csEmpty));
 	}
 
 	for (const dir of repos) fs.rmSync(dir, { recursive: true, force: true });
@@ -622,15 +572,10 @@ section("11. thinking-stream");
 	const r = await p;
 	check(
 		"thinking-stream-prefix",
-		lines.includes("◆ I will") &&
-			lines.includes("◆ I will first analyze the codebase ⏎ step two"),
+		lines.includes("◆ I will") && lines.includes("◆ I will first analyze the codebase ⏎ step two"),
 		JSON.stringify(lines.filter((l) => l.startsWith("◆ "))),
 	);
-	check(
-		"thinking-stream-fresh-segment",
-		lines.includes("◆ second segment thinking"),
-		JSON.stringify(lines.filter((l) => l.startsWith("◆ "))),
-	);
+	check("thinking-stream-fresh-segment", lines.includes("◆ second segment thinking"), JSON.stringify(lines.filter((l) => l.startsWith("◆ "))));
 	check("thinking-stream-no-placeholder", !lines.some((l) => l.includes("… thinking")), "");
 	check(
 		"thinking-stream-text-alongside",
@@ -744,10 +689,7 @@ section("12. two-tier-context-watchdog");
 	const r = await runWorker({ ...base, transport: t, onUpdate: (l) => lines.push(l) });
 	check(
 		"context-watchdog-steer-unavailable-hard-fallback",
-		r.failureReason === "context_budget_exceeded" &&
-			t.aborted &&
-			r.finalText === "" &&
-			lines.some((l) => l.includes("steering unavailable")),
+		r.failureReason === "context_budget_exceeded" && t.aborted && r.finalText === "" && lines.some((l) => l.includes("steering unavailable")),
 		`reason=${r.failureReason} final=${JSON.stringify(r.finalText)} lines=${JSON.stringify(lines)}`,
 	);
 }
@@ -821,11 +763,7 @@ section("12. two-tier-context-watchdog");
 	);
 	// the handoff window is now TIMED, not assumed — this is the number handoffGraceMs should
 	// eventually be set from (DESIGN.md §5.2), so it must exist whenever the cap fired
-	check(
-		"turn-watchdog-handoff-window-measured",
-		typeof r.handoffMs === "number" && r.handoffMs >= 0 && r.handoffMs < 30_000,
-		`handoffMs=${r.handoffMs}`,
-	);
+	check("turn-watchdog-handoff-window-measured", typeof r.handoffMs === "number" && r.handoffMs >= 0 && r.handoffMs < 30_000, `handoffMs=${r.handoffMs}`);
 }
 
 // 12j. turn watchdog — hard cap with no assistant text → failed path (graceful finish is index-level)
@@ -834,21 +772,13 @@ section("12. two-tier-context-watchdog");
 	for (let i = 0; i < 11; i++) evs.push({ type: "turn", turns: 1, finalText: "", usage: usage(1000) });
 	const t = new FakeTransport(evs);
 	const r = await runWorker({ ...base, config: { ...CFG, maxTurns: 10 }, transport: t });
-	check(
-		"turn-watchdog-no-report-failed",
-		r.failureReason === "max_turns" && r.finalText === "" && t.aborted,
-		`reason=${r.failureReason} final=${JSON.stringify(r.finalText)}`,
-	);
+	check("turn-watchdog-no-report-failed", r.failureReason === "max_turns" && r.finalText === "" && t.aborted, `reason=${r.failureReason} final=${JSON.stringify(r.finalText)}`);
 }
 
 // 12k. turn message constants: text content checks
 {
 	const nm = turnNudgeMessage(45, 60);
-	check(
-		"turn-nudge-message-text",
-		nm.includes("45 of 60 turns") && nm.includes("75%") && nm.includes("handoff report"),
-		nm.slice(0, 60),
-	);
+	check("turn-nudge-message-text", nm.includes("45 of 60 turns") && nm.includes("75%") && nm.includes("handoff report"), nm.slice(0, 60));
 	// The default turn cap is a tuned constant that has moved before and will move
 	// again, so this asserts the RELATIONSHIP (the exported constant is the 75% nudge of
 	// the default cap) plus the current default's literal shape, instead of pinning the
@@ -862,26 +792,18 @@ section("12. two-tier-context-watchdog");
 	);
 	check(
 		"turn-stop-message-text",
-		TURN_STOP_MESSAGE.startsWith("Stop working now") &&
-			TURN_STOP_MESSAGE.includes("turn budget") &&
-			TURN_STOP_MESSAGE.includes("handoff report"),
+		TURN_STOP_MESSAGE.startsWith("Stop working now") && TURN_STOP_MESSAGE.includes("turn budget") && TURN_STOP_MESSAGE.includes("handoff report"),
 		TURN_STOP_MESSAGE.slice(0, 60),
 	);
 }
 
 // 12f. settled termination: agent_settled (finish(0)) resolves cleanly, no abort
 {
-	const t = new FakeTransport([
-		{ type: "turn", turns: 1, finalText: "### Digest\n- settled", usage: usage(5000) },
-	]);
+	const t = new FakeTransport([{ type: "turn", turns: 1, finalText: "### Digest\n- settled", usage: usage(5000) }]);
 	const p = runWorker({ ...base, transport: t });
 	setTimeout(() => t.finish(0), 5); // the agent_settled path
 	const r = await p;
-	check(
-		"settled-termination",
-		r.failureReason === null && r.exitCode === 0 && !t.aborted,
-		`reason=${r.failureReason} exit=${r.exitCode}`,
-	);
+	check("settled-termination", r.failureReason === null && r.exitCode === 0 && !t.aborted, `reason=${r.failureReason} exit=${r.exitCode}`);
 }
 
 // 12g. mapEventLine: RPC-specific lines ignored; CRLF tolerated; message constants exact
@@ -893,17 +815,9 @@ section("12. two-tier-context-watchdog");
 	mapEventLine('{"type":"response","command":"steer","success":true}', onEvent);
 	check("map-event-line-response-ignored", seen.length === 0, JSON.stringify(seen));
 	mapEventLine('{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}\r', onEvent);
-	check(
-		"map-event-line-crlf-message-end",
-		seen.length === 1 && seen[0].type === "turn" && seen[0].finalText === "hi",
-		JSON.stringify(seen),
-	);
+	check("map-event-line-crlf-message-end", seen.length === 1 && seen[0].type === "turn" && seen[0].finalText === "hi", JSON.stringify(seen));
 	const nm = nudgeMessage(100_000, 128_000);
-	check(
-		"nudge-message-text",
-		nm.includes("100000") && nm.includes("128000") && nm.includes("78%") && nm.includes("explicitly"),
-		nm.slice(0, 60),
-	);
+	check("nudge-message-text", nm.includes("100000") && nm.includes("128000") && nm.includes("78%") && nm.includes("explicitly"), nm.slice(0, 60));
 	check(
 		"nudge-message-dynamic-usage-budget",
 		typeof NUDGE_MESSAGE === "string" &&
@@ -913,11 +827,7 @@ section("12. two-tier-context-watchdog");
 			NUDGE_MESSAGE === nudgeMessage(98_304, 131_072),
 		NUDGE_MESSAGE.slice(0, 60),
 	);
-	check(
-		"budget-stop-message-text",
-		BUDGET_STOP_MESSAGE.startsWith("Stop working now"),
-		BUDGET_STOP_MESSAGE.slice(0, 40),
-	);
+	check("budget-stop-message-text", BUDGET_STOP_MESSAGE.startsWith("Stop working now"), BUDGET_STOP_MESSAGE.slice(0, 40));
 }
 
 // 13. legacy config key: an old config file still carrying the removed warn-tier
@@ -938,10 +848,7 @@ export const getAgentDir = () => path.join("${dir}", "agent"); // empty: no glob
 	const { loadConfig } = await cfgJiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
 	const repo = path.join(dir, "repo");
 	fs.mkdirSync(path.join(repo, ".pi"), { recursive: true });
-	fs.writeFileSync(
-		path.join(repo, ".pi", "delegation.json"),
-		JSON.stringify({ [legacyKey]: 96000, contextBudgetTokens: 150000 }),
-	);
+	fs.writeFileSync(path.join(repo, ".pi", "delegation.json"), JSON.stringify({ [legacyKey]: 96000, contextBudgetTokens: 150000 }));
 	let err = null;
 	let c = null;
 	try {
@@ -949,11 +856,7 @@ export const getAgentDir = () => path.join("${dir}", "agent"); // empty: no glob
 	} catch (e) {
 		err = e;
 	}
-	check(
-		"legacy-warn-key-ignored-harmless",
-		err === null && c.contextBudgetTokens === 150000 && !(legacyKey in c),
-		`err=${err} budget=${c?.contextBudgetTokens}`,
-	);
+	check("legacy-warn-key-ignored-harmless", err === null && c.contextBudgetTokens === 150000 && !(legacyKey in c), `err=${err} budget=${c?.contextBudgetTokens}`);
 	fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -995,9 +898,7 @@ section("14. rpc-wire");
 		buf.feed(line.slice(20), onLine); // remainder incl. trailing \n
 		check(
 			"rpc-wire-split-chunk",
-			n1 === 0 && n2 === 0 && events.length === 1 &&
-				events[0].type === "turn" && events[0].finalText === "hello wire" &&
-				events[0].usage?.totalTokens === 42,
+			n1 === 0 && n2 === 0 && events.length === 1 && events[0].type === "turn" && events[0].finalText === "hello wire" && events[0].usage?.totalTokens === 42,
 			`n1=${n1} n2=${n2} ${JSON.stringify(events)}`,
 		);
 	}
@@ -1011,9 +912,13 @@ section("14. rpc-wire");
 		check(
 			"rpc-wire-multi-line",
 			evs.length === 3 &&
-				evs[0].type === "session" && evs[0].sessionId === "sess-a" &&
-				evs[1].type === "tool_start" && evs[1].toolName === "bash" &&
-				evs[2].type === "tool_end" && evs[2].toolName === "bash" && evs[2].text === "→ bash (ok)",
+				evs[0].type === "session" &&
+				evs[0].sessionId === "sess-a" &&
+				evs[1].type === "tool_start" &&
+				evs[1].toolName === "bash" &&
+				evs[2].type === "tool_end" &&
+				evs[2].toolName === "bash" &&
+				evs[2].text === "→ bash (ok)",
 			JSON.stringify(evs),
 		);
 	}
@@ -1028,9 +933,7 @@ section("14. rpc-wire");
 		const evs = wire([`${l1}\r\n${l2}\r\n\r\n`]);
 		check(
 			"rpc-wire-crlf",
-			evs.length === 2 &&
-				evs[0].type === "session" && evs[0].sessionId === "sess-crlf" &&
-				evs[1].type === "turn" && evs[1].finalText === "crlf ok",
+			evs.length === 2 && evs[0].type === "session" && evs[0].sessionId === "sess-crlf" && evs[1].type === "turn" && evs[1].finalText === "crlf ok",
 			JSON.stringify(evs),
 		);
 	}
@@ -1048,15 +951,11 @@ section("14. rpc-wire");
 		buf.feed(line.slice(12), onLine);
 		const nMid = events.length; // still 0 — newline never arrived
 		buf.flush(onLine); // = the transport's close handler
-		check(
-			"rpc-wire-eof-partial",
-			nMid === 0 && events.length === 1 && events[0].type === "session" && events[0].sessionId === "sess-eof",
-			JSON.stringify(events),
-		);
+		check("rpc-wire-eof-partial", nMid === 0 && events.length === 1 && events[0].type === "session" && events[0].sessionId === "sess-eof", JSON.stringify(events));
 	}
 
 	// (iv-b) EOF with a TRUNCATED (invalid-JSON) pending tail — pins ACTUAL
-	// behavior: the close path's defensive JSON.parse (processLine / 
+	// behavior: the close path's defensive JSON.parse (processLine /
 	// mapEventLine) silently drops it — no throw, no event (a worker killed
 	// mid-write leaves its partial line untraced).
 	{
@@ -1079,11 +978,7 @@ section("14. rpc-wire");
 		// (graceful abort happens here — abort() never touches the buffer)
 		const nAtAbort = events.length;
 		buf.flush(onLine); // process closes (kill ladder) → EOF
-		check(
-			"rpc-wire-abort-partial",
-			nAtAbort === 0 && events.length === 1 && events[0].type === "session" && events[0].sessionId === "sess-abort",
-			JSON.stringify(events),
-		);
+		check("rpc-wire-abort-partial", nAtAbort === 0 && events.length === 1 && events[0].type === "session" && events[0].sessionId === "sess-abort", JSON.stringify(events));
 	}
 
 	// (vi) Malformed JSON line — pins ACTUAL behavior (defensive; NOT fixed
@@ -1094,22 +989,14 @@ section("14. rpc-wire");
 	{
 		const good = JSON.stringify({ type: "session", id: "sess-after-bad" });
 		const evs = wire([`garbage: not json at all\n{"type":"sess\n${good}\n`]);
-		check(
-			"rpc-wire-bad-json",
-			evs.length === 1 && evs[0].type === "session" && evs[0].sessionId === "sess-after-bad",
-			JSON.stringify(evs),
-		);
+		check("rpc-wire-bad-json", evs.length === 1 && evs[0].type === "session" && evs[0].sessionId === "sess-after-bad", JSON.stringify(evs));
 	}
 
 	// Blank lines — bare LF and CRLF-only alike — emit nothing.
 	{
 		const good = JSON.stringify({ type: "session", id: "sess-blank" });
 		const evs = wire([`\n${good}\r\n\n\n`]);
-		check(
-			"rpc-wire-blank-lines",
-			evs.length === 1 && evs[0].type === "session" && evs[0].sessionId === "sess-blank",
-			JSON.stringify(evs),
-		);
+		check("rpc-wire-blank-lines", evs.length === 1 && evs[0].type === "session" && evs[0].sessionId === "sess-blank", JSON.stringify(evs));
 	}
 }
 
@@ -1130,16 +1017,8 @@ section("15. invocation");
 		// a) host script that is NOT pi (this suite's own file): never spawned
 		process.argv[1] = path.join(repoRoot, "test", "tools.test.mjs");
 		let inv = getPiInvocation(["--mode", "rpc", "--session", "s"]);
-		check(
-			"invocation-host-script-not-spawned",
-			!(inv.command === process.execPath && inv.args.includes(process.argv[1])),
-			JSON.stringify(inv),
-		);
-		check(
-			"invocation-host-script-falls-back-to-pi",
-			inv.command === "pi" && inv.args.join(" ") === "--mode rpc --session s",
-			JSON.stringify(inv),
-		);
+		check("invocation-host-script-not-spawned", !(inv.command === process.execPath && inv.args.includes(process.argv[1])), JSON.stringify(inv));
+		check("invocation-host-script-falls-back-to-pi", inv.command === "pi" && inv.args.join(" ") === "--mode rpc --session s", JSON.stringify(inv));
 
 		// b) a test file that happens to exist relative to cwd — the exact shape
 		//    that recursed (`node test/tools.test.mjs --mode rpc …`)
@@ -1154,11 +1033,7 @@ section("15. invocation");
 		fs.writeFileSync(piEntry, "// fake pi entry\n");
 		process.argv[1] = piEntry;
 		inv = getPiInvocation(["--mode", "rpc"]);
-		check(
-			"invocation-pi-entry-still-used",
-			inv.command === process.execPath && inv.args[0] === piEntry && inv.args[1] === "--mode",
-			JSON.stringify(inv),
-		);
+		check("invocation-pi-entry-still-used", inv.command === process.execPath && inv.args[0] === piEntry && inv.args[1] === "--mode", JSON.stringify(inv));
 
 		// d) a pi-shaped path that does not exist on disk → PATH fallback
 		process.argv[1] = path.join(tmp, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "missing.js");
@@ -1246,13 +1121,17 @@ section("16. turn-handoff-window");
 			transport: t,
 			onUpdate: (l) => lines.push(l),
 		});
+		check("handoff-waits-no-abort-command", t.aborted && t.abortOpts?.sendAbortCommand === false && t.abortOpts?.graceMs === 45_000, JSON.stringify(t.abortOpts));
 		check(
-			"handoff-waits-no-abort-command",
-			t.aborted && t.abortOpts?.sendAbortCommand === false && t.abortOpts?.graceMs === 45_000,
-			JSON.stringify(t.abortOpts),
+			"handoff-requests-report-format",
+			t.steered.some((s) => /ONLY your handoff report/.test(s) && /Needs Decision/.test(s)),
+			t.steered.join("|").slice(0, 90),
 		);
-		check("handoff-requests-report-format", t.steered.some((s) => /ONLY your handoff report/.test(s) && /Needs Decision/.test(s)), t.steered.join("|").slice(0, 90));
-		check("handoff-log-says-waiting", lines.some((l) => /handoff requested; waiting up to 45s/.test(l)), lines.join("|"));
+		check(
+			"handoff-log-says-waiting",
+			lines.some((l) => /handoff requested; waiting up to 45s/.test(l)),
+			lines.join("|"),
+		);
 		check("handoff-report-arrived", r.failureReason === "max_turns" && r.finalText.includes("### Digest"), r.finalText.slice(0, 60));
 	}
 
@@ -1296,7 +1175,10 @@ section("16. turn-handoff-window");
 	const dr = noReportDigest({ reason: "max_turns", turns: 62, maxTurns: 60, lastText: "Now I'll make the edits. Batch 1: biome.json + index.ts:" });
 	check(
 		"noreport-digest-shape",
-		dr.startsWith("no report: interrupted at turn 62 of 60") && dr.includes("never wrote the report format") && dr.includes('"Now I\'ll make the edits.') && dr.includes("NOT a conclusion"),
+		dr.startsWith("no report: interrupted at turn 62 of 60") &&
+			dr.includes("never wrote the report format") &&
+			dr.includes("\"Now I'll make the edits.") &&
+			dr.includes("NOT a conclusion"),
 		dr.replace(/\n/g, " | ").slice(0, 150),
 	);
 	check(
@@ -1304,11 +1186,19 @@ section("16. turn-handoff-window");
 		noReportDigest({ reason: "max_turns", turns: 3, maxTurns: 2, lastText: "" }).includes("It produced no output at all."),
 		noReportDigest({ reason: "max_turns", turns: 3, maxTurns: 2, lastText: "" }),
 	);
-	const dBudget = noReportDigest({ reason: "context_budget_exceeded", turns: 9, maxTurns: 2, peakContextTokens: 130000, contextBudgetTokens: 128000, lastText: "x".repeat(500), excerptBytes: 40 });
+	const dBudget = noReportDigest({
+		reason: "context_budget_exceeded",
+		turns: 9,
+		maxTurns: 2,
+		peakContextTokens: 130000,
+		contextBudgetTokens: 128000,
+		lastText: "x".repeat(500),
+		excerptBytes: 40,
+	});
 	check(
 		"noreport-digest-budget-shape",
 		dBudget.startsWith("no report: interrupted over the context budget (130000 > 128000 tokens)") &&
-			dBudget.trimEnd().endsWith("x…\"") && // excerpt cut to its byte budget, marked
+			dBudget.trimEnd().endsWith('x…"') && // excerpt cut to its byte budget, marked
 			Buffer.byteLength(dBudget, "utf8") < 320,
 		`${Buffer.byteLength(dBudget, "utf8")} bytes: ${dBudget.slice(0, 60)}`,
 	);
@@ -1386,11 +1276,7 @@ section("17. steer-channel");
 			t.steered[1].includes("skip the README"),
 		t.steered.map((s) => s.slice(0, 34)).join(" | "),
 	);
-	check(
-		"steer-says-it-is-not-authority",
-		t.steered[0].includes("does not change your mission's acceptance criteria or your budgets"),
-		t.steered[0].slice(-90),
-	);
+	check("steer-says-it-is-not-authority", t.steered[0].includes("does not change your mission's acceptance criteria or your budgets"), t.steered[0].slice(-90));
 	check(
 		"steer-visible-in-the-tail",
 		lines.some((l) => /↪ conductor note injected at turn 2/.test(l)) && lines.some((l) => /↪ human note injected at turn 2/.test(l)),

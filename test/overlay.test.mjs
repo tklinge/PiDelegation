@@ -35,9 +35,8 @@ const { createJiti } = await importCreateJiti(jitiPath);
 // ui.ts imports @earendil-works/pi-tui (pi's own node_modules) and, via
 // plan-store.ts, @earendil-works/pi-coding-agent (CONFIG_DIR_NAME only) —
 // alias both so jiti can resolve them (the repo has no node_modules of its own).
-const piTuiPath = piPkgRoot && fs.existsSync(path.join(piPkgRoot, "node_modules", "@earendil-works", "pi-tui"))
-	? path.join(piPkgRoot, "node_modules", "@earendil-works", "pi-tui")
-	: undefined;
+const piTuiPath =
+	piPkgRoot && fs.existsSync(path.join(piPkgRoot, "node_modules", "@earendil-works", "pi-tui")) ? path.join(piPkgRoot, "node_modules", "@earendil-works", "pi-tui") : undefined;
 const stubFile = path.join(tmpHome, "pi-coding-agent-stub.mjs");
 fs.writeFileSync(
 	stubFile,
@@ -73,7 +72,9 @@ function mkOverlay(snap) {
 	const ov = new PlanOverlayComponent({
 		tui: { requestRender() {}, terminal: { columns: COLS, rows: ROWS } },
 		theme: { fg: (_c, t) => t, bold: (t) => t },
-		done() { doneCalls++; },
+		done() {
+			doneCalls++;
+		},
 		getSnapshot: () => current,
 	});
 	return {
@@ -132,9 +133,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-overlay-"));
 
 /** Minimal session.jsonl writer: one assistant text message per line. */
 function writeSession(p, texts, startIdx = 0) {
-	const lines = [
-		JSON.stringify({ type: "session", version: 3, id: "abc12345-0000-0000-0000-000000000000", timestamp: "2026-08-25T00:00:00.000Z", cwd: "/tmp" }),
-	];
+	const lines = [JSON.stringify({ type: "session", version: 3, id: "abc12345-0000-0000-0000-000000000000", timestamp: "2026-08-25T00:00:00.000Z", cwd: "/tmp" })];
 	let prev = "hdr";
 	texts.forEach((t, i) => {
 		const id = String(startIdx + i + 1).padStart(8, "0");
@@ -166,13 +165,21 @@ section("1. mission wrapping");
 	check("mission-header", first[0].startsWith("MISSION — t1 task one"), first[0]);
 	const body = first.slice(1, -1);
 	check("mission-wraps-to-multiple-lines", body.length >= 4, `lines=${body.length}`);
-	check("mission-lines-fits-width", body.every((l) => l.length <= COLS), `longest=${Math.max(...body.map((l) => l.length))}`);
+	check(
+		"mission-lines-fits-width",
+		body.every((l) => l.length <= COLS),
+		`longest=${Math.max(...body.map((l) => l.length))}`,
+	);
 	const st = /lines (\d+)–(\d+) of (\d+)/.exec(first[first.length - 1]);
 	check("mission-status-line", st !== null && +st[3] >= 4, first[first.length - 1]);
 	// full text recoverable by scrolling: reconstruct all wrapped lines
 	const full = collectPages(h.ov, COLS).join("\n").replace(/\n/g, " ");
 	check("mission-full-text-recoverable", full === MISSION.replace(/\s+/g, " ").trim(), `len=${full.length} vs ${MISSION.length}`);
-	check("mission-all-words-present", words.every((w) => full.includes(w)), "");
+	check(
+		"mission-all-words-present",
+		words.every((w) => full.includes(w)),
+		"",
+	);
 	h.ov.dispose();
 }
 
@@ -195,7 +202,11 @@ section("2. report wrapping");
 	check("report-header", first[0].startsWith("REPORT — "), first[0]);
 	const body = first.slice(1, -1);
 	check("report-wraps-to-multiple-lines", body.length >= 5, `lines=${body.length}`);
-	check("report-lines-fits-width", body.every((l) => l.length <= COLS), `longest=${Math.max(...body.map((l) => l.length))}`);
+	check(
+		"report-lines-fits-width",
+		body.every((l) => l.length <= COLS),
+		`longest=${Math.max(...body.map((l) => l.length))}`,
+	);
 	// the 300-char token hard-splits into 80/80/80/60 wrapped lines
 	const y = (n) => "Y".repeat(n);
 	// trailing empty string = the file's final newline
@@ -212,7 +223,10 @@ section("3. live transcript");
 {
 	const sessionPath = path.join(dir, "session.jsonl");
 	const alpha = (n) => `alpha ${String(n).padStart(2, "0")}`;
-	writeSession(sessionPath, Array.from({ length: 30 }, (_, i) => alpha(i + 1)));
+	writeSession(
+		sessionPath,
+		Array.from({ length: 30 }, (_, i) => alpha(i + 1)),
+	);
 	const snap = { ...baseSnap(), livePath: sessionPath, livePartial: null };
 	const h = mkOverlay(snap);
 	h.ov.handleInput("l");
@@ -231,7 +245,21 @@ section("3. live transcript");
 
 	// transcript GREWS (worker appends) → position is held
 	const more = Array.from({ length: 10 }, (_, i) => alpha(31 + i));
-	fs.appendFileSync(sessionPath, more.map((t) => JSON.stringify({ type: "message", id: String(30 + more.indexOf(t) + 1).padStart(8, "0"), parentId: "prev", timestamp: "2026-08-25T00:01:00.000Z", message: { role: "assistant", content: [{ type: "text", text: t }] } })).join("\n") + "\n", "utf8");
+	fs.appendFileSync(
+		sessionPath,
+		more
+			.map((t) =>
+				JSON.stringify({
+					type: "message",
+					id: String(30 + more.indexOf(t) + 1).padStart(8, "0"),
+					parentId: "prev",
+					timestamp: "2026-08-25T00:01:00.000Z",
+					message: { role: "assistant", content: [{ type: "text", text: t }] },
+				}),
+			)
+			.join("\n") + "\n",
+		"utf8",
+	);
 	const grew = h.out();
 	const grewBody = grew.slice(1, -1);
 	check("live-growth-holds-position", grewBody[0] === alpha(8) && grewBody.at(-1) === alpha(29), `top=${grewBody[0]} bottom=${grewBody.at(-1)}`);
@@ -256,19 +284,32 @@ section("3b. live thinking collapse");
 
 {
 	const sessionPath = path.join(dir, "think.jsonl");
-	const thinkMsg = { type: "message", id: "00000001", parentId: "root", timestamp: "2026-08-25T00:02:00.000Z", message: { role: "assistant", content: [
-		{ type: "thinking", thinking: "step one of the plan\nstep two of the plan\nstep three of the plan" },
-		{ type: "text", text: "work line A" },
-		{ type: "text", text: "work line B" },
-		{ type: "text", text: "work line C" },
-	] } };
+	const thinkMsg = {
+		type: "message",
+		id: "00000001",
+		parentId: "root",
+		timestamp: "2026-08-25T00:02:00.000Z",
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "step one of the plan\nstep two of the plan\nstep three of the plan" },
+				{ type: "text", text: "work line A" },
+				{ type: "text", text: "work line B" },
+				{ type: "text", text: "work line C" },
+			],
+		},
+	};
 	fs.writeFileSync(sessionPath, JSON.stringify(thinkMsg) + "\n", "utf8");
 	const snap = { ...baseSnap(), livePath: sessionPath, livePartial: null };
 	const h = mkOverlay(snap);
 	h.ov.handleInput("l");
 	let out = h.out();
 	// default: raw per-line `◆ …` dump
-	check("live-thinking-raw-default", out.filter((l) => l.startsWith("◆ ")).length === 3 && out.some((l) => l.includes("step one of the plan")), JSON.stringify(out.filter((l) => l.startsWith("◆ "))));
+	check(
+		"live-thinking-raw-default",
+		out.filter((l) => l.startsWith("◆ ")).length === 3 && out.some((l) => l.includes("step one of the plan")),
+		JSON.stringify(out.filter((l) => l.startsWith("◆ "))),
+	);
 	check("live-thinking-count-raw", /6 line\(s\) · at tail/.test(out[out.length - 1]), out[out.length - 1]);
 	check("live-thinking-footer-on-default", out[out.length - 1].includes("t thinking on"), out[out.length - 1]);
 	// T → collapsed marker
@@ -353,7 +394,11 @@ section("5. key table (ctrl-a / ctrl-e / ctrl-c)");
 	// \x03 (ctrl-c) in sub-view → back to main
 	h.ov.handleInput("\x03");
 	out = h.out();
-	check("key-table-ctrl-c-subview-back", out.some((l) => l.includes("TASKS")), out.slice(0, 2).join(" | "));
+	check(
+		"key-table-ctrl-c-subview-back",
+		out.some((l) => l.includes("TASKS")),
+		out.slice(0, 2).join(" | "),
+	);
 
 	// \x03 (ctrl-c) in main → done() called
 	h.ov.handleInput("\x03");
@@ -393,14 +438,21 @@ section("6. end uniformity (report / mission / goal)");
 
 	// Goal pager: from top, one end → body shows the LAST page (goal footer uses
 	// "N line(s)" format, not "lines X–Y of Z", so verify via body content).
-	const goalTop = h.out().slice(1, -1).find((l) => l.includes("goal line 00"));
+	const goalTop = h
+		.out()
+		.slice(1, -1)
+		.find((l) => l.includes("goal line 00"));
 	h.ov.handleInput("g");
 	check("end-uniform-goal-entered", goalTop !== undefined, "goal line 00 not visible at top");
 	h.ov.handleInput("\x05");
 	out = h.out();
 	const goalBody = out.slice(1, -1);
 	check("end-uniform-goal-top-gone", !goalBody.some((l) => l.includes("goal line 00")), "goal line 00 still visible after end");
-	check("end-uniform-goal-bottom-shown", goalBody.some((l) => l.includes("goal line 39")), "goal line 39 not visible after end");
+	check(
+		"end-uniform-goal-bottom-shown",
+		goalBody.some((l) => l.includes("goal line 39")),
+		"goal line 39 not visible after end",
+	);
 
 	h.ov.dispose();
 	plan.goal = "test goal"; // restore
@@ -451,11 +503,18 @@ section("7. wrapText CJK / emoji");
 	for (const l of body2) {
 		for (let i = 0; i < l.length; i++) {
 			const cp = l.charCodeAt(i);
-			if (cp >= 0xd800 && cp <= 0xdbff) { // high surrogate
+			if (cp >= 0xd800 && cp <= 0xdbff) {
+				// high surrogate
 				const next = l.charCodeAt(i + 1);
-				if (!(next >= 0xdc00 && next <= 0xdfff)) { loneSurrogate = true; break; }
+				if (!(next >= 0xdc00 && next <= 0xdfff)) {
+					loneSurrogate = true;
+					break;
+				}
 				i++; // skip low surrogate
-			} else if (cp >= 0xdc00 && cp <= 0xdfff) { loneSurrogate = true; break; }
+			} else if (cp >= 0xdc00 && cp <= 0xdfff) {
+				loneSurrogate = true;
+				break;
+			}
 		}
 		if (loneSurrogate) break;
 	}
@@ -542,7 +601,11 @@ section("11. live-note-composer");
 	const noSink = mkOverlay(baseSnap());
 	noSink.ov.handleInput("l");
 	noSink.ov.handleInput("n");
-	check("composer-unavailable-without-sink", noSink.out().some((l) => l.includes("steering unavailable")), noSink.out().slice(-2).join(" | "));
+	check(
+		"composer-unavailable-without-sink",
+		noSink.out().some((l) => l.includes("steering unavailable")),
+		noSink.out().slice(-2).join(" | "),
+	);
 
 	const sent = [];
 	// One sink factory per recording array — separate arrays keep the sub-cases from aliasing.
@@ -566,7 +629,11 @@ section("11. live-note-composer");
 	h.ov.handleInput("\r"); // enter → send
 	const after = h.out();
 	check("enter-sends-the-note", sent.length === 1 && sent[0] === "fix", JSON.stringify(sent));
-	check("composer-flash-reports-delivery", after.some((l) => l.includes("note injected") && l.includes("[operator note]")), after.slice(-2).join(" | "));
+	check(
+		"composer-flash-reports-delivery",
+		after.some((l) => l.includes("note injected") && l.includes("[operator note]")),
+		after.slice(-2).join(" | "),
+	);
 
 	// Esc discards; empty Enter sends nothing (separate sinks, so the arrays don't alias)
 	const sent2 = [];
@@ -592,12 +659,20 @@ section("11. live-note-composer");
 	h4.ov.handleInput("n");
 	h4.ov.handleInput("y");
 	h4.ov.handleInput("\r");
-	check("rejected-note-reports-why", h4.out().some((l) => l.includes("not sent: no live channel for t1")), h4.out().slice(-2).join(" | "));
+	check(
+		"rejected-note-reports-why",
+		h4.out().some((l) => l.includes("not sent: no live channel for t1")),
+		h4.out().slice(-2).join(" | "),
+	);
 
 	// the live hint line advertises the key
 	const h5 = mkOverlayWithSink(baseSnap(), () => ({ ok: true }));
 	h5.ov.handleInput("l");
-	check("live-hint-advertises-note-key", h5.out().some((l) => l.includes("n note")), h5.out().slice(-1)[0]);
+	check(
+		"live-hint-advertises-note-key",
+		h5.out().some((l) => l.includes("n note")),
+		h5.out().slice(-1)[0],
+	);
 
 	// the composer fits a correction WITH its reason (the old 400-char cap did not)
 	const long = [];
@@ -620,21 +695,27 @@ section("11. live-note-composer");
 	h8.ov.handleInput("n");
 	for (let i = 0; i < 1600; i++) h8.ov.handleInput("x");
 	h8.ov.handleInput("\r");
-	check(
-		"composer-still-caps-the-note",
-		capped.length === 1 && capped[0].length === 1500,
-		`delivered length=${capped[0]?.length}`,
-	);
+	check("composer-still-caps-the-note", capped.length === 1 && capped[0].length === 1500, `delivered length=${capped[0]?.length}`);
 
 	// the record is visible where a human reads it: main-list hint + Epic task meta
 	const steeredPlan = {
 		...plan,
-		tasks: [{ id: "t9", title: "steered task", status: "done", steerings: [{ at: "2026-11-28T00:00:00.000Z", source: "human", text: "skip the README", turnAtSend: 7, human: true }] }],
+		tasks: [
+			{ id: "t9", title: "steered task", status: "done", steerings: [{ at: "2026-11-28T00:00:00.000Z", source: "human", text: "skip the README", turnAtSend: 7, human: true }] },
+		],
 	};
 	const hs = mkOverlayWithSink({ plan: steeredPlan, recoverable: [], running: null, liveLines: [] }, () => ({ ok: true }));
-	check("main-list-hints-steered", hs.out().some((l) => l.includes("steered ×1")), hs.out().find((l) => l.includes("t9")) ?? "(no t9 line)");
+	check(
+		"main-list-hints-steered",
+		hs.out().some((l) => l.includes("steered ×1")),
+		hs.out().find((l) => l.includes("t9")) ?? "(no t9 line)",
+	);
 	hs.ov.handleInput("p");
-	check("epic-meta-names-source-and-turn", hs.out().some((l) => l.includes("steered ×1 (human@t7)")), hs.out().find((l) => l.includes("t9")) ?? "(no t9 line)");
+	check(
+		"epic-meta-names-source-and-turn",
+		hs.out().some((l) => l.includes("steered ×1 (human@t7)")),
+		hs.out().find((l) => l.includes("t9")) ?? "(no t9 line)",
+	);
 }
 
 function mkOverlayWithSink(snap, steerRunning) {
@@ -642,7 +723,9 @@ function mkOverlayWithSink(snap, steerRunning) {
 	const ov = new PlanOverlayComponent({
 		tui: { requestRender() {}, terminal: { columns: COLS, rows: ROWS } },
 		theme: { fg: (_c, t) => t, bold: (t) => t },
-		done() { doneCalls++; },
+		done() {
+			doneCalls++;
+		},
 		getSnapshot: () => snap,
 		steerRunning,
 	});
@@ -667,7 +750,11 @@ section("12. landed-line-and-standing-rules");
 	check("main-row-renders-compact-landed", row.includes("landed +41 \u22123 in 2 files"), row);
 	h.ov.handleInput("p");
 	const epic = collectPages(h.ov, COLS);
-	check("epic-renders-compact-landed", epic.some((l) => l.includes("t1") && l.includes("landed +41 \u22123 in 2 files")), epic.filter((l) => l.includes("t1")).join(" | "));
+	check(
+		"epic-renders-compact-landed",
+		epic.some((l) => l.includes("t1") && l.includes("landed +41 \u22123 in 2 files")),
+		epic.filter((l) => l.includes("t1")).join(" | "),
+	);
 	h.ov.dispose();
 
 	// The honesty/back-compat assertion: a plan.json predating `landed` (field
@@ -696,7 +783,11 @@ section("12. landed-line-and-standing-rules");
 	const dirtyTask = { ...plan, notes: undefined, tasks: [{ id: "t4", title: "dirty", status: "done", landed: { added: 5, deleted: 0, files: 1, unattributable: ["x.ts"] } }] };
 	const h4 = mkOverlay({ plan: dirtyTask, recoverable: [], running: null, liveLines: [] });
 	h4.ov.handleInput("p");
-	check("unattributable-disclosed-in-epic", collectPages(h4.ov, COLS).some((l) => l.includes("landed +5 \u22120 in 1 file") && l.includes("unattributable")), "(no disclosure)");
+	check(
+		"unattributable-disclosed-in-epic",
+		collectPages(h4.ov, COLS).some((l) => l.includes("landed +5 \u22120 in 1 file") && l.includes("unattributable")),
+		"(no disclosure)",
+	);
 	h4.ov.dispose();
 
 	// -- standing rules (Plan.notes) in the `p` Epic view ------------------
@@ -714,8 +805,16 @@ section("12. landed-line-and-standing-rules");
 	const h6 = mkOverlay({ plan: withNotes, recoverable: [], running: null, liveLines: [] });
 	h6.ov.handleInput("p");
 	const epic6 = collectPages(h6.ov, COLS);
-	check("standing-rules-section-labeled", epic6.some((l) => l.includes("STANDING RULES") && l.includes("plan-lifetime")), epic6.find((l) => l.includes("STANDING RULES")) ?? "(no header)");
-	check("standing-rules-text-visible", epic6.some((l) => l.includes("Locate by text, never by line number.")), "");
+	check(
+		"standing-rules-section-labeled",
+		epic6.some((l) => l.includes("STANDING RULES") && l.includes("plan-lifetime")),
+		epic6.find((l) => l.includes("STANDING RULES")) ?? "(no header)",
+	);
+	check(
+		"standing-rules-text-visible",
+		epic6.some((l) => l.includes("Locate by text, never by line number.")),
+		"",
+	);
 	check("standing-rules-short-text-not-truncated", !epic6.some((l) => l.includes("truncated")), "");
 	h6.ov.dispose();
 
@@ -726,9 +825,21 @@ section("12. landed-line-and-standing-rules");
 	const h7 = mkOverlay({ plan: longNotes, recoverable: [], running: null, liveLines: [] });
 	h7.ov.handleInput("p");
 	const epic7 = collectPages(h7.ov, COLS);
-	check("standing-rules-truncation-marked", epic7.some((l) => l.includes("truncated") && l.includes("bytes removed")), epic7.filter((l) => l.includes("truncated")).join(" | ") || "(no marker)");
-	check("standing-rules-truncated-block-caps-shown", epic7.some((l) => l.includes("shown capped at 600 B")), "");
-	check("standing-rules-tail-survives-the-cut", epic7.some((l) => l.includes("Rule 39:")), "");
+	check(
+		"standing-rules-truncation-marked",
+		epic7.some((l) => l.includes("truncated") && l.includes("bytes removed")),
+		epic7.filter((l) => l.includes("truncated")).join(" | ") || "(no marker)",
+	);
+	check(
+		"standing-rules-truncated-block-caps-shown",
+		epic7.some((l) => l.includes("shown capped at 600 B")),
+		"",
+	);
+	check(
+		"standing-rules-tail-survives-the-cut",
+		epic7.some((l) => l.includes("Rule 39:")),
+		"",
+	);
 	h7.ov.dispose();
 }
 

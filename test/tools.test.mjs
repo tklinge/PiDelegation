@@ -68,8 +68,9 @@ function locatePi() {
 
 // pi's own node_modules: where its bundled typebox / pi-tui live (aliased into
 // the jiti load below instead of installing our own copies).
-const piBase = (piInstalls.find((i) => fs.existsSync(path.join(i.nodeModulesDir, "typebox"))) ?? piInstalls[0])?.nodeModulesDir
-	?? path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules");
+const piBase =
+	(piInstalls.find((i) => fs.existsSync(path.join(i.nodeModulesDir, "typebox"))) ?? piInstalls[0])?.nodeModulesDir ??
+	path.join(os.homedir(), ".local", "lib", "node_modules", "@earendil-works", "pi-coding-agent", "node_modules");
 
 const { createJiti } = await importCreateJiti();
 
@@ -115,7 +116,7 @@ const jiti = createJiti(import.meta.url, {
 	interopDefault: false,
 	alias: {
 		"@earendil-works/pi-coding-agent": stubFile,
-		"typebox": path.join(piBase, "typebox", "build", "index.mjs"),
+		typebox: path.join(piBase, "typebox", "build", "index.mjs"),
 		"@earendil-works/pi-tui": path.join(piBase, "@earendil-works", "pi-tui", "dist", "index.js"),
 	},
 });
@@ -155,7 +156,23 @@ const evidenceEntries = [];
 // (KV-stable: setActiveTools must never be called)
 // the harness's view of pi's active tool set: everything the extension registers (the
 // real ctx starts with these active; the extension never calls setActiveTools)
-let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "start_plan", "dispatch_task", "steer_worker", "dispatch_scout", "set_outlook", "set_plan_notes", "complete_plan", "plan_status"];
+let activeTools = [
+	"read",
+	"bash",
+	"edit",
+	"write",
+	"grep",
+	"find",
+	"ls",
+	"start_plan",
+	"dispatch_task",
+	"steer_worker",
+	"dispatch_scout",
+	"set_outlook",
+	"set_plan_notes",
+	"complete_plan",
+	"plan_status",
+];
 const setActiveCalls = [];
 const widgetCalls = [];
 const notifications = [];
@@ -173,7 +190,13 @@ const fakePi = {
 	registerCommand: (name, def) => {
 		commands[name] = def;
 	},
-	events: { on: (channel, cb) => { const l = piEventListeners[channel] ?? []; l.push(cb); piEventListeners[channel] = l; } }, // pi event-bus listeners
+	events: {
+		on: (channel, cb) => {
+			const l = piEventListeners[channel] ?? [];
+			l.push(cb);
+			piEventListeners[channel] = l;
+		},
+	}, // pi event-bus listeners
 	getActiveTools: () => [...activeTools],
 	setActiveTools: (names) => {
 		setActiveCalls.push([...names]);
@@ -279,11 +302,7 @@ section("p9-spawn-smoke");
 		check("p9-spawn-pid", typeof pid === "number" && pid > 0, `pid=${pid}`);
 		check("p9-spawn-exited-in-time", !killedByTimeout, `killedByTimeout=${killedByTimeout} code=${code}`);
 		check("p9-spawn-exit-code-is-number", typeof code === "number", `code=${code} type=${typeof code}`);
-		check(
-			"p9-spawn-exit-nonzero",
-			typeof code === "number" && code !== 0,
-			`code=${code} (observed: bogus model → pi exits 1, "Model ... not found" on stderr, no stdout)`,
-		);
+		check("p9-spawn-exit-nonzero", typeof code === "number" && code !== 0, `code=${code} (observed: bogus model → pi exits 1, "Model ... not found" on stderr, no stdout)`);
 		check("p9-spawn-write-did-not-throw", !writeThrew, writeThrew ? "stdin.write threw" : "write ok");
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
@@ -304,7 +323,8 @@ check(
 // all tools active right after load (no plan), setActiveTools never called
 check(
 	"tools-always-active-idle",
-	["start_plan", "dispatch_task", "steer_worker", "set_outlook", "set_plan_notes", "complete_plan", "plan_status", "dispatch_scout"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0,
+	["start_plan", "dispatch_task", "steer_worker", "set_outlook", "set_plan_notes", "complete_plan", "plan_status", "dispatch_scout"].every((n) => activeTools.includes(n)) &&
+		setActiveCalls.length === 0,
 	activeTools.join(","),
 );
 
@@ -319,9 +339,21 @@ let planId;
 		plan.status === "active" && plan.repo === scratchRepo && plan.outlook.length === 2 && plan.ownerSession === fakeSessionFile,
 		JSON.stringify({ status: plan.status, outlook: plan.outlook, ownerSession: plan.ownerSession }),
 	);
-	check("start-plan-protocol-sent", sentMessages.some((m) => m.customType === "delegation-protocol"), `${sentMessages.length} message(s)`);
-	check("plan-tools-still-active", activeTools.includes("dispatch_task") && activeTools.includes("set_outlook") && activeTools.includes("complete_plan") && setActiveCalls.length === 0, `active=${activeTools.length} · setActiveTools calls: ${setActiveCalls.length}`);
-	check("widget-set", widgetCalls.some(([, l]) => Array.isArray(l) && l[0].includes("idle")), JSON.stringify(widgetCalls.at(-1)));
+	check(
+		"start-plan-protocol-sent",
+		sentMessages.some((m) => m.customType === "delegation-protocol"),
+		`${sentMessages.length} message(s)`,
+	);
+	check(
+		"plan-tools-still-active",
+		activeTools.includes("dispatch_task") && activeTools.includes("set_outlook") && activeTools.includes("complete_plan") && setActiveCalls.length === 0,
+		`active=${activeTools.length} · setActiveTools calls: ${setActiveCalls.length}`,
+	);
+	check(
+		"widget-set",
+		widgetCalls.some(([, l]) => Array.isArray(l) && l[0].includes("idle")),
+		JSON.stringify(widgetCalls.at(-1)),
+	);
 }
 
 // start_plan again → ownership error
@@ -362,7 +394,13 @@ let planId;
 // biome-ignore lint/complexity/noUselessLoneBlockStatements: deliberate per-section scope block, house test layout
 {
 	await tools.set_outlook.execute("tc4", { titles: ["A2", "B2", "C2"] }, new AbortController().signal, () => {}, fakeCtx);
-	check("set-outlook", readPlan(planId).outlook.map((o) => o.title).join(",") === "A2,B2,C2", JSON.stringify(readPlan(planId).outlook));
+	check(
+		"set-outlook",
+		readPlan(planId)
+			.outlook.map((o) => o.title)
+			.join(",") === "A2,B2,C2",
+		JSON.stringify(readPlan(planId).outlook),
+	);
 }
 
 // dispatch_task validation errors (no worker spawned)
@@ -392,8 +430,11 @@ let planId;
 			// the point is that the description teaches BOTH uses: recovery (incl. the
 			// non-obvious done-but-over-budget case) and inquiry into a done task's evidence.
 			// Drop either clause and this fails, so the affordance cannot silently vanish.
-			desc.includes("failed/interrupted/cancelled") && /done one that finished over budget/.test(desc) &&
-				desc.includes("reportMissing") && desc.includes("(a) RECOVERY") && desc.includes("(b) INQUIRY"),
+			desc.includes("failed/interrupted/cancelled") &&
+				/done one that finished over budget/.test(desc) &&
+				desc.includes("reportMissing") &&
+				desc.includes("(a) RECOVERY") &&
+				desc.includes("(b) INQUIRY"),
 			desc,
 		);
 	}
@@ -443,11 +484,7 @@ let planId;
 	const handler = eventHandlers.before_agent_start?.at(-1);
 	check("before-agent-start-registered", typeof handler === "function");
 	const injection = await handler({}, fakeCtx);
-	check(
-		"protocol-injected-when-missing",
-		injection?.message?.customType === "delegation-protocol" && injection.message.display === false,
-		injection?.message ? "message" : "none",
-	);
+	check("protocol-injected-when-missing", injection?.message?.customType === "delegation-protocol" && injection.message.display === false, injection?.message ? "message" : "none");
 	fakeCtx.sessionManager.buildContextEntries = () => [{ type: "custom_message", customType: "delegation-protocol", content: "x", display: false }];
 	const second = await handler({}, fakeCtx);
 	check("protocol-not-duplicated", second === undefined, second ? JSON.stringify(second).slice(0, 60) : "undefined");
@@ -467,13 +504,23 @@ let planId;
 	const reportText = fs.readFileSync(finalReport, "utf8");
 	check(
 		"final-report-content",
-		reportText.includes("## Summary") && reportText.includes("Summary of verification.") &&
-			reportText.includes("## Open Issues / Needs Decision") && reportText.includes("## Plan commits"),
+		reportText.includes("## Summary") &&
+			reportText.includes("Summary of verification.") &&
+			reportText.includes("## Open Issues / Needs Decision") &&
+			reportText.includes("## Plan commits"),
 		reportText.slice(0, 60).replace(/\n/g, " "),
 	);
-	check("plan-tools-still-active-after-complete", ["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0, `setActiveTools calls: ${setActiveCalls.length}`);
+	check(
+		"plan-tools-still-active-after-complete",
+		["start_plan", "dispatch_task", "set_outlook", "complete_plan", "plan_status"].every((n) => activeTools.includes(n)) && setActiveCalls.length === 0,
+		`setActiveTools calls: ${setActiveCalls.length}`,
+	);
 	check("widget-cleared", widgetCalls.at(-1)?.[1] === undefined, JSON.stringify(widgetCalls.at(-1)));
-	check("notification", notifications.some(([t, l]) => t.includes("completed") && l === "info"), JSON.stringify(notifications.at(-1)));
+	check(
+		"notification",
+		notifications.some(([t, l]) => t.includes("completed") && l === "info"),
+		JSON.stringify(notifications.at(-1)),
+	);
 
 	// ownership released → a new plan can start in the same session
 	const res2 = await tools.start_plan.execute("tc8", { goal: "After completion" }, new AbortController().signal, () => {}, fakeCtx);
@@ -503,11 +550,7 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		],
 	};
 	const m = ui.staleOutlookMarkers(fakePlan);
-	check(
-		"stale-outlook-markers",
-		m.get(0) === "t1" && m.get(1) === "t2" && !m.has(2) && !m.has(3),
-		JSON.stringify([...m.entries()]),
-	);
+	check("stale-outlook-markers", m.get(0) === "t1" && m.get(1) === "t2" && !m.has(2) && !m.has(3), JSON.stringify([...m.entries()]));
 }
 
 // plan text summary (non-TUI /plan)
@@ -524,7 +567,10 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 // dispatch_task tool-row renderers (§9.3)
 {
 	const live = ui.dispatchRenderResult(
-		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", toolLine: "→ bash wc -l f.md", tail: "working on it", peakContextTokens: 41234, budgetTokens: 96000, turns: 3 } } },
+		{
+			content: [{ type: "text", text: "x" }],
+			details: { live: { taskId: "t4", title: "Polish chapter04", toolLine: "→ bash wc -l f.md", tail: "working on it", peakContextTokens: 41234, budgetTokens: 96000, turns: 3 } },
+		},
 		{ expanded: false, isPartial: true },
 		fakeTheme,
 	);
@@ -535,10 +581,17 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		ptext.replace(/\n/g, " | ").slice(0, 120),
 	);
 	const details = {
-		status: "done", taskId: "t1", title: "Scan", digest: "### Digest\n- a\n- b\n- c\n- d",
-		changedFiles: ["x.md", "y.md"], turns: 2, peakContextTokens: 41234,
+		status: "done",
+		taskId: "t1",
+		title: "Scan",
+		digest: "### Digest\n- a\n- b\n- c\n- d",
+		changedFiles: ["x.md", "y.md"],
+		turns: 2,
+		peakContextTokens: 41234,
 		usage: { input: 1000, output: 200, cacheRead: 3000, cacheWrite: 0 },
-		reportPath: "/tmp/r.md", durationMs: 123456, openIssues: ["decide X"],
+		reportPath: "/tmp/r.md",
+		durationMs: 123456,
+		openIssues: ["decide X"],
 	};
 	const expanded = ui.dispatchRenderResult({ content: [], details }, { expanded: true, isPartial: false }, fakeTheme);
 	const etext = expanded.render(160).join("\n");
@@ -553,12 +606,21 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 
 	// graceful-finish: color-recording theme — the ctx line's color is captured with it
 	const paintLog = [];
-	const recTheme = { fg: (c, t) => { paintLog.push([c, t]); return t; }, bold: (t) => t };
+	const recTheme = {
+		fg: (c, t) => {
+			paintLog.push([c, t]);
+			return t;
+		},
+		bold: (t) => t,
+	};
 
 	// live row mid-value under the budget: 41k/131k → 31%, 3 filled cells, dim color
 	paintLog.length = 0;
 	const liveMid = ui.dispatchRenderResult(
-		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 41234, budgetTokens: 131072, turns: 3 } } },
+		{
+			content: [{ type: "text", text: "x" }],
+			details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 41234, budgetTokens: 131072, turns: 3 } },
+		},
 		{ expanded: false, isPartial: true },
 		recTheme,
 	);
@@ -572,7 +634,10 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	// live row under the 75% tier: dim color
 	paintLog.length = 0;
 	const liveDim = ui.dispatchRenderResult(
-		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 41234, budgetTokens: 128000, turns: 3 } } },
+		{
+			content: [{ type: "text", text: "x" }],
+			details: { live: { taskId: "t4", title: "Polish chapter04", tail: "working", peakContextTokens: 41234, budgetTokens: 128000, turns: 3 } },
+		},
 		{ expanded: false, isPartial: true },
 		recTheme,
 	);
@@ -586,7 +651,10 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	// live row at/over the 75% tier: warning color
 	paintLog.length = 0;
 	const liveWarn = ui.dispatchRenderResult(
-		{ content: [{ type: "text", text: "x" }], details: { live: { taskId: "t4", title: "Polish chapter04", tail: "wrapping up", peakContextTokens: 97000, budgetTokens: 128000, turns: 41 } } },
+		{
+			content: [{ type: "text", text: "x" }],
+			details: { live: { taskId: "t4", title: "Polish chapter04", tail: "wrapping up", peakContextTokens: 97000, budgetTokens: 128000, turns: 41 } },
+		},
 		{ expanded: false, isPartial: true },
 		recTheme,
 	);
@@ -613,10 +681,17 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 
 	// result row: done + overBudget — warning indicator, still a ✓ success row
 	const obDetails = {
-		status: "done", taskId: "t9", title: "Big task", digest: "### Digest\n- over but done",
-		changedFiles: [], turns: 40, peakContextTokens: 130000, overBudget: true,
+		status: "done",
+		taskId: "t9",
+		title: "Big task",
+		digest: "### Digest\n- over but done",
+		changedFiles: [],
+		turns: 40,
+		peakContextTokens: 130000,
+		overBudget: true,
 		usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0 },
-		reportPath: "/tmp/r9.md", durationMs: 61000,
+		reportPath: "/tmp/r9.md",
+		durationMs: 61000,
 	};
 	const obExpanded = ui.dispatchRenderResult({ content: [], details: obDetails }, { expanded: true, isPartial: false }, fakeTheme);
 	const obText = obExpanded.render(160).join("\n");
@@ -653,7 +728,16 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		status: "active",
 		outlook: ["Polish chapter03", "Fix typos", "Keep me"],
 		tasks: [
-			{ id: "t1", title: "Polish chapter03", status: "done", reportPath: overlayReport, peakContextTokens: 41234, turns: 3, startedAt: new Date(Date.now() - 120000).toISOString(), endedAt: new Date(Date.now() - 60000).toISOString() },
+			{
+				id: "t1",
+				title: "Polish chapter03",
+				status: "done",
+				reportPath: overlayReport,
+				peakContextTokens: 41234,
+				turns: 3,
+				startedAt: new Date(Date.now() - 120000).toISOString(),
+				endedAt: new Date(Date.now() - 60000).toISOString(),
+			},
 			{ id: "t2", title: "Fix typos in ch05", status: "failed", failureReason: "max_turns", turns: 60 },
 		],
 	};
@@ -671,9 +755,16 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	const out = comp.render(160).join("\n");
 	check(
 		"overlay-main-view",
-		out.includes("PLAN 20260819-000000-overlay-test — active") && out.includes("goal: Overlay unit test") &&
-		out.includes("TASKS") && out.includes("OUTLOOK (3)") && out.includes("‹ran as t1›") &&
-		out.includes("✓ t1") && out.includes("✗ t2") && out.includes("max_turns") && out.includes("r:report") && out.includes("esc close"),
+		out.includes("PLAN 20260819-000000-overlay-test — active") &&
+			out.includes("goal: Overlay unit test") &&
+			out.includes("TASKS") &&
+			out.includes("OUTLOOK (3)") &&
+			out.includes("‹ran as t1›") &&
+			out.includes("✓ t1") &&
+			out.includes("✗ t2") &&
+			out.includes("max_turns") &&
+			out.includes("r:report") &&
+			out.includes("esc close"),
 		out.split("\n").slice(0, 6).join(" ").slice(0, 140),
 	);
 	// selection move + open report pager
@@ -681,7 +772,11 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 	comp.handleInput("k"); // back to t1
 	comp.handleInput("r");
 	const rep = comp.render(160).join("\n");
-	check("overlay-report-pager", rep.startsWith("REPORT —") && rep.includes("lines 1–32 of 200") && rep.includes("line 5: some report content"), rep.split("\n").pop()?.slice(0, 100));
+	check(
+		"overlay-report-pager",
+		rep.startsWith("REPORT —") && rep.includes("lines 1–32 of 200") && rep.includes("line 5: some report content"),
+		rep.split("\n").pop()?.slice(0, 100),
+	);
 	comp.handleInput("j"); // down one line
 	check("overlay-report-scroll", comp.render(160).join("\n").includes("lines 2–"));
 	comp.handleInput("\x1b"); // esc → back to main
@@ -700,11 +795,20 @@ const fakeTheme = { fg: (_c, t) => t, bold: (t) => t };
 		done: () => {
 			closed2 = true;
 		},
-		getSnapshot: () => ({ plan: fakePlan, recoverable: [], running: { taskId: "t3", startedAt: new Date(Date.now() - 12000).toISOString(), peakContextTokens: 5000, turns: 2 }, liveLines: ["→ bash ls", "… thinking", "hello world"] }),
+		getSnapshot: () => ({
+			plan: fakePlan,
+			recoverable: [],
+			running: { taskId: "t3", startedAt: new Date(Date.now() - 12000).toISOString(), peakContextTokens: 5000, turns: 2 },
+			liveLines: ["→ bash ls", "… thinking", "hello world"],
+		}),
 	});
 	comp2.handleInput("l");
 	const liv = comp2.render(160).join("\n");
-	check("overlay-live-tail", liv.includes("LIVE — t3 running") && liv.includes("→ bash ls") && liv.includes("hello world") && liv.includes("3 line(s) · at tail"), liv.split("\n").slice(0, 4).join(" ").slice(0, 120));
+	check(
+		"overlay-live-tail",
+		liv.includes("LIVE — t3 running") && liv.includes("→ bash ls") && liv.includes("hello world") && liv.includes("3 line(s) · at tail"),
+		liv.split("\n").slice(0, 4).join(" ").slice(0, 120),
+	);
 	comp2.handleInput("\x1b");
 	comp2.handleInput("q");
 	check("overlay-close", closed2 === true);
@@ -752,8 +856,26 @@ section("resumeTaskId continuity");
 	const t2Session = path.join(t2Dir, "session.jsonl"); // intentionally NOT written
 	const pj0 = JSON.parse(fs.readFileSync(pj, "utf8"));
 	pj0.tasks.push(
-		{ id: "t1", title: "resumable w/ session", mission: "m1", attachedReports: [], status: "failed", failureReason: "max_turns", reportPath: path.join(t1Dir, "report.md"), sessionPath: t1Session },
-		{ id: "t2", title: "resumable w/o session", mission: "m2", attachedReports: [], status: "interrupted", failureReason: null, reportPath: path.join(t2Dir, "report.md"), sessionPath: t2Session },
+		{
+			id: "t1",
+			title: "resumable w/ session",
+			mission: "m1",
+			attachedReports: [],
+			status: "failed",
+			failureReason: "max_turns",
+			reportPath: path.join(t1Dir, "report.md"),
+			sessionPath: t1Session,
+		},
+		{
+			id: "t2",
+			title: "resumable w/o session",
+			mission: "m2",
+			attachedReports: [],
+			status: "interrupted",
+			failureReason: null,
+			reportPath: path.join(t2Dir, "report.md"),
+			sessionPath: t2Session,
+		},
 	);
 	fs.writeFileSync(pj, JSON.stringify(pj0, null, 2) + "\n");
 
@@ -772,11 +894,12 @@ section("resumeTaskId continuity");
 		const mp = captured?.missionPrompt ?? "";
 		check(
 			"preamble-git-state-dirty",
-			mp.includes("WORKING STATE") &&
-				mp.includes("git status --porcelain:") &&
-				mp.includes("git diff --stat:") &&
-				mp.includes(" M seed.txt"),
-			mp.split("\n").filter((l) => l.includes("seed.txt") || l.includes("WORKING")).join(" | ").slice(0, 160),
+			mp.includes("WORKING STATE") && mp.includes("git status --porcelain:") && mp.includes("git diff --stat:") && mp.includes(" M seed.txt"),
+			mp
+				.split("\n")
+				.filter((l) => l.includes("seed.txt") || l.includes("WORKING"))
+				.join(" | ")
+				.slice(0, 160),
 		);
 	}
 	check(
@@ -788,8 +911,7 @@ section("resumeTaskId continuity");
 	// per-status preamble grammar — t1 was failed (not "continues failed task")
 	check(
 		"resume-preamble-phrasing-failed",
-		(captured?.missionPrompt ?? "").includes("This continues task t1 (previous status: failed).") &&
-			!(captured?.missionPrompt ?? "").includes("continues failed task"),
+		(captured?.missionPrompt ?? "").includes("This continues task t1 (previous status: failed).") && !(captured?.missionPrompt ?? "").includes("continues failed task"),
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("This continues")) ?? "(none)",
 	);
 	check("resume-task-done", new1.status === "done", new1.status);
@@ -814,8 +936,7 @@ section("resumeTaskId continuity");
 	// per-status preamble grammar — t2 was interrupted
 	check(
 		"resume-preamble-phrasing-interrupted",
-		(captured?.missionPrompt ?? "").includes("This continues task t2 (previous status: interrupted).") &&
-			!(captured?.missionPrompt ?? "").includes("continues interrupted task"),
+		(captured?.missionPrompt ?? "").includes("This continues task t2 (previous status: interrupted).") && !(captured?.missionPrompt ?? "").includes("continues interrupted task"),
 		(captured?.missionPrompt ?? "").split("\n").find((l) => l.includes("This continues")) ?? "(none)",
 	);
 
@@ -830,7 +951,9 @@ section("resumeTaskId continuity");
 			["done", "This continues task t2 (previous status: done, over budget)."],
 		]) {
 			const mp = promptsMod.buildMissionPrompt({
-				taskId: "t3", title: "T", mission: "m",
+				taskId: "t3",
+				title: "T",
+				mission: "m",
 				workingState: { resumedTaskId: "t2", resumedTaskStatus: status },
 			});
 			check(
@@ -882,14 +1005,18 @@ section("graceful-finish");
 	});
 	workerMod.runWorker = async (opts) => {
 		lastCfg = opts.config;
-		return ceilingResult(
-			"### Digest\n- over but done\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
-		);
+		return ceilingResult("### Digest\n- over but done\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone");
 	};
 
 	// (a) valid report at the ceiling → done + overBudget (explicit 128000 budget keeps the
 	// "ceiling 128000 tokens" marker consistent with the 130000 peak above it)
-	const resG = await tools.dispatch_task.execute("tg1", { mission: "graceful g1", title: "Graceful g1", contextBudgetTokens: 128000 }, new AbortController().signal, () => {}, fakeCtx);
+	const resG = await tools.dispatch_task.execute(
+		"tg1",
+		{ mission: "graceful g1", title: "Graceful g1", contextBudgetTokens: 128000 },
+		new AbortController().signal,
+		() => {},
+		fakeCtx,
+	);
 	const gtask = readPlan(secondPlanId).tasks.at(-1);
 	check(
 		"graceful-finish-done-overbudget",
@@ -901,7 +1028,10 @@ section("graceful-finish");
 		check(
 			"graceful-finish-report-marker",
 			rep.includes("<!-- over-budget: peak 130000 tokens > ceiling 128000 tokens -->") && !rep.includes("<!-- failure:"),
-			rep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
+			rep
+				.split("\n")
+				.filter((l) => l.startsWith("<!--"))
+				.join(" | "),
 		);
 	}
 	check("graceful-finish-details-flag", resG.details.overBudget === true, JSON.stringify(resG.details.overBudget));
@@ -923,7 +1053,10 @@ section("graceful-finish");
 	check(
 		"plan-status-overbudget-marker",
 		psGText.includes(`${gtask.id} [done]`) && psGText.includes("⚠ over-budget"),
-		psGText.split("\n").filter((l) => l.includes(gtask.id)).join(" | ") || psGText.slice(0, 120),
+		psGText
+			.split("\n")
+			.filter((l) => l.includes(gtask.id))
+			.join(" | ") || psGText.slice(0, 120),
 	);
 
 	// (b) same stop but empty report → failed path unchanged
@@ -943,7 +1076,10 @@ section("graceful-finish");
 		check(
 			"graceful-finish-failure-marker",
 			frep.includes("<!-- failure: context_budget_exceeded -->") && !frep.includes("over-budget"),
-			frep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
+			frep
+				.split("\n")
+				.filter((l) => l.startsWith("<!--"))
+				.join(" | "),
 		);
 	}
 	// the session-line resume hint IS offered for a failed task — the guard accepts it
@@ -968,17 +1104,14 @@ section("graceful-finish");
 	} catch (e) {
 		threw = e.message;
 	}
-	check(
-		"resume-plain-done-still-throws",
-		/only failed\/interrupted\/cancelled/.test(threw ?? ""),
-		threw ?? "no throw",
-	);
+	check("resume-plain-done-still-throws", /only failed\/interrupted\/cancelled/.test(threw ?? ""), threw ?? "no throw");
 	// a PLAIN done task is NOT offered a resume hint — the guard would reject it
 	const resPlain = await tools.dispatch_task.execute("tg6", { mission: "graceful g6", title: "Graceful g6" }, new AbortController().signal, () => {}, fakeCtx);
 	const plainTask = readPlan(secondPlanId).tasks.at(-1);
 	check(
 		"resume-hint-plain-done-absent",
-		plainTask.status === "done" && plainTask.overBudget !== true &&
+		plainTask.status === "done" &&
+			plainTask.overBudget !== true &&
 			resPlain.content[0].text.includes(`worker session: ${plainTask.sessionPath}`) &&
 			!resPlain.content[0].text.includes("resume with resumeTaskId="),
 		resPlain.content[0].text.split("\n").find((l) => l.startsWith("worker session")) ?? "(none)",
@@ -987,26 +1120,21 @@ section("graceful-finish");
 	// (d) effective-budget precedence: dispatch param > profile > global
 	const precCfgFile = path.join(scratchRepo, ".pi", "delegation.json");
 	fs.mkdirSync(path.dirname(precCfgFile), { recursive: true });
-	fs.writeFileSync(precCfgFile, JSON.stringify({
-		contextBudgetTokens: 100000,
-		profiles: { prec: { model: "unsloth/m1", thinking: null, contextBudgetTokens: 90000 } },
-		defaultProfile: "prec",
-	}));
+	fs.writeFileSync(
+		precCfgFile,
+		JSON.stringify({
+			contextBudgetTokens: 100000,
+			profiles: { prec: { model: "unsloth/m1", thinking: null, contextBudgetTokens: 90000 } },
+			defaultProfile: "prec",
+		}),
+	);
 	try {
 		// no dispatch param → the profile budget wins over the global default
 		await tools.dispatch_task.execute("tg5", { mission: "m", title: "Ceil", profile: "prec" }, new AbortController().signal, () => {}, fakeCtx);
-		check(
-			"dispatch-budget-profile-over-global",
-			lastCfg?.contextBudgetTokens === 90000,
-			JSON.stringify({ budget: lastCfg?.contextBudgetTokens }),
-		);
+		check("dispatch-budget-profile-over-global", lastCfg?.contextBudgetTokens === 90000, JSON.stringify({ budget: lastCfg?.contextBudgetTokens }));
 		// a dispatch param overrides the profile budget
 		await tools.dispatch_task.execute("tg5b", { mission: "m", title: "Ceil2", profile: "prec", contextBudgetTokens: 50000 }, new AbortController().signal, () => {}, fakeCtx);
-		check(
-			"dispatch-budget-param-over-profile",
-			lastCfg?.contextBudgetTokens === 50000,
-			JSON.stringify({ budget: lastCfg?.contextBudgetTokens }),
-		);
+		check("dispatch-budget-param-over-profile", lastCfg?.contextBudgetTokens === 50000, JSON.stringify({ budget: lastCfg?.contextBudgetTokens }));
 	} finally {
 		fs.rmSync(precCfgFile, { force: true });
 	}
@@ -1039,9 +1167,7 @@ section("graceful-finish-turns");
 		stderrTail: "",
 	});
 	workerMod.runWorker = async (_opts) => {
-		return turnResult(
-			"### Digest\n- over turns but done\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
-		);
+		return turnResult("### Digest\n- over turns but done\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone");
 	};
 
 	// (a) valid handoff report at the turn cap → done + overTurns
@@ -1057,7 +1183,10 @@ section("graceful-finish-turns");
 		check(
 			"turn-cap-report-marker",
 			rep.includes("<!-- over-turns: 61 turns > cap 60 turns -->") && !rep.includes("<!-- failure:"),
-			rep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
+			rep
+				.split("\n")
+				.filter((l) => l.startsWith("<!--"))
+				.join(" | "),
 		);
 	}
 	check("turn-cap-details-flag", resT.details.overTurns === true, JSON.stringify(resT.details.overTurns));
@@ -1076,7 +1205,10 @@ section("graceful-finish-turns");
 	check(
 		"turn-cap-plan-status-marker",
 		psTText.includes(`${ttask.id} [done]`) && psTText.includes("⚠ over-turns"),
-		psTText.split("\n").filter((l) => l.includes(ttask.id)).join(" | "),
+		psTText
+			.split("\n")
+			.filter((l) => l.includes(ttask.id))
+			.join(" | "),
 	);
 
 	// (b) EMPTY finalText at the turn cap → unchanged failed path
@@ -1096,7 +1228,10 @@ section("graceful-finish-turns");
 		check(
 			"turn-cap-failure-marker",
 			frep.includes("<!-- failure: max_turns -->") && !frep.includes("over-turns"),
-			frep.split("\n").filter((l) => l.startsWith("<!--")).join(" | "),
+			frep
+				.split("\n")
+				.filter((l) => l.startsWith("<!--"))
+				.join(" | "),
 		);
 	}
 
@@ -1149,7 +1284,13 @@ section("graceful-finish-turns");
 		resumePrompt = o.missionPrompt;
 		return { exitCode: 0, finalText: "### Digest\n- resumed after cut-off", turns: 2, usage, peakContextTokens: 1000, failureReason: null, stderrTail: "" };
 	};
-	await tools.dispatch_task.execute("tt5", { mission: "resume the cut-off task", title: "Resume cut-off", resumeTaskId: tntask.id }, new AbortController().signal, () => {}, fakeCtx);
+	await tools.dispatch_task.execute(
+		"tt5",
+		{ mission: "resume the cut-off task", title: "Resume cut-off", resumeTaskId: tntask.id },
+		new AbortController().signal,
+		() => {},
+		fakeCtx,
+	);
 	check(
 		"turn-cap-no-report-resume-preamble-honest",
 		resumePrompt.includes("wrote NO report") && resumePrompt.includes("re-establish state"),
@@ -1173,7 +1314,15 @@ section("graceful-finish-turns");
 	let lastCfg = null;
 	workerMod.runWorker = async (opts) => {
 		lastCfg = opts.config;
-		return { exitCode: 0, finalText: "### Digest\n- echo ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone", turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, peakContextTokens: 100, failureReason: null, stderrTail: "" };
+		return {
+			exitCode: 0,
+			finalText: "### Digest\n- echo ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+			turns: 1,
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+			peakContextTokens: 100,
+			failureReason: null,
+			stderrTail: "",
+		};
 	};
 
 	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
@@ -1188,13 +1337,16 @@ section("graceful-finish-turns");
 	// (77777 → 78k), and a REPLACE of the global "glob" profile (no own budget →
 	// inherits the merged global 88888 → 89k). No defaultProfile anywhere yet.
 	fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
-	fs.writeFileSync(cfgFile, JSON.stringify({
-		contextBudgetTokens: 88888,
-		profiles: {
-			glob: { model: "unsloth/repo-replaces-global", thinking: "low" },
-			repo: { model: "unsloth/repo-only-model", thinking: null, contextBudgetTokens: 77777 },
-		},
-	}));
+	fs.writeFileSync(
+		cfgFile,
+		JSON.stringify({
+			contextBudgetTokens: 88888,
+			profiles: {
+				glob: { model: "unsloth/repo-replaces-global", thinking: "low" },
+				repo: { model: "unsloth/repo-only-model", thinking: null, contextBudgetTokens: 77777 },
+			},
+		}),
+	);
 	try {
 		for (const h of eventHandlers.session_start ?? []) await h({}, echoCtx);
 
@@ -1215,13 +1367,29 @@ section("graceful-finish-turns");
 		// (2) start_plan result echoes the EFFECTIVE (repo-merged) table
 		const start = await tools.start_plan.execute("ee1", { goal: "profile echo", outlook: ["x"] }, new AbortController().signal, () => {}, echoCtx);
 		const startText = start.content[0].text;
-		check("echo-start-plan-repo-profile", startText.includes("repo (unsloth/repo-only-model, no thinking, · 78k budget)"), startText.split("\n").find((l) => l.includes("repo (")) ?? "no repo line");
-		check("echo-start-plan-replaced-global", startText.includes("glob (unsloth/repo-replaces-global, thinking low, · 89k budget)"), startText.split("\n").find((l) => l.includes("glob (")) ?? "no glob line");
-		check("echo-start-plan-no-default-line", !startText.includes("Choose the profile per task by nature of the work; default:"), "default line present although defaultProfile unset");
+		check(
+			"echo-start-plan-repo-profile",
+			startText.includes("repo (unsloth/repo-only-model, no thinking, · 78k budget)"),
+			startText.split("\n").find((l) => l.includes("repo (")) ?? "no repo line",
+		);
+		check(
+			"echo-start-plan-replaced-global",
+			startText.includes("glob (unsloth/repo-replaces-global, thinking low, · 89k budget)"),
+			startText.split("\n").find((l) => l.includes("glob (")) ?? "no glob line",
+		);
+		check(
+			"echo-start-plan-no-default-line",
+			!startText.includes("Choose the profile per task by nature of the work; default:"),
+			"default line present although defaultProfile unset",
+		);
 
 		// (3) dispatch_task result echoes it too; no profile named → merged global budget
 		const d1 = await tools.dispatch_task.execute("ee2", { mission: "echo d1", title: "Echo d1" }, new AbortController().signal, () => {}, echoCtx);
-		check("echo-dispatch-result", d1.content[0].text.includes("repo (unsloth/repo-only-model, no thinking, · 78k budget)"), d1.content[0].text.split("\n").find((l) => l.includes("repo (")) ?? "no repo line");
+		check(
+			"echo-dispatch-result",
+			d1.content[0].text.includes("repo (unsloth/repo-only-model, no thinking, · 78k budget)"),
+			d1.content[0].text.split("\n").find((l) => l.includes("repo (")) ?? "no repo line",
+		);
 		check("echo-budget-merged-global", lastCfg?.contextBudgetTokens === 88888, String(lastCfg?.contextBudgetTokens));
 
 		// (4) C3: deviated dispatch (explicit thinking) that NAMES a profile books
@@ -1232,21 +1400,34 @@ section("graceful-finish-turns");
 		check("c3-bookkeeping-still-custom", echoPlan.tasks[1].profile === "custom", JSON.stringify(echoPlan.tasks[1].profile));
 
 		// (5) the dispatch param still wins over the profile budget
-		await tools.dispatch_task.execute("ee4", { mission: "echo d3", title: "Echo d3", profile: "repo", contextBudgetTokens: 55555 }, new AbortController().signal, () => {}, echoCtx);
+		await tools.dispatch_task.execute(
+			"ee4",
+			{ mission: "echo d3", title: "Echo d3", profile: "repo", contextBudgetTokens: 55555 },
+			new AbortController().signal,
+			() => {},
+			echoCtx,
+		);
 		check("echo-budget-param-still-wins", lastCfg?.contextBudgetTokens === 55555, String(lastCfg?.contextBudgetTokens));
 
 		// (6) defaultProfile set in the repo config → the default is MARKED in the
 		// echo and a plain dispatch books the default profile's own budget
-		fs.writeFileSync(cfgFile, JSON.stringify({
-			contextBudgetTokens: 88888,
-			defaultProfile: "repo",
-			profiles: {
-				glob: { model: "unsloth/repo-replaces-global", thinking: "low" },
-				repo: { model: "unsloth/repo-only-model", thinking: null, contextBudgetTokens: 77777 },
-			},
-		}));
+		fs.writeFileSync(
+			cfgFile,
+			JSON.stringify({
+				contextBudgetTokens: 88888,
+				defaultProfile: "repo",
+				profiles: {
+					glob: { model: "unsloth/repo-replaces-global", thinking: "low" },
+					repo: { model: "unsloth/repo-only-model", thinking: null, contextBudgetTokens: 77777 },
+				},
+			}),
+		);
 		const d6 = await tools.dispatch_task.execute("ee5", { mission: "echo d4", title: "Echo d4" }, new AbortController().signal, () => {}, echoCtx);
-		check("echo-default-marked", d6.content[0].text.includes("Choose the profile per task by nature of the work; default: repo."), d6.content[0].text.split("\n").find((l) => l.includes("default:")) ?? "no default line");
+		check(
+			"echo-default-marked",
+			d6.content[0].text.includes("Choose the profile per task by nature of the work; default: repo."),
+			d6.content[0].text.split("\n").find((l) => l.includes("default:")) ?? "no default line",
+		);
 		check("echo-default-profile-budget", lastCfg?.contextBudgetTokens === 77777, String(lastCfg?.contextBudgetTokens));
 
 		await tools.complete_plan.execute("ee6", { summary: "echo done" }, new AbortController().signal, () => {}, echoCtx);
@@ -1264,10 +1445,13 @@ section("graceful-finish-turns");
 	fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
 	try {
 		// a profile-level budget parses and wins over the global default for that profile
-		fs.writeFileSync(cfgFile, JSON.stringify({
-			contextBudgetTokens: 131072,
-			profiles: { deep: { model: "unsloth/deep-model", thinking: "xhigh", contextBudgetTokens: 196608 } },
-		}));
+		fs.writeFileSync(
+			cfgFile,
+			JSON.stringify({
+				contextBudgetTokens: 131072,
+				profiles: { deep: { model: "unsloth/deep-model", thinking: "xhigh", contextBudgetTokens: 196608 } },
+			}),
+		);
 		const c1 = loadConfig(scratchRepo);
 		check(
 			"profile-budget-parses-and-wins",
@@ -1275,13 +1459,16 @@ section("graceful-finish-turns");
 			JSON.stringify({ global: c1.contextBudgetTokens, deep: c1.profiles.deep?.contextBudgetTokens }),
 		);
 		// the budget is optional: profiles without one keep it undefined (fall back to global)
-		fs.writeFileSync(cfgFile, JSON.stringify({
-			contextBudgetTokens: 100000,
-			profiles: {
-				a: { model: "unsloth/a", thinking: null, contextBudgetTokens: 50000 },
-				b: { model: "unsloth/b", thinking: "low" },
-			},
-		}));
+		fs.writeFileSync(
+			cfgFile,
+			JSON.stringify({
+				contextBudgetTokens: 100000,
+				profiles: {
+					a: { model: "unsloth/a", thinking: null, contextBudgetTokens: 50000 },
+					b: { model: "unsloth/b", thinking: "low" },
+				},
+			}),
+		);
 		const c2 = loadConfig(scratchRepo);
 		check(
 			"profile-budget-optional-absent",
@@ -1297,7 +1484,12 @@ section("graceful-finish-turns");
 				resolveEffectiveBudget(c2, "custom") === 100000 &&
 				resolveEffectiveBudget(c2, null) === 100000 &&
 				resolveEffectiveBudget(c2, "a", 12345) === 12345,
-			JSON.stringify({ own: resolveEffectiveBudget(c2, "a"), inherit: resolveEffectiveBudget(c2, "b"), custom: resolveEffectiveBudget(c2, "custom"), param: resolveEffectiveBudget(c2, "a", 12345) }),
+			JSON.stringify({
+				own: resolveEffectiveBudget(c2, "a"),
+				inherit: resolveEffectiveBudget(c2, "b"),
+				custom: resolveEffectiveBudget(c2, "custom"),
+				param: resolveEffectiveBudget(c2, "a", 12345),
+			}),
 		);
 	} finally {
 		fs.rmSync(cfgFile, { force: true });
@@ -1316,7 +1508,11 @@ section("graceful-finish-turns");
 	for (const h of eventHandlers.session_start ?? []) await h({}, otherCtx); // no ownership for this session
 	const res = await tools.plan_status.execute("tc9", {}, new AbortController().signal, () => {}, otherCtx);
 	const text = res.content[0].text;
-	check("plan-status-stale-listing", text.includes("No active plan") && text.includes("Non-terminal plans on disk") && text.includes(secondPlanId), text.slice(0, 120).replace(/\n/g, " "));
+	check(
+		"plan-status-stale-listing",
+		text.includes("No active plan") && text.includes("Non-terminal plans on disk") && text.includes(secondPlanId),
+		text.slice(0, 120).replace(/\n/g, " "),
+	);
 }
 
 // ---------------------------------------------------------------- open-issues heading robustness + mission-prompt report cap
@@ -1345,7 +1541,23 @@ section("graceful-finish-turns");
 	// reviewer-relevant tail (that tail is what a reviewer reads). Short markdown
 	// lines, as workers actually write them — so the line-boundary cuts can fill
 	// the budget instead of wasting it on one enormous line.
-	const longReport = ["### Digest", "- shipped the widget", "", "## Summary", ...Array.from({ length: 300 }, (_, i) => `- summary line ${i}: did the thing and checked it`), "", "## Verification", ...Array.from({ length: 300 }, (_, i) => `- npm run check pass ${i}`), "", "## Notes", ...Array.from({ length: 300 }, (_, i) => `- note ${i}`), "", "## Open Issues / Needs Decision", "- the flaky overlay suite needs an owner — decide before the next task"].join("\n") + "\n";
+	const longReport =
+		[
+			"### Digest",
+			"- shipped the widget",
+			"",
+			"## Summary",
+			...Array.from({ length: 300 }, (_, i) => `- summary line ${i}: did the thing and checked it`),
+			"",
+			"## Verification",
+			...Array.from({ length: 300 }, (_, i) => `- npm run check pass ${i}`),
+			"",
+			"## Notes",
+			...Array.from({ length: 300 }, (_, i) => `- note ${i}`),
+			"",
+			"## Open Issues / Needs Decision",
+			"- the flaky overlay suite needs an owner — decide before the next task",
+		].join("\n") + "\n";
 	{
 		const [same, zero] = capToBytes("abc", 100);
 		check("cap-bytes-untouched", same === "abc" && zero === 0 && !same.includes("truncated"), `${JSON.stringify(same)} / ${zero}`);
@@ -1371,11 +1583,7 @@ section("graceful-finish-turns");
 		const [c2, r2] = capToBytes("é".repeat(200), 100);
 		check(
 			"cap-bytes-multibyte",
-			r2 > 100 &&
-				c2.startsWith("é".repeat(20)) &&
-				c2.endsWith("é") &&
-				/^é+… \[middle truncated: \d+ bytes removed[^\]]*\]é+$/.test(c2) &&
-				!c2.includes("\ufffd"),
+			r2 > 100 && c2.startsWith("é".repeat(20)) && c2.endsWith("é") && /^é+… \[middle truncated: \d+ bytes removed[^\]]*\]é+$/.test(c2) && !c2.includes("\ufffd"),
 			`removed=${r2} tail=${JSON.stringify(c2.slice(-30))}`,
 		);
 		// MIDDLE-OUT: a report's tail is the reviewer-relevant part
@@ -1390,11 +1598,7 @@ section("graceful-finish-turns");
 				r3 > 0 && c3.startsWith("### Digest") && c3.includes("shipped the widget") && c3.includes("the flaky overlay suite needs an owner"),
 				`removed=${r3} bytes=${Buffer.byteLength(c3, "utf8")}`,
 			);
-			check(
-				"cap-bytes-marker-names-elided-sections",
-				/^… \[middle truncated: \d+ bytes removed; \d+ section\(s\) elided: "[^"]*"/.test(markerLine),
-				markerLine.slice(0, 120),
-			);
+			check("cap-bytes-marker-names-elided-sections", /^… \[middle truncated: \d+ bytes removed; \d+ section\(s\) elided: "[^"]*"/.test(markerLine), markerLine.slice(0, 120));
 			check("cap-bytes-middle-within-budget", Buffer.byteLength(c3, "utf8") <= 900 + 170, String(Buffer.byteLength(c3, "utf8")));
 			// and the budget is actually USED (line-boundary cutting must not throw
 			// most of the cap away): head + tail together fill the kept bytes
@@ -1413,7 +1617,8 @@ section("graceful-finish-turns");
 		// middle-out, so a digest cannot silently lose its last line either
 		const { digest, digestDerived } = extractReport("### Digest\n" + "x".repeat(200) + "\nLAST DIGEST LINE", smallCfg);
 		check(
-			"cap-digest-section-marker", !digestDerived && /\[middle truncated: \d+ bytes removed/.test(digest) && /^x+/.test(digest) && digest.trimEnd().endsWith("LAST DIGEST LINE"),
+			"cap-digest-section-marker",
+			!digestDerived && /\[middle truncated: \d+ bytes removed/.test(digest) && /^x+/.test(digest) && digest.trimEnd().endsWith("LAST DIGEST LINE"),
 			digest.slice(-60),
 		);
 		// derived digest (no `### Digest` section) is capped with the marker too
@@ -1429,7 +1634,10 @@ section("graceful-finish-turns");
 				rep.report.includes("Needs Decision") &&
 				rep.report.includes("the flaky overlay suite needs an owner") &&
 				rep.digest.includes("shipped the widget"),
-			rep.report.split("\n").find((l) => l.startsWith("… ["))?.slice(0, 90) ?? "(no marker)",
+			rep.report
+				.split("\n")
+				.find((l) => l.startsWith("… ["))
+				?.slice(0, 90) ?? "(no marker)",
 		);
 	}
 }
@@ -1453,24 +1661,50 @@ section("graceful-finish-turns");
 	check("caveat-bullet-exactly-once-in-format", caveatLines.length === 1, JSON.stringify(caveatLines));
 	const protoText = prompts.workerProtocol({ contextBudgetTokens: 131072, reportCapBytes: 8192 });
 	const missionText = prompts.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", reportCapBytes: 8192 });
-	check("caveat-bullet-renders-in-both-sites", (protoText.match(/^- caveat:/gim)?.length ?? 0) === 1 && (missionText.match(/^- caveat:/gim)?.length ?? 0) === 1, `${protoText.match(/^- caveat:/gim)?.length}/${missionText.match(/^- caveat:/gim)?.length}`);
+	check(
+		"caveat-bullet-renders-in-both-sites",
+		(protoText.match(/^- caveat:/gim)?.length ?? 0) === 1 && (missionText.match(/^- caveat:/gim)?.length ?? 0) === 1,
+		`${protoText.match(/^- caveat:/gim)?.length}/${missionText.match(/^- caveat:/gim)?.length}`,
+	);
 	// it is a digest bullet (inside the ### Digest block) and the LAST one of that block
 	{
-		const digestBlock = REPORT_FORMAT.split("\n").slice(1).slice(0, REPORT_FORMAT.split("\n").slice(1).findIndex((l) => l.startsWith("## ")));
+		const digestBlock = REPORT_FORMAT.split("\n")
+			.slice(1)
+			.slice(
+				0,
+				REPORT_FORMAT.split("\n")
+					.slice(1)
+					.findIndex((l) => l.startsWith("## ")),
+			);
 		check("caveat-bullet-is-last-digest-line", /^-[ \t]+caveat:/i.test(digestBlock[digestBlock.length - 1]), digestBlock.at(-1));
 		// and the caveats section is the LAST section of the report body
-		check("caveats-section-is-last", REPORT_FORMAT.trimEnd().startsWith("### Digest") && /^## Caveats \/ could not verify$/m.test(REPORT_FORMAT) && REPORT_FORMAT.trimEnd().endsWith('— or "None")'), REPORT_FORMAT.trimEnd().split("\n").slice(-2).join(" | ").slice(0, 100));
+		check(
+			"caveats-section-is-last",
+			REPORT_FORMAT.trimEnd().startsWith("### Digest") && /^## Caveats \/ could not verify$/m.test(REPORT_FORMAT) && REPORT_FORMAT.trimEnd().endsWith('— or "None")'),
+			REPORT_FORMAT.trimEnd().split("\n").slice(-2).join(" | ").slice(0, 100),
+		);
 	}
 	// placement claim, tested not asserted: a cap-hit digest keeps the caveat bullet
 	{
-		const longDigest = ["### Digest", "- shipped the widget", ...Array.from({ length: 60 }, (_, i) => `- bullet ${i}: did the thing and verified it with a check`), "- caveat: the overlay suite was never run on Windows"].join("\n");
+		const longDigest = [
+			"### Digest",
+			"- shipped the widget",
+			...Array.from({ length: 60 }, (_, i) => `- bullet ${i}: did the thing and verified it with a check`),
+			"- caveat: the overlay suite was never run on Windows",
+		].join("\n");
 		const [capped] = capToBytes(longDigest, 400);
-		check("caveat-bullet-survives-digest-cap", Buffer.byteLength(capped, "utf8") < Buffer.byteLength(longDigest, "utf8") && capped.includes("the overlay suite was never run on Windows") && /- caveat:/.test(capped), capped.replace(/\n/g, " | ").slice(-90));
+		check(
+			"caveat-bullet-survives-digest-cap",
+			Buffer.byteLength(capped, "utf8") < Buffer.byteLength(longDigest, "utf8") && capped.includes("the overlay suite was never run on Windows") && /- caveat:/.test(capped),
+			capped.replace(/\n/g, " | ").slice(-90),
+		);
 	}
 
 	// extraction: heading variants, and "None" filtered
 	for (const h of ["## Caveats / could not verify", "## Caveats", "### Caveats / could not verify", "# caveats / could not verify"]) {
-		const got = caveatsInReport(`### Digest\n- x\n## Summary\ns\n## Open Issues / Needs Decision\n- decide X\n${h}\n- not tested on Windows\n- unmeasurable: no local model server\n`);
+		const got = caveatsInReport(
+			`### Digest\n- x\n## Summary\ns\n## Open Issues / Needs Decision\n- decide X\n${h}\n- not tested on Windows\n- unmeasurable: no local model server\n`,
+		);
 		check(`caveats-heading:${h}`, JSON.stringify(got) === JSON.stringify(["- not tested on Windows", "- unmeasurable: no local model server"]), JSON.stringify(got));
 	}
 	check("caveats-none-empty", caveatsInReport("## Summary\ns\n## Caveats / could not verify\nNone\n").length === 0);
@@ -1480,11 +1714,19 @@ section("graceful-finish-turns");
 	// REGRESSION: the new trailing section must not break Needs Decision extraction
 	{
 		const rep = "### Digest\n- x\n## Summary\ns\n## Open Issues / Needs Decision\n- decide X\n- fix Y\n## Caveats / could not verify\n- not tested on Windows\n";
-		check("open-issues-unaffected-by-trailing-caveats", JSON.stringify(openIssuesInReport(rep)) === JSON.stringify(["- decide X", "- fix Y"]), JSON.stringify(openIssuesInReport(rep)));
+		check(
+			"open-issues-unaffected-by-trailing-caveats",
+			JSON.stringify(openIssuesInReport(rep)) === JSON.stringify(["- decide X", "- fix Y"]),
+			JSON.stringify(openIssuesInReport(rep)),
+		);
 		check("caveats-do-not-swallow-open-issues", JSON.stringify(caveatsInReport(rep)) === JSON.stringify(["- not tested on Windows"]), JSON.stringify(caveatsInReport(rep)));
 		// and the inverse ordering (a malformed worker report that inverts the sections)
 		const inv = "## Caveats / could not verify\n- weak spot\n## Open Issues / Needs Decision\n- decide X\n";
-		check("caveats-before-open-issues-both-extract", caveatsInReport(inv).length === 1 && openIssuesInReport(inv).length === 1, `${JSON.stringify(caveatsInReport(inv))}|${JSON.stringify(openIssuesInReport(inv))}`);
+		check(
+			"caveats-before-open-issues-both-extract",
+			caveatsInReport(inv).length === 1 && openIssuesInReport(inv).length === 1,
+			`${JSON.stringify(caveatsInReport(inv))}|${JSON.stringify(openIssuesInReport(inv))}`,
+		);
 	}
 
 	// aggregation into final-report.md, through the real plan-dir path trust boundary
@@ -1498,28 +1740,64 @@ section("graceful-finish-turns");
 			fs.writeFileSync(rp, reportText);
 			return { id: taskId, title: `T ${taskId}`, mission: "m", attachedReports: [], status: "done", failureReason: null, reportPath: rp, startedAt: now, endedAt: now };
 		};
-		const taskWithCaveats = mk("t1", "### Digest\n- a\n## Open Issues / Needs Decision\n- decide X\n## Caveats / could not verify\n- not tested on Windows\n- the flaky suite was left running\n");
+		const taskWithCaveats = mk(
+			"t1",
+			"### Digest\n- a\n## Open Issues / Needs Decision\n- decide X\n## Caveats / could not verify\n- not tested on Windows\n- the flaky suite was left running\n",
+		);
 		const taskNoCaveats = mk("t2", "### Digest\n- b\n## Open Issues / Needs Decision\n- decide Z\n## Caveats / could not verify\nNone\n");
 		const taskLegacy = mk("t3", "### Digest\n- c\n## Summary\ns\n## Verification\nran npm test\n## Open Issues / Needs Decision\n- old-style report, no caveats section\n");
 		const badPath = { ...mk("t4", "## Caveats / could not verify\n- must never be read\n"), reportPath: "/etc/passwd" };
-		const plan = { id, version: 1, goal: "g", repo: scratchRepo, createdAt: now, updatedAt: now, status: "complete", outlook: [], tasks: [taskWithCaveats, taskNoCaveats, taskLegacy, badPath] };
-		check("aggregate-caveats-only-real-lines", JSON.stringify(aggregateCaveats(plan)) === JSON.stringify([{ taskId: "t1", lines: ["- not tested on Windows", "- the flaky suite was left running"] }]), JSON.stringify(aggregateCaveats(plan)));
+		const plan = {
+			id,
+			version: 1,
+			goal: "g",
+			repo: scratchRepo,
+			createdAt: now,
+			updatedAt: now,
+			status: "complete",
+			outlook: [],
+			tasks: [taskWithCaveats, taskNoCaveats, taskLegacy, badPath],
+		};
+		check(
+			"aggregate-caveats-only-real-lines",
+			JSON.stringify(aggregateCaveats(plan)) === JSON.stringify([{ taskId: "t1", lines: ["- not tested on Windows", "- the flaky suite was left running"] }]),
+			JSON.stringify(aggregateCaveats(plan)),
+		);
 		const fr = buildFinalReport(plan, "summary");
 		const frLines = fr.split("\n");
 		const caveatsIdx = frLines.indexOf("## Caveats / could not verify");
 		const issuesIdx = frLines.indexOf("## Open Issues / Needs Decision");
 		check("final-report-caveats-section-before-open-issues", caveatsIdx >= 0 && issuesIdx > caveatsIdx, `caveats@${caveatsIdx} issues@${issuesIdx}`);
-		check("final-report-caveats-lines", frLines[caveatsIdx + 1] === "- [t1] not tested on Windows" && frLines[caveatsIdx + 2] === "- [t1] the flaky suite was left running", frLines.slice(caveatsIdx + 1, caveatsIdx + 3).join(" | "));
+		check(
+			"final-report-caveats-lines",
+			frLines[caveatsIdx + 1] === "- [t1] not tested on Windows" && frLines[caveatsIdx + 2] === "- [t1] the flaky suite was left running",
+			frLines.slice(caveatsIdx + 1, caveatsIdx + 3).join(" | "),
+		);
 		// the aggregation must NOT have leaked caveats into Needs Decision, nor dropped its lines
 		const issuesBody = frLines.slice(issuesIdx + 1).filter((l) => l.startsWith("- ["));
-		check("final-report-open-issues-still-complete", issuesBody.length === 3 && issuesBody.every((l) => /\[(t1|t2|t3)\]/.test(l)) && !issuesBody.some((l) => /Windows|flaky suite/.test(l)), issuesBody.join(" | "));
+		check(
+			"final-report-open-issues-still-complete",
+			issuesBody.length === 3 && issuesBody.every((l) => /\[(t1|t2|t3)\]/.test(l)) && !issuesBody.some((l) => /Windows|flaky suite/.test(l)),
+			issuesBody.join(" | "),
+		);
 		// back-compat: a plan whose reports predate the section prints None, never crashes
 		const legacyPlan = { ...plan, tasks: [taskLegacy, taskNoCaveats] };
 		const frLegacy = buildFinalReport(legacyPlan, "summary");
 		const lIdx = frLegacy.split("\n").indexOf("## Caveats / could not verify");
-		check("final-report-caveats-none-when-empty", frLegacy.split("\n")[lIdx + 1] === "None", frLegacy.split("\n").slice(lIdx, lIdx + 2).join(" | "));
+		check(
+			"final-report-caveats-none-when-empty",
+			frLegacy.split("\n")[lIdx + 1] === "None",
+			frLegacy
+				.split("\n")
+				.slice(lIdx, lIdx + 2)
+				.join(" | "),
+		);
 		// corrupt recorded path is skipped, never read
-		check("aggregate-caveats-skips-corrupt-path", !aggregateCaveats({ ...plan, tasks: [badPath] }).some((e) => e.lines.some((l) => /root:/.test(l))), JSON.stringify(aggregateCaveats({ ...plan, tasks: [badPath] })));
+		check(
+			"aggregate-caveats-skips-corrupt-path",
+			!aggregateCaveats({ ...plan, tasks: [badPath] }).some((e) => e.lines.some((l) => /root:/.test(l))),
+			JSON.stringify(aggregateCaveats({ ...plan, tasks: [badPath] })),
+		);
 	}
 }
 
@@ -1538,7 +1816,15 @@ section("graceful-finish-turns");
 	const mission = buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", reportCapBytes: 8192 });
 	const bullets = WORKER_REQUIREMENTS.join("\n");
 	check("p8-bullets-single-sourced-protocol", proto.includes(bullets), proto.split("\n").slice(0, 8).join(" | ").slice(0, 200));
-	check("p8-bullets-single-sourced-mission", mission.includes(bullets), mission.split("\n").filter((l) => l.startsWith("- ")).join(" | ").slice(0, 200));
+	check(
+		"p8-bullets-single-sourced-mission",
+		mission.includes(bullets),
+		mission
+			.split("\n")
+			.filter((l) => l.startsWith("- "))
+			.join(" | ")
+			.slice(0, 200),
+	);
 	// the old drifted wording must be gone from both copies
 	check("p8-no-drifted-temp-files-variant", !proto.includes("temp files: /tmp") && !mission.includes("temp files: /tmp"), "");
 	// the report format is kept in BOTH (owner decision — recency)
@@ -1559,8 +1845,13 @@ section("graceful-finish-turns");
 	const nowMs = Date.now();
 	const iso = (msAgo) => new Date(nowMs - msAgo * 1000).toISOString();
 	const mkTask = (extra = {}) => ({
-		id: "t1", title: "scan task", mission: "m", attachedReports: [],
-		status: "running", failureReason: null, ...extra,
+		id: "t1",
+		title: "scan task",
+		mission: "m",
+		attachedReports: [],
+		status: "running",
+		failureReason: null,
+		...extra,
 	});
 	const writeFakePlan = (id, goal, task) => {
 		const dir = path.join(tmpHome, ".pi", "plans", id);
@@ -1571,9 +1862,9 @@ section("graceful-finish-turns");
 		);
 	};
 
-	writeFakePlan("scan-a-no-hb", "scan test a", mkTask());                                  // (a) running, NO heartbeat
-	writeFakePlan("scan-b-stale-hb", "scan test b", mkTask({ heartbeatAt: iso(60) }));        // (b) running, heartbeat 60s old
-	writeFakePlan("scan-c-live-hb", "scan test c", mkTask({ heartbeatAt: iso(5) }));          // (c) running, heartbeat 5s old (live)
+	writeFakePlan("scan-a-no-hb", "scan test a", mkTask()); // (a) running, NO heartbeat
+	writeFakePlan("scan-b-stale-hb", "scan test b", mkTask({ heartbeatAt: iso(60) })); // (b) running, heartbeat 60s old
+	writeFakePlan("scan-c-live-hb", "scan test c", mkTask({ heartbeatAt: iso(5) })); // (c) running, heartbeat 5s old (live)
 	writeFakePlan("scan-d-done", "scan test d", mkTask({ status: "done", heartbeatAt: iso(600), endedAt: iso(500) })); // (d) done
 
 	const changed = recoverStalePlans(nowMs);
@@ -1587,11 +1878,7 @@ section("graceful-finish-turns");
 	check("scan-stale-heartbeat-interrupted", b.tasks[0].status === "interrupted" && !!b.tasks[0].endedAt, b.tasks[0].status);
 	check("scan-live-heartbeat-stays-running", c.tasks[0].status === "running", c.tasks[0].status);
 	check("scan-done-task-untouched", d.tasks[0].status === "done", d.tasks[0].status);
-	check(
-		"scan-changed-list-exact",
-		JSON.stringify(changedIds) === JSON.stringify(["scan-a-no-hb", "scan-b-stale-hb"]),
-		changedIds.join(",") || "(none)",
-	);
+	check("scan-changed-list-exact", JSON.stringify(changedIds) === JSON.stringify(["scan-a-no-hb", "scan-b-stale-hb"]), changedIds.join(",") || "(none)");
 
 	// clean up the four fake plans so they don't leak into other assertions
 	for (const id of ["scan-a-no-hb", "scan-b-stale-hb", "scan-c-live-hb", "scan-d-done"]) {
@@ -1609,10 +1896,19 @@ section("graceful-finish-turns");
 	const { resolveWorkerModel } = indexMod;
 
 	const baseCfg = (over = {}) => ({
-		contextBudgetTokens: 96000, reportCapBytes: 8192, digestCapBytes: 1536,
-		maxAttachedReportBytes: 32768, maxTurns: 60, loopThresholdWarn: 3,
-		loopThresholdAbort: 5, model: null, thinking: null, gitRecord: true,
-		profiles: {}, defaultProfile: undefined, ...over,
+		contextBudgetTokens: 96000,
+		reportCapBytes: 8192,
+		digestCapBytes: 1536,
+		maxAttachedReportBytes: 32768,
+		maxTurns: 60,
+		loopThresholdWarn: 3,
+		loopThresholdAbort: 5,
+		model: null,
+		thinking: null,
+		gitRecord: true,
+		profiles: {},
+		defaultProfile: undefined,
+		...over,
 	});
 	const mkCtx = (model, thinkingLevel, findImpl) => ({
 		model,
@@ -1632,101 +1928,106 @@ section("graceful-finish-turns");
 	// (a) back-compat: no profiles → inherit conductor model/thinking, profile undefined
 	{
 		const o = resolveOrErr({}, baseCfg(), mkCtx({ provider: "unsloth", id: "m" }, "off"));
-		check("resolve-backcompat-inherit",
-			!o.err && o.r.model === "unsloth/m" && o.r.thinking === "off" && o.r.profile === undefined,
-			o.err ?? JSON.stringify(o.r));
+		check("resolve-backcompat-inherit", !o.err && o.r.model === "unsloth/m" && o.r.thinking === "off" && o.r.profile === undefined, o.err ?? JSON.stringify(o.r));
 	}
 	// (b) default profile wins over conductor inheritance
 	{
 		const cfg = baseCfg({ profiles: { main: mainProfile }, defaultProfile: "main" });
 		const o = resolveOrErr({}, cfg, mkCtx(null, "off"));
-		check("resolve-default-profile",
-			!o.err && o.r.model === "Lemonade/Qwen3.8-27B-GGUF" && o.r.thinking === "medium" && o.r.profile === "main",
-			o.err ?? JSON.stringify(o.r));
+		check("resolve-default-profile", !o.err && o.r.model === "Lemonade/Qwen3.8-27B-GGUF" && o.r.thinking === "medium" && o.r.profile === "main", o.err ?? JSON.stringify(o.r));
 	}
 	// (c) explicit profile (thinking null → no --thinking flag)
 	{
 		const cfg = baseCfg({ profiles: { main: mainProfile, coder: { model: "Lemonade/Qwen3-Coder-Next-GGUF", thinking: null } } });
 		const o = resolveOrErr({ profile: "coder" }, cfg, mkCtx(null, "off"));
-		check("resolve-explicit-profile",
-			!o.err && o.r.model === "Lemonade/Qwen3-Coder-Next-GGUF" && o.r.thinking === null && o.r.profile === "coder",
-			o.err ?? JSON.stringify(o.r));
+		check("resolve-explicit-profile", !o.err && o.r.model === "Lemonade/Qwen3-Coder-Next-GGUF" && o.r.thinking === null && o.r.profile === "coder", o.err ?? JSON.stringify(o.r));
 	}
 	// (d) explicit model deviates: other dimension still from the (default) profile
 	{
 		const cfg = baseCfg({ profiles: { main: mainProfile }, defaultProfile: "main" });
 		const o = resolveOrErr({ model: "Lemonade/other" }, cfg, mkCtx(null, "off"));
-		check("resolve-explicit-model-custom",
-			!o.err && o.r.model === "Lemonade/other" && o.r.thinking === "medium" && o.r.profile === "custom",
-			o.err ?? JSON.stringify(o.r));
+		check("resolve-explicit-model-custom", !o.err && o.r.model === "Lemonade/other" && o.r.thinking === "medium" && o.r.profile === "custom", o.err ?? JSON.stringify(o.r));
 	}
 	// (e) explicit thinking deviates: model still from the default profile
 	{
 		const cfg = baseCfg({ profiles: { main: mainProfile }, defaultProfile: "main" });
 		const o = resolveOrErr({ thinking: "xhigh" }, cfg, mkCtx(null, "off"));
-		check("resolve-explicit-thinking-custom",
+		check(
+			"resolve-explicit-thinking-custom",
 			!o.err && o.r.thinking === "xhigh" && o.r.model === "Lemonade/Qwen3.8-27B-GGUF" && o.r.profile === "custom",
-			o.err ?? JSON.stringify(o.r));
+			o.err ?? JSON.stringify(o.r),
+		);
 	}
 	// (f) unknown profile throws with the available list (name + description)
 	{
 		const cfg = baseCfg({ profiles: { main: mainProfile }, defaultProfile: "main" });
 		const o = resolveOrErr({ profile: "nope" }, cfg, mkCtx(null, "off"));
-		check("resolve-unknown-profile-throws",
-			o.err !== undefined && /Unknown profile 'nope'/.test(o.err) && o.err.includes("main — x"),
-			o.err ?? JSON.stringify(o.r));
+		check("resolve-unknown-profile-throws", o.err !== undefined && /Unknown profile 'nope'/.test(o.err) && o.err.includes("main — x"), o.err ?? JSON.stringify(o.r));
 	}
 	// (g) config.model fallback (no profile system participating)
 	{
 		const o = resolveOrErr({}, baseCfg({ model: "Lemonade/cfgmodel" }), mkCtx(null, "off"));
-		check("resolve-config-model-fallback",
-			!o.err && o.r.model === "Lemonade/cfgmodel" && o.r.thinking === "off" && o.r.profile === undefined,
-			o.err ?? JSON.stringify(o.r));
+		check("resolve-config-model-fallback", !o.err && o.r.model === "Lemonade/cfgmodel" && o.r.thinking === "off" && o.r.profile === undefined, o.err ?? JSON.stringify(o.r));
 	}
 	// (h) non-reasoning model + thinking → rejected
 	{
 		const cfg = baseCfg({ profiles: { coder: { model: "Lemonade/NoThink", thinking: "low" } } });
-		const o = resolveOrErr({ profile: "coder" }, cfg, mkCtx(null, "off", () => ({ reasoning: false })));
-		check("resolve-no-thinking-model-rejected",
-			o.err !== undefined && /does not support thinking/.test(o.err),
-			o.err ?? JSON.stringify(o.r));
+		const o = resolveOrErr(
+			{ profile: "coder" },
+			cfg,
+			mkCtx(null, "off", () => ({ reasoning: false })),
+		);
+		check("resolve-no-thinking-model-rejected", o.err !== undefined && /does not support thinking/.test(o.err), o.err ?? JSON.stringify(o.r));
 	}
 	// (i) unsupported thinking level → rejected, message lists supported levels
 	{
 		const map = { off: "x", low: null, medium: "y" };
-		const o = resolveOrErr({ thinking: "low" }, baseCfg({ model: "Lemonade/Lvl" }),
-			mkCtx(null, "off", () => ({ reasoning: true, thinkingLevelMap: map })));
-		check("resolve-unsupported-level-rejected",
+		const o = resolveOrErr(
+			{ thinking: "low" },
+			baseCfg({ model: "Lemonade/Lvl" }),
+			mkCtx(null, "off", () => ({ reasoning: true, thinkingLevelMap: map })),
+		);
+		check(
+			"resolve-unsupported-level-rejected",
 			o.err !== undefined && /does not support thinking level 'low'/.test(o.err) && o.err.includes("medium"),
-			o.err ?? JSON.stringify(o.r));
+			o.err ?? JSON.stringify(o.r),
+		);
 	}
 	// (j) supported thinking level → passes
 	{
 		const map = { off: "x", low: null, medium: "y" };
-		const o = resolveOrErr({ thinking: "medium" }, baseCfg({ model: "Lemonade/Lvl" }),
-			mkCtx(null, "off", () => ({ reasoning: true, thinkingLevelMap: map })));
-		check("resolve-supported-level-passes",
-			!o.err && o.r.thinking === "medium" && o.r.model === "Lemonade/Lvl",
-			o.err ?? JSON.stringify(o.r));
+		const o = resolveOrErr(
+			{ thinking: "medium" },
+			baseCfg({ model: "Lemonade/Lvl" }),
+			mkCtx(null, "off", () => ({ reasoning: true, thinkingLevelMap: map })),
+		);
+		check("resolve-supported-level-passes", !o.err && o.r.thinking === "medium" && o.r.model === "Lemonade/Lvl", o.err ?? JSON.stringify(o.r));
 	}
 	// (k) registry miss → warn + pass through (no throw)
 	{
 		const cfg = baseCfg({ profiles: { coder: { model: "Lemonade/Unknown", thinking: "low" } } });
 		let warned = "";
 		const realWarn = console.warn;
-		console.warn = (msg) => { warned = String(msg); };
+		console.warn = (msg) => {
+			warned = String(msg);
+		};
 		let o;
 		try {
-			o = resolveOrErr({ profile: "coder" }, cfg, mkCtx(null, "off", () => undefined));
+			o = resolveOrErr(
+				{ profile: "coder" },
+				cfg,
+				mkCtx(null, "off", () => undefined),
+			);
 		} finally {
 			console.warn = realWarn;
 		}
-		check("resolve-registry-miss-passes",
+		check(
+			"resolve-registry-miss-passes",
 			!o.err && o.r.model === "Lemonade/Unknown" && o.r.thinking === "low" && warned.includes("passing through"),
-			`${o.err ?? "ok"} / warn: ${warned || "(none)"}`);
+			`${o.err ?? "ok"} / warn: ${warned || "(none)"}`,
+		);
 	}
 }
-
 
 // ---------------------------------------------------------------- plan overlay: mission view
 // (the former framed-feedback checks were removed with that feature)
@@ -1752,7 +2053,11 @@ section("graceful-finish-turns");
 	// 'm' mission view on the selected task (index 0, mission with two lines)
 	comp.handleInput("m");
 	let out = comp.render(160).join("\n");
-	check("overlay-mission-view", out.startsWith("MISSION — t1 Do the thing") && out.includes("Do the thing") && out.includes("line two"), out.split("\n").slice(0, 3).join(" | ").slice(0, 120));
+	check(
+		"overlay-mission-view",
+		out.startsWith("MISSION — t1 Do the thing") && out.includes("Do the thing") && out.includes("line two"),
+		out.split("\n").slice(0, 3).join(" | ").slice(0, 120),
+	);
 	comp.handleInput("\x1b");
 	out = comp.render(160).join("\n");
 	check("overlay-mission-back-to-main", out.includes("TASKS") && out.includes("OUTLOOK (1)"), out.split("\n").slice(0, 2).join(" | ").slice(0, 100));
@@ -1769,7 +2074,9 @@ section("graceful-finish-turns");
 	const wIdle = ui.widgetLines(fakeWidgetPlan, null).join(" ");
 	check("widget-idle-unchanged", wIdle.endsWith("· idle") && !wIdle.includes("coder"), wIdle);
 	// (b) widget line with a known budget shows the parenthesized percent; without one, bare `ctx NNk`
-	const wBudget = ui.widgetLines(fakeWidgetPlan, { taskId: "t4", startedAt: new Date().toISOString(), peakContextTokens: 41000, turns: 2, profile: "coder", budgetTokens: 131072 }).join(" ");
+	const wBudget = ui
+		.widgetLines(fakeWidgetPlan, { taskId: "t4", startedAt: new Date().toISOString(), peakContextTokens: 41000, turns: 2, profile: "coder", budgetTokens: 131072 })
+		.join(" ");
 	check("widget-running-budget-pct", wBudget.includes("ctx 41k/131k (31%)"), wBudget);
 	check("widget-running-no-budget-bare", wWith.includes("ctx 41k") && !wWith.includes("/") && !wWith.includes("NaN") && !wWith.includes("undefined"), wWith);
 	// call row shows the requested profile
@@ -1781,9 +2088,17 @@ section("graceful-finish-turns");
 		{
 			content: [],
 			details: {
-				status: "done", taskId: "t1", title: "X", digest: "### Digest\n- a", changedFiles: ["f"],
-				turns: 1, peakContextTokens: 1000, profile: "main", thinking: "medium",
-				usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0 }, reportPath: "/r.md",
+				status: "done",
+				taskId: "t1",
+				title: "X",
+				digest: "### Digest\n- a",
+				changedFiles: ["f"],
+				turns: 1,
+				peakContextTokens: 1000,
+				profile: "main",
+				thinking: "medium",
+				usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0 },
+				reportPath: "/r.md",
 			},
 		},
 		{ expanded: false, isPartial: false },
@@ -1791,13 +2106,24 @@ section("graceful-finish-turns");
 	);
 	const dWithText = dWith.render(160).join("\n");
 	check(
-		"render-row-result-profile", dWithText.includes("main") && dWithText.includes("thinking medium"),
+		"render-row-result-profile",
+		dWithText.includes("main") && dWithText.includes("thinking medium"),
 		dWithText.split("\n").find((l) => l.includes("turns")) ?? "no stats line",
 	);
 	const dCompat = ui.dispatchRenderResult(
 		{
 			content: [],
-			details: { status: "done", taskId: "t1", title: "X", digest: "### Digest\n- a", changedFiles: ["f"], turns: 1, peakContextTokens: 1000, usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0 }, reportPath: "/r.md" },
+			details: {
+				status: "done",
+				taskId: "t1",
+				title: "X",
+				digest: "### Digest\n- a",
+				changedFiles: ["f"],
+				turns: 1,
+				peakContextTokens: 1000,
+				usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 0 },
+				reportPath: "/r.md",
+			},
 		},
 		{ expanded: false, isPartial: false },
 		fakeTheme,
@@ -1809,12 +2135,30 @@ section("graceful-finish-turns");
 	const planStore = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
 	const now = new Date().toISOString();
 	const finalPlan = {
-		id: "20260821-000000-final-test", version: 1, goal: "g", repo: scratchRepo, createdAt: now, updatedAt: now, status: "complete", outlook: [],
+		id: "20260821-000000-final-test",
+		version: 1,
+		goal: "g",
+		repo: scratchRepo,
+		createdAt: now,
+		updatedAt: now,
+		status: "complete",
+		outlook: [],
 		tasks: [
 			{
-				id: "t1", title: "T", mission: "m", attachedReports: [], status: "done", failureReason: null, digest: "- d",
-				profile: "coder", model: "Lemonade/Qwen3-Coder-Next-GGUF", thinking: null, turns: 2, peakContextTokens: 1000,
-				startedAt: now, endedAt: now,
+				id: "t1",
+				title: "T",
+				mission: "m",
+				attachedReports: [],
+				status: "done",
+				failureReason: null,
+				digest: "- d",
+				profile: "coder",
+				model: "Lemonade/Qwen3-Coder-Next-GGUF",
+				thinking: null,
+				turns: 2,
+				peakContextTokens: 1000,
+				startedAt: now,
+				endedAt: now,
 			},
 		],
 	};
@@ -1825,10 +2169,7 @@ section("graceful-finish-turns");
 		finalReport.split("\n").find((l) => l.includes("profile coder")) ?? "no profile line",
 	);
 	// back-compat: a task with no profile/model/thinking renders the same meta as before
-	const legacyReport = planStore.buildFinalReport(
-		{ ...finalPlan, tasks: [{ ...finalPlan.tasks[0], profile: undefined, model: undefined, thinking: undefined }] },
-		"summary",
-	);
+	const legacyReport = planStore.buildFinalReport({ ...finalPlan, tasks: [{ ...finalPlan.tasks[0], profile: undefined, model: undefined, thinking: undefined }] }, "summary");
 	check(
 		"final-report-backcompat",
 		!legacyReport.includes("profile ") && !legacyReport.includes("model ") && !legacyReport.includes("no-thinking"),
@@ -1869,8 +2210,13 @@ section("interruption resilience");
 	const nowMs4 = Date.now();
 	const iso4 = (msAgo) => new Date(nowMs4 - msAgo).toISOString();
 	const mkTask4 = (extra = {}) => ({
-		id: "t1", title: "recovery task", mission: "m", attachedReports: [],
-		status: "running", failureReason: null, ...extra,
+		id: "t1",
+		title: "recovery task",
+		mission: "m",
+		attachedReports: [],
+		status: "running",
+		failureReason: null,
+		...extra,
 	});
 	const writeFakePlan4 = (id, goal, task, repo) => {
 		const dir = path.join(tmpHome, ".pi", "plans", id);
@@ -1917,7 +2263,14 @@ section("interruption resilience");
 		killed.length === 1 && killed[0].pid === sleepPid && killed[0].planId === "orphan-kill-test" && killed[0].taskId === "t1",
 		JSON.stringify(killed),
 	);
-	check("orphan-kill-plan-in-changed-list", changed4.map((p) => p.id).sort().join(",") === "orphan-kill-test", changed4.map((p) => p.id).join(","));
+	check(
+		"orphan-kill-plan-in-changed-list",
+		changed4
+			.map((p) => p.id)
+			.sort()
+			.join(",") === "orphan-kill-test",
+		changed4.map((p) => p.id).join(","),
+	);
 	fs.rmSync(path.join(tmpHome, ".pi", "plans", "orphan-kill-test"), { recursive: true, force: true });
 
 	// (c) back-compat: (c1) old plan with NO pid field → interrupted, no callback;
@@ -1932,7 +2285,11 @@ section("interruption resilience");
 	check("orphan-kill-dead-pid-still-interrupted-not-killed", c2.tasks[0].status === "interrupted", c2.tasks[0].status);
 	check(
 		"orphan-kill-no-callback-for-nopid-or-deadpid",
-		killed2.length === 0 && changed5.map((p) => p.id).sort().join(",") === "orphan-kill-deadpid,orphan-kill-nopid",
+		killed2.length === 0 &&
+			changed5
+				.map((p) => p.id)
+				.sort()
+				.join(",") === "orphan-kill-deadpid,orphan-kill-nopid",
 		`killed=${JSON.stringify(killed2)} changed=${changed5.map((p) => p.id).join(",")}`,
 	);
 	for (const id of ["orphan-kill-nopid", "orphan-kill-deadpid"]) {
@@ -1951,7 +2308,14 @@ section("interruption resilience");
 	check("sanitize-reports-dropped-trailing-bytes", !!sRes && sRes.droppedBytes > 0, JSON.stringify(sRes));
 	const sLines = fs.readFileSync(sessCorrupt, "utf8").split("\n");
 	const sNonEmpty = sLines.filter((l) => l.trim() !== "");
-	const allParse = sNonEmpty.every((l) => { try { JSON.parse(l); return true; } catch { return false; } });
+	const allParse = sNonEmpty.every((l) => {
+		try {
+			JSON.parse(l);
+			return true;
+		} catch {
+			return false;
+		}
+	});
 	check("sanitize-leaves-three-parseable-lines", sNonEmpty.length === 3 && allParse, `${sNonEmpty.length} non-empty line(s), allParse=${allParse}`);
 	check("sanitize-preserves-last-assistant-text", readLastAssistantText(sessCorrupt) === "sanitized text", readLastAssistantText(sessCorrupt));
 	// clean file → 0 dropped, content untouched
@@ -1999,10 +2363,14 @@ section("interruption resilience");
 	// the recovery scan verifies recorded paths against the plan dir, so a session outside the plan dir is refused
 	const bbSession = path.join(tmpHome, ".pi", "plans", "backfill-test", "tasks", "t1", "session.jsonl");
 	fs.mkdirSync(path.dirname(bbSession), { recursive: true });
-	fs.writeFileSync(bbSession, [
-		JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "do it" }] } }),
-		JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "I got partway done." }] } }),
-	].join("\n") + "\n", { encoding: "utf8" });
+	fs.writeFileSync(
+		bbSession,
+		[
+			JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "do it" }] } }),
+			JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "I got partway done." }] } }),
+		].join("\n") + "\n",
+		{ encoding: "utf8" },
+	);
 	writeFakePlan4("backfill-test", "report backfill", mkTask4({ heartbeatAt: iso4(60_000), sessionPath: bbSession, preSha: bbHead }), bbRepo);
 	const changed6 = recoverStalePlans(nowMs4, 30_000);
 	const eb = readPlan("backfill-test");
@@ -2013,12 +2381,15 @@ section("interruption resilience");
 	check("recovery-writes-partial-report-from-session", t.reportPath === rp && reportOk, t.reportPath ?? "(no reportPath)");
 	check("recovery-derives-digest-from-session", typeof t.digest === "string" && t.digest.includes("I got partway done."), (t.digest ?? "").slice(0, 60));
 	check("recovery-backfills-postsha-and-dirty", t.postSha === bbHead && t.dirtyAfter === true, `postSha=${t.postSha} dirtyAfter=${t.dirtyAfter}`);
+	check("recovery-backfills-changed-files", Array.isArray(t.changedFiles) && t.changedFiles.includes("a.txt") && t.changedFiles.includes("b.txt"), JSON.stringify(t.changedFiles));
 	check(
-		"recovery-backfills-changed-files",
-		Array.isArray(t.changedFiles) && t.changedFiles.includes("a.txt") && t.changedFiles.includes("b.txt"),
-		JSON.stringify(t.changedFiles),
+		"recovery-backfill-plan-in-changed-list",
+		changed6
+			.map((p) => p.id)
+			.sort()
+			.join(",") === "backfill-test",
+		changed6.map((p) => p.id).join(","),
 	);
-	check("recovery-backfill-plan-in-changed-list", changed6.map((p) => p.id).sort().join(",") === "backfill-test", changed6.map((p) => p.id).join(","));
 	fs.rmSync(path.join(tmpHome, ".pi", "plans", "backfill-test"), { recursive: true, force: true });
 	fs.rmSync(bbSession, { force: true });
 	fs.rmSync(bbRepo, { recursive: true, force: true });
@@ -2058,12 +2429,33 @@ section("interruption resilience");
 	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(
 		path.join(dir, "plan.json"),
-		JSON.stringify({
-			id: t4aPlanId, version: 1, goal: "T4a mismatch", repo: scratchRepo,
-			createdAt: isoT4(7200_000), updatedAt: isoT4(1000), status: "active",
-			outlook: [],
-			tasks: [{ id: "t1", title: "mismatch task", mission: "m", attachedReports: [], status: "running", failureReason: null, heartbeatAt: isoT4(60_000), pid: livePid, pidStartTime: mutatedStart }],
-		}, null, 2) + "\n",
+		JSON.stringify(
+			{
+				id: t4aPlanId,
+				version: 1,
+				goal: "T4a mismatch",
+				repo: scratchRepo,
+				createdAt: isoT4(7200_000),
+				updatedAt: isoT4(1000),
+				status: "active",
+				outlook: [],
+				tasks: [
+					{
+						id: "t1",
+						title: "mismatch task",
+						mission: "m",
+						attachedReports: [],
+						status: "running",
+						failureReason: null,
+						heartbeatAt: isoT4(60_000),
+						pid: livePid,
+						pidStartTime: mutatedStart,
+					},
+				],
+			},
+			null,
+			2,
+		) + "\n",
 	);
 
 	// run the scan; track orphan-killed callback
@@ -2080,10 +2472,18 @@ section("interruption resilience");
 	check("t4a-task-interrupted", t4aPlan.tasks[0].status === "interrupted", `status=${t4aPlan.tasks[0].status}`);
 	check("t4a-task-ended-stamped", !!t4aPlan.tasks[0].endedAt, `endedAt=${t4aPlan.tasks[0].endedAt}`);
 	// 4) the plan appeared in the changed list
-	check("t4a-in-changed-list", changedT4.some((p) => p.id === t4aPlanId), `changed=${changedT4.map((p) => p.id).join(",")}`);
+	check(
+		"t4a-in-changed-list",
+		changedT4.some((p) => p.id === t4aPlanId),
+		`changed=${changedT4.map((p) => p.id).join(",")}`,
+	);
 
 	// cleanup: kill the live child + remove the fake plan
-	try { liveProc.kill("SIGKILL"); } catch { /* already gone */ }
+	try {
+		liveProc.kill("SIGKILL");
+	} catch {
+		/* already gone */
+	}
 	fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -2104,11 +2504,14 @@ section("interruption resilience");
 	check("t4b-default-delays", ABORT_KILL_DELAYS.termMs === 10_000 && ABORT_KILL_DELAYS.killMs === 15_000, JSON.stringify(ABORT_KILL_DELAYS));
 
 	const markerPath = path.join(tmpHome, "t4b-TERM-marker");
-	try { fs.unlinkSync(markerPath); } catch { /* not there yet */ }
+	try {
+		fs.unlinkSync(markerPath);
+	} catch {
+		/* not there yet */
+	}
 
 	// Node child: on SIGTERM, write the marker file and stay alive (so SIGKILL is needed)
-	const child = cpSpawn(process.execPath, ["-e",
-		`const fs=require("fs");process.on("SIGTERM",()=>{fs.writeFileSync("${markerPath}","" )});setInterval(()=>{},1000);`]);
+	const child = cpSpawn(process.execPath, ["-e", `const fs=require("fs");process.on("SIGTERM",()=>{fs.writeFileSync("${markerPath}","" )});setInterval(()=>{},1000);`]);
 	await new Promise((res) => setTimeout(res, 200)); // let the child start
 	check("t4b-child-alive-before", child.exitCode === null, `exitCode=${child.exitCode}`);
 
@@ -2126,8 +2529,16 @@ section("interruption resilience");
 	check("t4b-child-dead", child.exitCode !== null || child.signalCode !== null, `exitCode=${child.exitCode} signalCode=${child.signalCode}`);
 
 	// cleanup
-	try { fs.unlinkSync(markerPath); } catch { /* ok */ }
-	try { child.kill("SIGKILL"); } catch { /* already dead */ }
+	try {
+		fs.unlinkSync(markerPath);
+	} catch {
+		/* ok */
+	}
+	try {
+		child.kill("SIGKILL");
+	} catch {
+		/* already dead */
+	}
 }
 
 // ---------------------------------------------------------------- T4c: killProcessLadder SIGKILL escalation (no LLM)
@@ -2170,7 +2581,11 @@ section("T4c killProcessLadder");
 
 	// cleanup: ensure no leaked sleep 300 (killProcessLadder already sent SIGKILL,
 	// this is a belt-and-suspenders fallback for a red test)
-	try { orphan.kill("SIGKILL"); } catch { /* already dead */ }
+	try {
+		orphan.kill("SIGKILL");
+	} catch {
+		/* already dead */
+	}
 }
 
 // ---------------------------------------------------------------- KV-stable always-active tools (full lifecycle)
@@ -2238,15 +2653,11 @@ section("KV-stable always-active");
 //
 // (a) compact rendering of mixed string/object outlooks; (b) an OLD plan.json
 // with string-only outlooks loads + renders byte-identical to the legacy string-only output;
-// (c) start_plan/set_outlook with object items store losslessly (mission? 
-// round-trips through plan.json); (d) staleOutlookMarkers matches an object 
+// (c) start_plan/set_outlook with object items store losslessly (mission?
+// round-trips through plan.json); (d) staleOutlookMarkers matches an object
 // item by its `title`; (e) planSummaryText + plan_status carry the compact form.
 {
-	const mixed = [
-		"Plain string item",
-		{ title: "Structured task", profile: "coder", detail: "What this does and why." },
-		{ title: "No profile here" },
-	];
+	const mixed = ["Plain string item", { title: "Structured task", profile: "coder", detail: "What this does and why." }, { title: "No profile here" }];
 	// (a) compact render: strings unchanged (no brackets); objects [profile] title / title
 	check("t4-render-item-string", ui.renderOutlookItem("Plain string item") === "Plain string item");
 	check("t4-render-item-profile", ui.renderOutlookItem({ title: "Structured task", profile: "coder" }) === "[coder] Structured task");
@@ -2262,19 +2673,26 @@ section("KV-stable always-active");
 	{
 		const dir = path.join(tmpHome, ".pi", "plans", "old-string-outlook");
 		fs.mkdirSync(dir, { recursive: true });
-		const raw = JSON.stringify({
-			id: "old-string-outlook", version: 1, goal: "legacy plan", repo: scratchRepo,
-			createdAt: "2026-08-19T00:00:00.000Z", updatedAt: "2026-08-19T01:00:00.000Z",
-			status: "complete", outlook: ["Alpha work", "Beta work"], tasks: [],
-		}, null, 2) + "\n";
+		const raw =
+			JSON.stringify(
+				{
+					id: "old-string-outlook",
+					version: 1,
+					goal: "legacy plan",
+					repo: scratchRepo,
+					createdAt: "2026-08-19T00:00:00.000Z",
+					updatedAt: "2026-08-19T01:00:00.000Z",
+					status: "complete",
+					outlook: ["Alpha work", "Beta work"],
+					tasks: [],
+				},
+				null,
+				2,
+			) + "\n";
 		fs.writeFileSync(path.join(dir, "plan.json"), raw);
 		const planStoreT4 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
 		const oldPlan = planStoreT4.loadPlan("old-string-outlook");
-		check(
-			"t4-old-plan-loads-strings",
-			!!oldPlan && JSON.stringify(oldPlan.outlook) === JSON.stringify(["Alpha work", "Beta work"]),
-			JSON.stringify(oldPlan?.outlook),
-		);
+		check("t4-old-plan-loads-strings", !!oldPlan && JSON.stringify(oldPlan.outlook) === JSON.stringify(["Alpha work", "Beta work"]), JSON.stringify(oldPlan?.outlook));
 		const oldSum = oldPlan ? ui.planSummaryText(oldPlan) : "";
 		check(
 			"t4-old-plan-summary-identical",
@@ -2303,43 +2721,42 @@ section("KV-stable always-active");
 	check(
 		"t4-start-plan-mixed-lossless",
 		JSON.stringify(readPlan(t4PlanId).outlook) ===
-			JSON.stringify([
-				{ title: "Plain string item" },
-				{ title: "Structured task", profile: "coder", detail: "What this does and why." },
-				{ title: "No profile here" },
-			]),
+			JSON.stringify([{ title: "Plain string item" }, { title: "Structured task", profile: "coder", detail: "What this does and why." }, { title: "No profile here" }]),
 		JSON.stringify(readPlan(t4PlanId).outlook),
 	);
 	check(
 		"t4-start-plan-text-compact",
 		t4Start.content[0].text.includes("  1. Plain string item (title only)\n  2. [coder] Structured task (detail)\n  3. No profile here (title only)"),
-		t4Start.content[0].text.split("\n").filter((l) => /^\s+\d+\. /.test(l)).join(" | ") ?? "no echo lines",
+		t4Start.content[0].text
+			.split("\n")
+			.filter((l) => /^\s+\d+\. /.test(l))
+			.join(" | ") ?? "no echo lines",
 	);
-	const t4NewOutlook = [
-		{ title: "Draft mission task", profile: "deep", detail: "Why this matters.", mission: "Full pre-drafted mission text." },
-		"Back to a string",
-	];
+	const t4NewOutlook = [{ title: "Draft mission task", profile: "deep", detail: "Why this matters.", mission: "Full pre-drafted mission text." }, "Back to a string"];
 	const t4Set = await tools.set_outlook.execute("t4o", { titles: t4NewOutlook }, new AbortController().signal, () => {}, t4Ctx);
 	check(
 		"t4-set-outlook-lossless",
 		JSON.stringify(readPlan(t4PlanId).outlook) ===
-			JSON.stringify([
-				{ title: "Draft mission task", profile: "deep", detail: "Why this matters.", mission: "Full pre-drafted mission text." },
-				{ title: "Back to a string" },
-			]),
+			JSON.stringify([{ title: "Draft mission task", profile: "deep", detail: "Why this matters.", mission: "Full pre-drafted mission text." }, { title: "Back to a string" }]),
 		JSON.stringify(readPlan(t4PlanId).outlook),
 	);
 	check("t4-mission-round-trip", readPlan(t4PlanId).outlook[0].mission === "Full pre-drafted mission text.");
 	check(
 		"t4-set-outlook-text-compact",
 		t4Set.content[0].text.includes("  1. [deep] Draft mission task (detail, mission)\n  2. Back to a string"),
-		t4Set.content[0].text.split("\n").filter((l) => /^\s+\d+\. /.test(l)).join(" | ") ?? "no echo lines",
+		t4Set.content[0].text
+			.split("\n")
+			.filter((l) => /^\s+\d+\. /.test(l))
+			.join(" | ") ?? "no echo lines",
 	);
 
 	// (d) staleOutlookMarkers matches an OBJECT item by its title (same heuristic as strings)
 	{
 		const markerPlan = {
-			id: "20260823-000000-marker-test", goal: "g", repo: scratchRepo, status: "active",
+			id: "20260823-000000-marker-test",
+			goal: "g",
+			repo: scratchRepo,
+			status: "active",
 			outlook: [{ title: "Polish ch03" }, "Other thing"],
 			tasks: [{ id: "t1", title: "Polish ch03 (reading)", status: "done" }],
 		};
@@ -2358,7 +2775,7 @@ section("KV-stable always-active");
 		const ps = await tools.plan_status.execute("t4p", {}, new AbortController().signal, () => {}, t4Ctx);
 		check(
 			"t4-plan-status-compact",
-		ps.content[0].text.includes("outlook (2): [deep] Draft mission task · Back to a string"),
+			ps.content[0].text.includes("outlook (2): [deep] Draft mission task · Back to a string"),
 			ps.content[0].text.split("\n").find((l) => l.startsWith("outlook")) ?? "no outlook line",
 		);
 	}
@@ -2391,7 +2808,17 @@ section("KV-stable always-active");
 			"Back to a string",
 		],
 		tasks: [
-			{ id: "t1", title: "Draft mission task", mission: "m", status: "done", profile: "deep", peakContextTokens: 41234, digest: "### Digest\n- implemented the mission body\n- verified report", startedAt: iso5(600_000), endedAt: iso5(480_000) },
+			{
+				id: "t1",
+				title: "Draft mission task",
+				mission: "m",
+				status: "done",
+				profile: "deep",
+				peakContextTokens: 41234,
+				digest: "### Digest\n- implemented the mission body\n- verified report",
+				startedAt: iso5(600_000),
+				endedAt: iso5(480_000),
+			},
 			{ id: "t2", title: "Running task", mission: "m", status: "running", profile: "coder", startedAt: iso5(30_000) },
 		],
 	};
@@ -2421,10 +2848,18 @@ section("KV-stable always-active");
 	check(
 		"overlay-plan-task-log",
 		out.includes("✓ t1 Draft mission task") && out.includes("profile deep") && out.includes("ctx 41k") && out.includes("digest: implemented the mission body"),
-		out.split("\n").filter((l) => l.includes("t1 ")).join(" | ").slice(0, 140),
+		out
+			.split("\n")
+			.filter((l) => l.includes("t1 "))
+			.join(" | ")
+			.slice(0, 140),
 	);
 	check("overlay-plan-task-running", out.includes("⏳ t2 Running task") && out.includes("profile coder"), out.split("\n").find((l) => l.includes("t2 Running")) ?? "no line");
-	check("overlay-plan-no-clip", comp.render(100).every((l) => [...l].length <= 100), `widest=${Math.max(...comp.render(100).map((l) => [...l].length))}`);
+	check(
+		"overlay-plan-no-clip",
+		comp.render(100).every((l) => [...l].length <= 100),
+		`widest=${Math.max(...comp.render(100).map((l) => [...l].length))}`,
+	);
 	comp.handleInput("\x1b");
 	check("overlay-plan-esc-to-main", comp.render(100).join("\n").includes("TASKS"));
 
@@ -2434,11 +2869,7 @@ section("KV-stable always-active");
 	check("overlay-goal-opens", out.startsWith("goal: 20260823-204621-overlay-t5"), out.split("\n")[0]);
 	const t5Body = comp.render(100).slice(1, -1);
 	check("overlay-goal-multiline", t5Body.length > 2, `${t5Body.length} body line(s)`);
-	check(
-		"overlay-goal-full-text",
-		t5Body.join(" ").replace(/\s+/g, " ").trim() === longGoal.replace(/\s+/g, " ").trim(),
-		t5Body.join(" ").slice(0, 100),
-	);
+	check("overlay-goal-full-text", t5Body.join(" ").replace(/\s+/g, " ").trim() === longGoal.replace(/\s+/g, " ").trim(), t5Body.join(" ").slice(0, 100));
 	comp.handleInput("\x1b");
 	check("overlay-goal-esc-to-main", comp.render(100).join("\n").includes("TASKS"));
 
@@ -2457,7 +2888,16 @@ section("KV-stable always-active");
 			status: "active",
 			outlook: [],
 			tasks: [
-				{ id: "t1", title: "A fairly long task title for width tests", status: "done", profile: "coder", peakContextTokens: 41234, reportPath: "/tmp/r.md", startedAt: iso5(150_000), endedAt: iso5(30_000) },
+				{
+					id: "t1",
+					title: "A fairly long task title for width tests",
+					status: "done",
+					profile: "coder",
+					peakContextTokens: 41234,
+					reportPath: "/tmp/r.md",
+					startedAt: iso5(150_000),
+					endedAt: iso5(30_000),
+				},
 				{ id: "t2", title: "Running one", status: "running", profile: "fast", startedAt: iso5(10_000) },
 			],
 		};
@@ -2506,14 +2946,17 @@ section("KV-stable always-active");
 	check(
 		"t8-start-plan-echo-lines",
 		t8StartText.includes(
-			"outlook (5):\n"
-				+ "  1. Bare string item (title only)\n"
-				+ "  2. [main] Detail only (detail)\n"
-				+ "  3. [deep] Full epic item (detail, mission)\n"
-				+ "  4. Title only (title only)\n"
-				+ "  5. [fast] Mission only (mission)",
+			"outlook (5):\n" +
+				"  1. Bare string item (title only)\n" +
+				"  2. [main] Detail only (detail)\n" +
+				"  3. [deep] Full epic item (detail, mission)\n" +
+				"  4. Title only (title only)\n" +
+				"  5. [fast] Mission only (mission)",
 		),
-		t8StartText.split("\n").filter((l) => /^\s*\d+\. |^outlook/.test(l)).join(" | "),
+		t8StartText
+			.split("\n")
+			.filter((l) => /^\s*\d+\. |^outlook/.test(l))
+			.join(" | "),
 	);
 	check(
 		"t8-start-plan-echo-no-bloat",
@@ -2528,21 +2971,27 @@ section("KV-stable always-active");
 	check(
 		"t8-set-outlook-echo-lines",
 		t8SetText.includes(
-			"Outlook replaced with 5 item(s):\n"
-				+ "  1. Bare string item (title only)\n"
-				+ "  2. [main] Detail only (detail)\n"
-				+ "  3. [deep] Full epic item (detail, mission)\n"
-				+ "  4. Title only (title only)\n"
-				+ "  5. [fast] Mission only (mission)",
+			"Outlook replaced with 5 item(s):\n" +
+				"  1. Bare string item (title only)\n" +
+				"  2. [main] Detail only (detail)\n" +
+				"  3. [deep] Full epic item (detail, mission)\n" +
+				"  4. Title only (title only)\n" +
+				"  5. [fast] Mission only (mission)",
 		),
-		t8SetText.split("\n").filter((l) => /^\s*\d+\./.test(l)).join(" | "),
+		t8SetText
+			.split("\n")
+			.filter((l) => /^\s*\d+\./.test(l))
+			.join(" | "),
 	);
 	check(
 		"t8-set-outlook-echo-no-bloat",
 		!t8SetText.includes("long detail text that must not be echoed") && !t8SetText.includes("Step one…"),
 		"detail/mission bodies leaked into the result",
 	);
-	check("t8-set-outlook-stored-lossless", JSON.stringify(readPlan(t8Start.details.planId).outlook) === JSON.stringify(t8Outlook.map((o) => (typeof o === "string" ? { title: o } : o))));
+	check(
+		"t8-set-outlook-stored-lossless",
+		JSON.stringify(readPlan(t8Start.details.planId).outlook) === JSON.stringify(t8Outlook.map((o) => (typeof o === "string" ? { title: o } : o))),
+	);
 
 	// empty outlook → the pre-existing one-line "(none)" fallback stays
 	const t8Empty = await tools.set_outlook.execute("t8e", { titles: [] }, new AbortController().signal, () => {}, t8Ctx);
@@ -2570,18 +3019,15 @@ section("KV-stable always-active");
 		},
 	});
 	// a profile's OWN budget (k-notation) wins over the global one
-	check(
-		"t2-table-own-budget",
-		table.includes("deep (unsloth/deep, thinking xhigh, · 197k budget)") && table.includes("deep work"),
-		table.split("\n")[1] ?? "no deep line",
-	);
+	check("t2-table-own-budget", table.includes("deep (unsloth/deep, thinking xhigh, · 197k budget)") && table.includes("deep work"), table.split("\n")[1] ?? "no deep line");
 	// a profile WITHOUT a budget inherits the GLOBAL budget (k-notation)
 	check("t2-table-inherited-global", table.includes("main (unsloth/main, thinking medium, · 100k budget)"), table.split("\n")[2] ?? "no main line");
 	// the new budget-semantics line is present (existing default line kept)
 	check(
 		"t2-table-semantics-line",
-		table.includes("Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large.") &&
-			table.includes("Choose the profile per task by nature of the work; default: main."),
+		table.includes(
+			"Workers get a wrap-up nudge at 75% of the budget and a graceful stop above it; raise it per task with dispatch_task's contextBudgetTokens when a job is large.",
+		) && table.includes("Choose the profile per task by nature of the work; default: main."),
 		table.split("\n").slice(-2).join(" | "),
 	);
 	// no contextBudgetTokens on the cfg → never renders "undefined"/NaN (falls
@@ -2594,7 +3040,8 @@ section("KV-stable always-active");
 	const proto = conductorProtocolText(t2Plan, table);
 	check(
 		"t2-protocol-budget-bullet",
-		proto.includes("defaults to a 131k-token budget") && proto.includes("one wrap-up nudge at 75%") &&
+		proto.includes("defaults to a 131k-token budget") &&
+			proto.includes("one wrap-up nudge at 75%") &&
 			proto.includes("dispatch_task's contextBudgetTokens (param > profile > global)"),
 		proto.split("\n").find((l) => l.startsWith("- Budget:")) ?? "no budget bullet",
 	);
@@ -2607,8 +3054,10 @@ section("KV-stable always-active");
 	);
 	check(
 		"t2-protocol-retry-doctrine",
-		proto.includes("context_budget_exceeded") && proto.includes("LARGER contextBudgetTokens (+50–100k)") &&
-			proto.includes("sharpened mission") && proto.includes("never the same budget unchanged"),
+		proto.includes("context_budget_exceeded") &&
+			proto.includes("LARGER contextBudgetTokens (+50–100k)") &&
+			proto.includes("sharpened mission") &&
+			proto.includes("never the same budget unchanged"),
 		proto.split("\n").find((l) => l.startsWith("5.")) ?? "no item 5",
 	);
 }
@@ -2658,39 +3107,65 @@ section("plan-state integrity");
 		const ticks = [];
 		const realSet = globalThis.setInterval;
 		const realClear = globalThis.clearInterval;
-		globalThis.setInterval = (cb, ms) => { ticks.push({ cb, ms }); return { fake: true, ms }; };
+		globalThis.setInterval = (cb, ms) => {
+			ticks.push({ cb, ms });
+			return { fake: true, ms };
+		};
 		globalThis.clearInterval = () => {};
 		return {
 			ticks,
 			hb: () => ticks.find((t) => t.ms === 10_000) ?? null,
-			restore: () => { globalThis.setInterval = realSet; globalThis.clearInterval = realClear; },
+			restore: () => {
+				globalThis.setInterval = realSet;
+				globalThis.clearInterval = realClear;
+			},
 		};
 	};
-	const doneWorker = (writeSession = false) => async (opts) => {
-		if (writeSession) {
-			// simulate the worker (a separate pi process) creating its session file
-			fs.writeFileSync(opts.sessionPath, JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } }) + "\n", { encoding: "utf8" });
-		}
-		return {
-			exitCode: 0,
-			finalText: "### Digest\n- integrity ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
-			turns: 1,
-			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
-			peakContextTokens: 100,
-			failureReason: null,
-			stderrTail: "",
+	const doneWorker =
+		(writeSession = false) =>
+		async (opts) => {
+			if (writeSession) {
+				// simulate the worker (a separate pi process) creating its session file
+				fs.writeFileSync(opts.sessionPath, JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } }) + "\n", {
+					encoding: "utf8",
+				});
+			}
+			return {
+				exitCode: 0,
+				finalText: "### Digest\n- integrity ok\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+				turns: 1,
+				usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+				peakContextTokens: 100,
+				failureReason: null,
+				stderrTail: "",
+			};
 		};
-	};
 
 	// (a) TWO-WRITER: concurrent set_outlook + executor heartbeat/final save
 	{
 		const cap = captureTicks();
-		let resolveWorker; let gateDone = false;
-		const gate = new Promise((r) => { resolveWorker = r; });
-		const release = () => { if (!gateDone) { gateDone = true; resolveWorker(); } };
+		let resolveWorker;
+		let gateDone = false;
+		const gate = new Promise((r) => {
+			resolveWorker = r;
+		});
+		const release = () => {
+			if (!gateDone) {
+				gateDone = true;
+				resolveWorker();
+			}
+		};
 		workerModI.runWorker = async () => {
 			await gate;
-			return { exitCode: 0, finalText: "### Digest\n- two writer\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone", turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, peakContextTokens: 100, failureReason: null, stderrTail: "" };
+			return {
+				exitCode: 0,
+				finalText: "### Digest\n- two writer\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+				turns: 1,
+				usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+				peakContextTokens: 100,
+				failureReason: null,
+				stderrTail: "",
+			};
 		};
 		try {
 			const ctxA = ctxI("int-a.jsonl");
@@ -2701,10 +3176,15 @@ section("plan-state integrity");
 			let dispatchP;
 			try {
 				dispatchP = tools.dispatch_task.execute("iw2", { mission: "two writer mission", title: "Two writer" }, sig, () => {}, ctxA);
-			} catch (e) { dispatchP = Promise.reject(e); }
+			} catch (e) {
+				dispatchP = Promise.reject(e);
+			}
 			// by the time dispatch is parked in the (gated) worker, the task is
 			// stamped running on disk
-			const stamped = await waitUntil(() => { const p = readPlan(planIdA); return p.tasks.length === 1 && p.tasks[0].status === "running"; });
+			const stamped = await waitUntil(() => {
+				const p = readPlan(planIdA);
+				return p.tasks.length === 1 && p.tasks[0].status === "running";
+			});
 			check("iw-task-running-on-disk", stamped, "task never reached running on disk");
 
 			// concurrent writer (sibling tool call): set_outlook from a FRESH read
@@ -2729,16 +3209,8 @@ section("plan-state integrity");
 
 			const finalPlan = readPlan(planIdA);
 			const t1 = finalPlan.tasks[0];
-			check(
-				"iw-outlook-survives-heartbeat-and-final",
-				JSON.stringify(finalPlan.outlook) === JSON.stringify([{ title: "survivor" }]),
-				JSON.stringify(finalPlan.outlook),
-			);
-			check(
-				"iw-task-update-persists-too",
-				t1.status === "done" && Number.isFinite(Date.parse(t1.heartbeatAt ?? "")),
-				JSON.stringify({ status: t1.status, hb: t1.heartbeatAt }),
-			);
+			check("iw-outlook-survives-heartbeat-and-final", JSON.stringify(finalPlan.outlook) === JSON.stringify([{ title: "survivor" }]), JSON.stringify(finalPlan.outlook));
+			check("iw-task-update-persists-too", t1.status === "done" && Number.isFinite(Date.parse(t1.heartbeatAt ?? "")), JSON.stringify({ status: t1.status, hb: t1.heartbeatAt }));
 			// the dispatch result is read from DISK truth: the nudge reflects the
 			// concurrent set_outlook (1 item), not the executor's stale snapshot (2)
 			check("iw-result-sees-fresh-outlook", dispatchRes.content[0].text.includes("1 outlook item(s)"), dispatchRes.content[0].text.split("\n").pop());
@@ -2764,7 +3236,12 @@ section("plan-state integrity");
 		const pjB = path.join(tmpHome, ".pi", "plans", planIdB, "plan.json");
 		const planObjB = JSON.parse(fs.readFileSync(pjB, "utf8"));
 		planObjB.tasks.push({
-			id: "t1", title: "corrupted", mission: "m", attachedReports: [], status: "failed", failureReason: "error",
+			id: "t1",
+			title: "corrupted",
+			mission: "m",
+			attachedReports: [],
+			status: "failed",
+			failureReason: "error",
 			sessionPath: victim,
 			reportPath: path.join(tmpHome, ".pi", "plans", planIdB, "tasks", "t1", "report.md"),
 		});
@@ -2788,9 +3265,17 @@ section("plan-state integrity");
 		// session in the same plan) pass; absent → re-derived; outside → null
 		const std1 = path.join(tmpHome, ".pi", "plans", planIdB, "tasks", "t1", "session.jsonl");
 		check("verify-standard-layout-passes", verifyTaskFilePath(planIdB, "t1", std1, "session") === std1, String(verifyTaskFilePath(planIdB, "t1", std1, "session")));
-		check("verify-absent-rederives-standard", verifyTaskFilePath(planIdB, "t2", undefined, "session") === path.join(tmpHome, ".pi", "plans", planIdB, "tasks", "t2", "session.jsonl"), "");
+		check(
+			"verify-absent-rederives-standard",
+			verifyTaskFilePath(planIdB, "t2", undefined, "session") === path.join(tmpHome, ".pi", "plans", planIdB, "tasks", "t2", "session.jsonl"),
+			"",
+		);
 		check("verify-resume-shape-passes", verifyTaskFilePath(planIdB, "t2", std1, "session") === std1, String(verifyTaskFilePath(planIdB, "t2", std1, "session")));
-		check("verify-outside-refused", verifyTaskFilePath(planIdB, "t1", victim, "session") === null && verifyTaskFilePath(planIdB, "t1", path.join(tmpHome, "..", "escape.txt"), "session") === null, "");
+		check(
+			"verify-outside-refused",
+			verifyTaskFilePath(planIdB, "t1", victim, "session") === null && verifyTaskFilePath(planIdB, "t1", path.join(tmpHome, "..", "escape.txt"), "session") === null,
+			"",
+		);
 		check("verify-report-outside-refused", verifyTaskFilePath(planIdB, "t1", victim, "report") === null, "");
 
 		await tools.complete_plan.execute("ib3", { summary: "ib done" }, sig, () => {}, ctxB);
@@ -2807,34 +3292,62 @@ section("plan-state integrity");
 		fs.mkdirSync(dirTorn, { recursive: true });
 		fs.writeFileSync(
 			path.join(dirTorn, "plan.json"),
-			JSON.stringify({
-				id: "torn-plan-1", version: 1, goal: "torn", repo: scratchRepo,
-				createdAt: "2026-08-29T00:00:00.000Z", updatedAt: "2026-08-29T00:00:01.000Z",
-				status: "active", ownerSession: tornOwner,
-				tasks: [{ id: "t1" }, null, 42],
-			}, null, 2) + "\n",
+			JSON.stringify(
+				{
+					id: "torn-plan-1",
+					version: 1,
+					goal: "torn",
+					repo: scratchRepo,
+					createdAt: "2026-08-29T00:00:00.000Z",
+					updatedAt: "2026-08-29T00:00:01.000Z",
+					status: "active",
+					ownerSession: tornOwner,
+					tasks: [{ id: "t1" }, null, 42],
+				},
+				null,
+				2,
+			) + "\n",
 		);
 		const dirGarbage = path.join(tmpHome, ".pi", "plans", "garbage-plan");
 		fs.mkdirSync(dirGarbage, { recursive: true });
 		fs.writeFileSync(path.join(dirGarbage, "plan.json"), "{ not json");
 		const dirTrunc = path.join(tmpHome, ".pi", "plans", "trunc-plan");
 		fs.mkdirSync(dirTrunc, { recursive: true });
-		const fullT = JSON.stringify({ id: "trunc-plan", version: 1, goal: "g", repo: scratchRepo, createdAt: "2026-08-29T00:00:00.000Z", updatedAt: "2026-08-29T00:00:00.000Z", status: "active", outlook: [], tasks: [{ id: "t1", status: "done" }] }, null, 2);
+		const fullT = JSON.stringify(
+			{
+				id: "trunc-plan",
+				version: 1,
+				goal: "g",
+				repo: scratchRepo,
+				createdAt: "2026-08-29T00:00:00.000Z",
+				updatedAt: "2026-08-29T00:00:00.000Z",
+				status: "active",
+				outlook: [],
+				tasks: [{ id: "t1", status: "done" }],
+			},
+			null,
+			2,
+		);
 		fs.writeFileSync(path.join(dirTrunc, "plan.json"), fullT.slice(0, Math.floor(fullT.length / 2)));
 
 		const normalized = planStoreI.loadPlan("torn-plan-1");
 		check(
 			"torn-normalized-shape",
-			!!normalized && Array.isArray(normalized.outlook) && normalized.outlook.length === 0 &&
-				normalized.tasks.length === 1 && normalized.tasks[0].status === "interrupted" &&
-				normalized.tasks[0].title === "" && normalized.tasks[0].peakContextTokens === undefined,
+			!!normalized &&
+				Array.isArray(normalized.outlook) &&
+				normalized.outlook.length === 0 &&
+				normalized.tasks.length === 1 &&
+				normalized.tasks[0].status === "interrupted" &&
+				normalized.tasks[0].title === "" &&
+				normalized.tasks[0].peakContextTokens === undefined,
 			JSON.stringify(normalized?.tasks ?? normalized),
 		);
 		check("torn-garbage-loadplan-null", planStoreI.loadPlan("garbage-plan") === null, "");
 		check("torn-truncated-loadplan-null", planStoreI.loadPlan("trunc-plan") === null, "");
 
 		for (const h of eventHandlers.session_start ?? []) await h({}, ctxC);
-		let psThrew = null; let psText = "";
+		let psThrew = null;
+		let psText = "";
 		try {
 			const r = await tools.plan_status.execute("ic1", {}, sig, () => {}, ctxC);
 			psText = r.content[0].text;
@@ -2861,12 +3374,28 @@ section("plan-state integrity");
 	// the run must survive with exactly one warning, then complete cleanly
 	{
 		const capC = captureTicks();
-		let resolveWorkerC; let gateDoneC = false;
-		const gateC = new Promise((r) => { resolveWorkerC = r; });
-		const releaseC = () => { if (!gateDoneC) { gateDoneC = true; resolveWorkerC(); } };
+		let resolveWorkerC;
+		let gateDoneC = false;
+		const gateC = new Promise((r) => {
+			resolveWorkerC = r;
+		});
+		const releaseC = () => {
+			if (!gateDoneC) {
+				gateDoneC = true;
+				resolveWorkerC();
+			}
+		};
 		workerModI.runWorker = async () => {
 			await gateC;
-			return { exitCode: 0, finalText: "### Digest\n- survived\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone", turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, peakContextTokens: 100, failureReason: null, stderrTail: "" };
+			return {
+				exitCode: 0,
+				finalText: "### Digest\n- survived\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+				turns: 1,
+				usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+				peakContextTokens: 100,
+				failureReason: null,
+				stderrTail: "",
+			};
 		};
 		try {
 			const ctxD = ctxI("int-d.jsonl");
@@ -2876,32 +3405,41 @@ section("plan-state integrity");
 			let dispatchP;
 			try {
 				dispatchP = tools.dispatch_task.execute("id2", { mission: "disk error mission", title: "Disk error" }, sig, () => {}, ctxD);
-			} catch (e) { dispatchP = Promise.reject(e); }
-			const stampedD = await waitUntil(() => { const p = readPlan(planIdD); return p.tasks.length === 1 && p.tasks[0].status === "running"; });
+			} catch (e) {
+				dispatchP = Promise.reject(e);
+			}
+			const stampedD = await waitUntil(() => {
+				const p = readPlan(planIdD);
+				return p.tasks.length === 1 && p.tasks[0].status === "running";
+			});
 			check("hb-task-running-on-disk", stampedD, "task never reached running on disk");
 
 			const planDirD = path.join(tmpHome, ".pi", "plans", planIdD);
 			fs.chmodSync(planDirD, 0o555); // read-only: plan.json writes must fail with EACCES
 			const warns = [];
 			const realWarn = console.warn;
-			console.warn = (...a) => { warns.push(a.map((x) => String(x)).join(" ")); realWarn(...a); };
+			console.warn = (...a) => {
+				warns.push(a.map((x) => String(x)).join(" "));
+				realWarn(...a);
+			};
 			let tickThrew = null;
 			try {
 				const tick = capC.hb();
 				check("hb-heartbeat-tick-captured", !!tick, `captured: ${capC.ticks.map((t) => t.ms).join(",")}`);
 				if (tick) {
-					try { tick.cb(); tick.cb(); } catch (e) { tickThrew = e.message; } // two beats while read-only
+					try {
+						tick.cb();
+						tick.cb();
+					} catch (e) {
+						tickThrew = e.message;
+					} // two beats while read-only
 				}
 			} finally {
 				fs.chmodSync(planDirD, 0o700);
 				console.warn = realWarn;
 			}
 			check("hb-tick-did-not-throw", tickThrew === null, tickThrew ?? "");
-			check(
-				"hb-disk-error-warned-once",
-				warns.filter((w) => /plan save failed|heartbeat save failed/.test(w)).length === 1,
-				JSON.stringify(warns),
-			);
+			check("hb-disk-error-warned-once", warns.filter((w) => /plan save failed|heartbeat save failed/.test(w)).length === 1, JSON.stringify(warns));
 
 			releaseC();
 			await dispatchP;
@@ -2967,28 +3505,40 @@ section("plan-state integrity");
 	let c17err;
 	try {
 		await tools.dispatch_task.execute("c17a", { mission: "   " }, new AbortController().signal, () => {}, ctxC17);
-	} catch (e) { c17err = e; }
+	} catch (e) {
+		c17err = e;
+	}
 	check("c17-empty-mission-rejected", c17err !== undefined && /mission is empty/.test(c17err.message), c17err?.message ?? "no throw");
 
 	// whitespace-only mission
 	let c17err2;
 	try {
 		await tools.dispatch_task.execute("c17b", { mission: "\t\n  " }, new AbortController().signal, () => {}, ctxC17);
-	} catch (e) { c17err2 = e; }
+	} catch (e) {
+		c17err2 = e;
+	}
 	check("c17-whitespace-mission-rejected", c17err2 !== undefined && /mission is empty/.test(c17err2.message), c17err2?.message ?? "no throw");
 
 	// invalid thinking level
 	let c17err3;
 	try {
 		await tools.dispatch_task.execute("c17c", { mission: "valid m", thinking: "bogus" }, new AbortController().signal, () => {}, ctxC17);
-	} catch (e) { c17err3 = e; }
-	check("c17-bogus-thinking-rejected", c17err3 !== undefined && /invalid thinking level 'bogus'/.test(c17err3.message) && c17err3.message.includes("off") && c17err3.message.includes("xhigh"), c17err3?.message ?? "no throw");
+	} catch (e) {
+		c17err3 = e;
+	}
+	check(
+		"c17-bogus-thinking-rejected",
+		c17err3 !== undefined && /invalid thinking level 'bogus'/.test(c17err3.message) && c17err3.message.includes("off") && c17err3.message.includes("xhigh"),
+		c17err3?.message ?? "no throw",
+	);
 
 	// empty string thinking
 	let c17err4;
 	try {
 		await tools.dispatch_task.execute("c17d", { mission: "valid m", thinking: "" }, new AbortController().signal, () => {}, ctxC17);
-	} catch (e) { c17err4 = e; }
+	} catch (e) {
+		c17err4 = e;
+	}
 	check("c17-empty-thinking-rejected", c17err4 !== undefined && /invalid thinking level/.test(c17err4.message), c17err4?.message ?? "no throw");
 
 	// valid thinking levels pass (use the stubbed worker)
@@ -3022,27 +3572,40 @@ section("plan-state integrity");
 	fs.mkdirSync(path.dirname(cfgFileC4), { recursive: true });
 	try {
 		// valid: defaultProfile names a known profile
-		fs.writeFileSync(cfgFileC4, JSON.stringify({
-			profiles: { alpha: { model: "unsloth/a", thinking: null }, beta: { model: "unsloth/b", thinking: "low" } },
-			defaultProfile: "alpha",
-		}));
+		fs.writeFileSync(
+			cfgFileC4,
+			JSON.stringify({
+				profiles: { alpha: { model: "unsloth/a", thinking: null }, beta: { model: "unsloth/b", thinking: "low" } },
+				defaultProfile: "alpha",
+			}),
+		);
 		const ok = loadConfig(scratchRepo);
 		check("c4-valid-defaultprofile-loads", ok.defaultProfile === "alpha" && ok.profiles.alpha !== undefined, JSON.stringify(ok.defaultProfile));
 
 		// invalid: defaultProfile names a nonexistent profile
-		fs.writeFileSync(cfgFileC4, JSON.stringify({
-			profiles: { alpha: { model: "unsloth/a", thinking: null }, beta: { model: "unsloth/b", thinking: "low" } },
-			defaultProfile: "nope",
-		}));
+		fs.writeFileSync(
+			cfgFileC4,
+			JSON.stringify({
+				profiles: { alpha: { model: "unsloth/a", thinking: null }, beta: { model: "unsloth/b", thinking: "low" } },
+				defaultProfile: "nope",
+			}),
+		);
 		let c4err;
-		try { loadConfig(scratchRepo); } catch (e) { c4err = e; }
+		try {
+			loadConfig(scratchRepo);
+		} catch (e) {
+			c4err = e;
+		}
 		check("c4-bad-defaultprofile-throws", c4err !== undefined && /defaultProfile 'nope'/.test(c4err.message), c4err?.message ?? "no throw");
 		check("c4-bad-defaultprofile-lists-available", c4err?.message.includes("alpha") && c4err.message.includes("beta"), c4err?.message ?? "");
 
 		// back-compat: no defaultProfile → loads fine
-		fs.writeFileSync(cfgFileC4, JSON.stringify({
-			profiles: { alpha: { model: "unsloth/a", thinking: null } },
-		}));
+		fs.writeFileSync(
+			cfgFileC4,
+			JSON.stringify({
+				profiles: { alpha: { model: "unsloth/a", thinking: null } },
+			}),
+		);
 		const noc4 = loadConfig(scratchRepo);
 		check("c4-no-defaultprofile-ok", noc4.defaultProfile === undefined, JSON.stringify(noc4.defaultProfile));
 	} finally {
@@ -3059,24 +3622,41 @@ section("c4b-startup-guard");
 	const { loadConfig: loadConfigStartup } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "config.ts"));
 	const warns = [];
 	const realWarn = console.warn;
-	console.warn = (...a) => { warns.push(a.join(" ")) };
+	console.warn = (...a) => {
+		warns.push(a.join(" "));
+	};
 	try {
 		// bad GLOBAL defaultProfile (names a profile that does not exist)
-		fs.writeFileSync(globalCfgFile, JSON.stringify({
-			profiles: { glob: { model: "unsloth/global-only-model", thinking: null, contextBudgetTokens: 111000 } },
-			defaultProfile: "ghost",
-		}));
+		fs.writeFileSync(
+			globalCfgFile,
+			JSON.stringify({
+				profiles: { glob: { model: "unsloth/global-only-model", thinking: null, contextBudgetTokens: 111000 } },
+				defaultProfile: "ghost",
+			}),
+		);
 		// (a) C4 dispatch-time throw intact: loadConfig() (global, no repo) still throws
 		let startErr;
-		try { loadConfigStartup(); } catch (e) { startErr = e; }
+		try {
+			loadConfigStartup();
+		} catch (e) {
+			startErr = e;
+		}
 		check("c4b-startup-loadconfig-global-throws", startErr !== undefined && /defaultProfile 'ghost'/.test(startErr.message), startErr?.message ?? "no throw");
 		// (b) the registration-time builder does NOT throw — returns "" and warns
 		let suffix;
 		let builderThrew = null;
-		try { suffix = globalProfileTableSuffix(); } catch (e) { builderThrew = e; }
+		try {
+			suffix = globalProfileTableSuffix();
+		} catch (e) {
+			builderThrew = e;
+		}
 		check("c4b-startup-builder-no-throw", builderThrew === null, builderThrew?.message ?? "ok");
 		check("c4b-startup-builder-empty", suffix === "", JSON.stringify(suffix));
-		check("c4b-startup-builder-warned", warns.some((w) => /startup: could not render global profile table/.test(w)), warns.join(" | "));
+		check(
+			"c4b-startup-builder-warned",
+			warns.some((w) => /startup: could not render global profile table/.test(w)),
+			warns.join(" | "),
+		);
 	} finally {
 		console.warn = realWarn;
 		// restore the original global fixture so later tests see the valid config
@@ -3111,7 +3691,11 @@ section("C7 worker spawn rejection");
 		const reportContent = task.reportPath ? fs.readFileSync(task.reportPath, "utf8") : "";
 		check("c7-report-failure-marker", reportContent.includes("<!-- failure:") && /spawn_failed/.test(reportContent), reportContent.slice(0, 80));
 		// dispatch result renders without throwing
-		check("c7-result-renders", typeof res.content?.[0]?.text === "string" && res.content[0].text.includes("✗") && res.content[0].text.includes("failed"), res.content?.[0]?.text?.slice(0, 80) ?? "no text");
+		check(
+			"c7-result-renders",
+			typeof res.content?.[0]?.text === "string" && res.content[0].text.includes("✗") && res.content[0].text.includes("failed"),
+			res.content?.[0]?.text?.slice(0, 80) ?? "no text",
+		);
 	} finally {
 		workerModC7.runWorker = realRunWorkerC7;
 	}
@@ -3155,27 +3739,15 @@ section("concurrency-outlook-vs-complete");
 		typeof concOut?.content?.[0]?.text === "string" && typeof concComplete?.content?.[0]?.text === "string",
 		`outlook=${String(concOut?.content?.[0]?.text).slice(0, 40)} · complete=${String(concComplete?.content?.[0]?.text).slice(0, 40)}`,
 	);
-	check(
-		"tool-concurrency-outlook-vs-complete-status-complete",
-		concPlan.status === "complete",
-		`status=${concPlan.status}`,
-	);
+	check("tool-concurrency-outlook-vs-complete-status-complete", concPlan.status === "complete", `status=${concPlan.status}`);
 	check(
 		"tool-concurrency-outlook-vs-complete-outlook-survived",
 		JSON.stringify(concPlan.outlook) === JSON.stringify([{ title: "concurrent A" }, { title: "concurrent B" }]),
 		JSON.stringify(concPlan.outlook),
 	);
-	check(
-		"tool-concurrency-outlook-vs-complete-tasks-unchanged",
-		Array.isArray(concPlan.tasks) && concPlan.tasks.length === 0,
-		`tasks=${concPlan.tasks?.length}`,
-	);
+	check("tool-concurrency-outlook-vs-complete-tasks-unchanged", Array.isArray(concPlan.tasks) && concPlan.tasks.length === 0, `tasks=${concPlan.tasks?.length}`);
 	const concReport = path.join(tmpHome, ".pi", "plans", concId, "final-report.md");
-	check(
-		"tool-concurrency-outlook-vs-complete-final-report-summary",
-		fs.existsSync(concReport) && fs.readFileSync(concReport, "utf8").includes("concurrency summary"),
-		concReport,
-	);
+	check("tool-concurrency-outlook-vs-complete-final-report-summary", fs.existsSync(concReport) && fs.readFileSync(concReport, "utf8").includes("concurrency summary"), concReport);
 }
 
 // ---------------------------------------------------------------- serial execution: busy rejection
@@ -3196,10 +3768,20 @@ section("serial-busy-rejection");
 	const workerMod = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/worker.ts"));
 	const realRunWorker = workerMod.runWorker;
 	let releaseGate = null;
-	const gate = new Promise((r) => { releaseGate = r; });
+	const gate = new Promise((r) => {
+		releaseGate = r;
+	});
 	workerMod.runWorker = async () => {
 		await gate;
-		return { exitCode: 0, finalText: "### Digest\n- gated\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone", turns: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, peakContextTokens: 100, failureReason: null, stderrTail: "" };
+		return {
+			exitCode: 0,
+			finalText: "### Digest\n- gated\n## Summary\nx\n## Files Changed\nNone\n## Verification\nNone\n## Open Issues / Needs Decision\nNone",
+			turns: 1,
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+			peakContextTokens: 100,
+			failureReason: null,
+			stderrTail: "",
+		};
 	};
 
 	const busyDispatch = tools.dispatch_task.execute("busy2", { mission: "first (gated) mission", title: "First gated" }, new AbortController().signal, () => {}, busyCtx);
@@ -3220,11 +3802,7 @@ section("serial-busy-rejection");
 	} catch (e) {
 		busyErr = e.message;
 	}
-	check(
-		"serial-busy-rejection-second-rejected",
-		busyErr === `Plan ${busyId} already has a running task — wait for it to finish (serial execution).`,
-		busyErr ?? "no throw",
-	);
+	check("serial-busy-rejection-second-rejected", busyErr === `Plan ${busyId} already has a running task — wait for it to finish (serial execution).`, busyErr ?? "no throw");
 	const busyPlanAfter = readPlan(busyId);
 	check(
 		"serial-busy-rejection-no-second-task-record",
@@ -3251,11 +3829,7 @@ section("proc-availability-warning");
 	const { isProcUnavailable, warnProcUnavailableOnce, readProcStartTime } = workerMod11;
 
 	// the root probe must agree with the filesystem (platform-agnostic)
-	check(
-		"proc-probe-agrees-with-filesystem",
-		isProcUnavailable("/proc") === !fs.existsSync("/proc"),
-		`probe=${isProcUnavailable("/proc")} exists=${fs.existsSync("/proc")}`,
-	);
+	check("proc-probe-agrees-with-filesystem", isProcUnavailable("/proc") === !fs.existsSync("/proc"), `probe=${isProcUnavailable("/proc")} exists=${fs.existsSync("/proc")}`);
 	check("proc-probe-missing-root-unavailable", isProcUnavailable("/nonexistent-probe-root") === true, "expected true");
 
 	// one-time emission for an unavailable root (fresh module instance → flag unset)
@@ -3305,7 +3879,7 @@ section("t2-review-gate");
 	// plan.json surgery, the same technique earlier sections use).
 	{
 		const plansDir = path.join(tmpHome, ".pi", "plans");
-		for (const id of (fs.existsSync(plansDir) ? fs.readdirSync(plansDir) : [])) {
+		for (const id of fs.existsSync(plansDir) ? fs.readdirSync(plansDir) : []) {
 			const pj = path.join(plansDir, id, "plan.json");
 			try {
 				const p = JSON.parse(fs.readFileSync(pj, "utf8"));
@@ -3313,7 +3887,9 @@ section("t2-review-gate");
 					p.status = "aborted";
 					fs.writeFileSync(pj, JSON.stringify(p, null, 2));
 				}
-			} catch { /* unreadable — ignore */ }
+			} catch {
+				/* unreadable — ignore */
+			}
 		}
 	}
 	// default hard — dispatch is blocked until a human approves the review
@@ -3376,9 +3952,7 @@ section("t2-review-gate");
 	await new Promise((r) => setTimeout(r, 20));
 	check(
 		"gate-manual-approve-injects",
-		sentUserMessages.length > beforeApprove &&
-			sentUserMessages.at(-1).content.includes("[Review approved]") &&
-			sentUserMessages.at(-1).content.includes(gatePlanId),
+		sentUserMessages.length > beforeApprove && sentUserMessages.at(-1).content.includes("[Review approved]") && sentUserMessages.at(-1).content.includes(gatePlanId),
 		JSON.stringify(sentUserMessages.at(-1)),
 	);
 
@@ -3500,11 +4074,7 @@ section("t2-review-gate");
 	check("tier1-rereview-rearms", readPlan(gatePlanId).review.status === "pending", JSON.stringify(readPlan(gatePlanId).review));
 	await commands.planreview.handler("approve", fakeCtx);
 	const syncedPlan = readPlan(gatePlanId);
-	check(
-		"approve-syncs-reviewed-version",
-		syncedPlan.review.reviewedVersion === syncedPlan.version,
-		`reviewed@v${syncedPlan.review.reviewedVersion} vs v${syncedPlan.version}`,
-	);
+	check("approve-syncs-reviewed-version", syncedPlan.review.reviewedVersion === syncedPlan.version, `reviewed@v${syncedPlan.review.reviewedVersion} vs v${syncedPlan.version}`);
 	await tools.complete_plan.execute("tg6", { summary: "Gate drill complete." }, new AbortController().signal, () => {}, fakeCtx);
 
 	// advisory: dispatch proceeds, the human is only notified
@@ -3594,17 +4164,16 @@ section("approval-binds-current-doc");
 		const driftedHash = gateDiskHash(id1);
 		const driftErr = await gateDispatch("edited doc");
 		const p2 = readPlan(id1);
-		const pendingEvidence = evidenceEntries.slice(evidBefore).map((e) => e.data).filter((d) => d.event === "pending");
+		const pendingEvidence = evidenceEntries
+			.slice(evidBefore)
+			.map((e) => e.data)
+			.filter((d) => d.event === "pending");
 		check(
 			"doc-edit-after-approval-blocks-dispatch",
 			/dispatch_task blocked.*changed after approval/.test(driftErr ?? "") && p2.review.status === "pending" && p2.review.approvedAt === undefined,
 			driftErr ?? JSON.stringify(p2.review),
 		);
-		check(
-			"drift-rearm-records-pending-evidence",
-			pendingEvidence.length === 1 && pendingEvidence[0].contentHash === driftedHash,
-			JSON.stringify(pendingEvidence),
-		);
+		check("drift-rearm-records-pending-evidence", pendingEvidence.length === 1 && pendingEvidence[0].contentHash === driftedHash, JSON.stringify(pendingEvidence));
 		check(
 			"drift-block-message-says-approve-changed-doc",
 			/read it first/.test(driftErr ?? "") && /re-approve the changed doc/.test(driftErr ?? "") && /\/planreview approve/.test(driftErr ?? ""),
@@ -3655,18 +4224,10 @@ section("approval-binds-current-doc");
 		// bytes would bind approval to a file the human never opens (DESIGN.md §12.10).
 		const id3 = await startGatePlan("Missing doc");
 		fs.rmSync(gateDocPath(id3));
-		check(
-			"mirror-does-not-rescue-a-missing-doc",
-			fs.existsSync(path.join(tmpHome, ".pi", "plans", id3, "plan.md")),
-			"the mirror must still be present for this to prove anything",
-		);
+		check("mirror-does-not-rescue-a-missing-doc", fs.existsSync(path.join(tmpHome, ".pi", "plans", id3, "plan.md")), "the mirror must still be present for this to prove anything");
 		const missingNotes = notifications.length;
 		await commands.planreview.handler("approve", fakeCtx);
-		check(
-			"missing-doc-refuses-approval",
-			readPlan(id3).review.status === "pending" && readPlan(id3).review.approvedAt === undefined,
-			JSON.stringify(readPlan(id3).review),
-		);
+		check("missing-doc-refuses-approval", readPlan(id3).review.status === "pending" && readPlan(id3).review.approvedAt === undefined, JSON.stringify(readPlan(id3).review));
 		check(
 			"missing-doc-refusal-names-the-path",
 			notifications.length > missingNotes && /not readable on disk/.test(notifications.at(-1)[0]) && notifications.at(-1)[0].includes(readPlan(id3).review.file),
@@ -3685,12 +4246,7 @@ section("approval-binds-current-doc");
 			ui: {
 				...fakeCtx.ui,
 				custom: async (factory) => {
-					overlayComp = factory(
-						{ requestRender: () => {}, terminal: { columns: 120, rows: 40 } },
-						{ fg: (_c, t) => t, bold: (t) => t },
-						undefined,
-						() => {},
-					);
+					overlayComp = factory({ requestRender: () => {}, terminal: { columns: 120, rows: 40 } }, { fg: (_c, t) => t, bold: (t) => t }, undefined, () => {});
 					return undefined;
 				},
 			},
@@ -3718,7 +4274,8 @@ section("approval-binds-current-doc");
 			JSON.stringify(Object.keys(overlayEntry ?? {}).sort()) === JSON.stringify(Object.keys(cmdEntry ?? {}).sort()) &&
 				cmdEntry?.source === overlayEntry?.source &&
 				cmdEntry?.event === overlayEntry?.event &&
-				typeof overlayEntry?.contentHash === "string" && /^[0-9a-f]{64}$/.test(String(overlayEntry?.contentHash)),
+				typeof overlayEntry?.contentHash === "string" &&
+				/^[0-9a-f]{64}$/.test(String(overlayEntry?.contentHash)),
 			`overlay=${JSON.stringify(overlayEntry ?? null)} cmd=${JSON.stringify(cmdEntry ?? null)}`,
 		);
 		check("overlay-approve-closes-gate", (await gateDispatch("approved via key a")) === null, "key-a approval must close the gate");
@@ -3798,9 +4355,7 @@ section("item5-changed-files-dirty-baseline");
 		);
 		check(
 			"item5-result-text-names-rewritten-file",
-			text1.includes("changed files:") &&
-				text1.includes("item5-pre.txt") &&
-				!/^changed files: none$/m.test(text1),
+			text1.includes("changed files:") && text1.includes("item5-pre.txt") && !/^changed files: none$/m.test(text1),
 			text1.split("\n").find((l) => l.startsWith("changed files")) ?? "(no changed-files line)",
 		);
 		// git-derived landed line (tier A): ABOVE the digest, counts from git not from
@@ -3846,7 +4401,11 @@ section("item5-changed-files-dirty-baseline");
 			const frPath = path.join(planStore5.planDir(id5), "final-report.md");
 			await tools.complete_plan.execute("ci5b", { summary: "Item 5 delta drill complete." }, new AbortController().signal, () => {}, fakeCtx);
 			const fr = fs.readFileSync(frPath, "utf8");
-			check("item5-final-report-carries-landed", /landed \+1 −0 in 1 file \(\+ \d+ files? unattributable: dirty at task start\)/.test(fr), fr.split("\n").find((l) => l.includes("landed +")) ?? "(no landed meta in final-report)");
+			check(
+				"item5-final-report-carries-landed",
+				/landed \+1 −0 in 1 file \(\+ \d+ files? unattributable: dirty at task start\)/.test(fr),
+				fr.split("\n").find((l) => l.includes("landed +")) ?? "(no landed meta in final-report)",
+			);
 		}
 	} finally {
 		workerMod5.runWorker = realRunWorker5;
@@ -3883,11 +4442,7 @@ section("t3-dispatch-scout");
 	const sp = scoutRes?.details?.scratchPlan;
 	const spj = sp ? readPlan(sp) : null;
 	check("scout-scratch-terminal", !!spj && spj.status === "complete", JSON.stringify({ id: sp, status: spj?.status }));
-	check(
-		"scout-scratch-not-recoverable",
-		!planStore.listRecoverablePlans().some((p) => p.id === sp),
-		JSON.stringify(planStore.listRecoverablePlans().map((p) => p.id)),
-	);
+	check("scout-scratch-not-recoverable", !planStore.listRecoverablePlans().some((p) => p.id === sp), JSON.stringify(planStore.listRecoverablePlans().map((p) => p.id)));
 	const finalRep = sp ? fs.readFileSync(path.join(tmpHome, ".pi", "plans", sp, "final-report.md"), "utf8") : "";
 	check("scout-final-report", finalRep.includes("Scout [done]"), finalRep.slice(0, 120));
 	workerMod.runWorker = realRunWorker;
@@ -3945,12 +4500,12 @@ section("t9-scout-surface");
 	check("scout-widget-cleared-after", s1.details.status === "done" && widgetCalls.slice(w9).at(-1)?.[1] === undefined, JSON.stringify(widgetCalls.slice(w9).at(-1)));
 	check(
 		"scout-notifies-start",
-		notifications.slice(n9).some(([t, l]) => l === "info" && t.startsWith("\u25b6 scout \"Surface probe\" started (cwd ") && t.includes(surfRepo)),
+		notifications.slice(n9).some(([t, l]) => l === "info" && t.startsWith('\u25b6 scout "Surface probe" started (cwd ') && t.includes(surfRepo)),
 		JSON.stringify(notifications.slice(n9).map(([t, l]) => [l, t.slice(0, 50)])),
 	);
 	check(
 		"scout-notifies-finish-done",
-		notifications.slice(n9).some(([t, l]) => l === "info" && t.startsWith("\u2713 scout \"Surface probe\" done") && /report: .*report\.md$/.test(t)),
+		notifications.slice(n9).some(([t, l]) => l === "info" && t.startsWith('\u2713 scout "Surface probe" done') && /report: .*report\.md$/.test(t)),
 		JSON.stringify(notifications.slice(n9).map(([t, l]) => [l, t.slice(0, 50)])),
 	);
 
@@ -3963,7 +4518,11 @@ section("t9-scout-surface");
 		s2.details.status !== "done" && notifications.slice(n9b).some(([t, l]) => l === "warning" && t.startsWith("Scout ") && t.includes(s2.details.scratchPlan)),
 		JSON.stringify(notifications.slice(n9b).map(([t, l]) => [l, t.slice(0, 60)])),
 	);
-	check("scout-finish-not-info-on-failure", !notifications.slice(n9b).some(([t, l]) => l === "info" && t.startsWith("\u2713 scout")), JSON.stringify(notifications.slice(n9b).map(([t, l]) => [l, t.slice(0, 40)])));
+	check(
+		"scout-finish-not-info-on-failure",
+		!notifications.slice(n9b).some(([t, l]) => l === "info" && t.startsWith("\u2713 scout")),
+		JSON.stringify(notifications.slice(n9b).map(([t, l]) => [l, t.slice(0, 40)])),
+	);
 
 	// ---- recent scouts: repo filter, cap, newest-first, corrupt plan.json, empty omission
 	workerMod9.runWorker = async () => ok9("ok");
@@ -3973,7 +4532,24 @@ section("t9-scout-surface");
 		const report = path.join(plansRoot, id, "t1", "report.md");
 		fs.mkdirSync(path.dirname(report), { recursive: true, mode: 0o700 });
 		fs.writeFileSync(report, "### Digest\n- ok\n");
-		fs.writeFileSync(path.join(plansRoot, id, "plan.json"), JSON.stringify({ id, version: 1, goal: `scout: probe ${id}`, repo, createdAt, updatedAt: createdAt, status: "complete", outlook: [], tasks: [{ id: "t1", title: `probe ${id}`, mission: "m", attachedReports: [], status, failureReason: null, reportPath: report }] }, null, 2));
+		fs.writeFileSync(
+			path.join(plansRoot, id, "plan.json"),
+			JSON.stringify(
+				{
+					id,
+					version: 1,
+					goal: `scout: probe ${id}`,
+					repo,
+					createdAt,
+					updatedAt: createdAt,
+					status: "complete",
+					outlook: [],
+					tasks: [{ id: "t1", title: `probe ${id}`, mission: "m", attachedReports: [], status, failureReason: null, reportPath: report }],
+				},
+				null,
+				2,
+			),
+		);
 		return report;
 	};
 	// 3 matching + 1 other-repo + 1 corrupt, written out of id/created order so order is proven
@@ -3990,7 +4566,11 @@ section("t9-scout-surface");
 	const p9id = p9.details.planId;
 	const st9 = await tools.plan_status.execute("ts9d", {}, new AbortController().signal, () => {}, sCtx);
 	const st9text = st9.content[0].text;
-	const scoutBlock = st9text.split("Recent scouts for this repo")[1]?.split("\n").filter((l) => l.startsWith("  ")) ?? [];
+	const scoutBlock =
+		st9text
+			.split("Recent scouts for this repo")[1]
+			?.split("\n")
+			.filter((l) => l.startsWith("  ")) ?? [];
 	check(
 		"recent-scouts-block-present-and-shaped",
 		scoutBlock.length === 5 && scoutBlock.every((l) => /\s\[(done|failed)\] — report: \S+report\.md$/.test(l)),
@@ -4003,14 +4583,13 @@ section("t9-scout-surface");
 	);
 	check(
 		"recent-scouts-newest-first",
-		scoutBlock[0].includes("20260101-000008-f") && scoutBlock[1].includes("20260101-000007-e") && scoutBlock[2].includes("20260101-000006-d") && scoutBlock[3].includes("20260101-000003-c"),
+		scoutBlock[0].includes("20260101-000008-f") &&
+			scoutBlock[1].includes("20260101-000007-e") &&
+			scoutBlock[2].includes("20260101-000006-d") &&
+			scoutBlock[3].includes("20260101-000003-c"),
 		scoutBlock.map((l) => l.trim().split(" ")[0]).join(","),
 	);
-	check(
-		"recent-scouts-filter-by-repo",
-		!st9text.includes("20260101-000004-foreign"),
-		st9text.split("Recent scouts")[1]?.slice(0, 200).replace(/\n/g, " | ") ?? "(no block)",
-	);
+	check("recent-scouts-filter-by-repo", !st9text.includes("20260101-000004-foreign"), st9text.split("Recent scouts")[1]?.slice(0, 200).replace(/\n/g, " | ") ?? "(no block)");
 	check(
 		"recent-scouts-skips-corrupt-plan-json",
 		!st9text.includes("20260101-000005-corrupt") && st9text.includes(`Active plan: ${p9id}`),
@@ -4079,7 +4658,7 @@ section("t4-agile-review");
 	const plansDir = path.join(tmpHome, ".pi", "plans");
 	const cfgFile = path.join(scratchRepo, ".pi", "delegation.json");
 	// abort any leftover active plans (same surgery as the t2 section)
-	for (const id of (fs.existsSync(plansDir) ? fs.readdirSync(plansDir) : [])) {
+	for (const id of fs.existsSync(plansDir) ? fs.readdirSync(plansDir) : []) {
 		const pj = path.join(plansDir, id, "plan.json");
 		try {
 			const p = JSON.parse(fs.readFileSync(pj, "utf8"));
@@ -4127,7 +4706,18 @@ section("t4-agile-review");
 		supErr = e.message;
 	}
 	check("t4-supersede-requires-reason", /requires reason/.test(supErr ?? ""), supErr ?? "no throw");
-	const resB2 = await tools.complete_plan.execute("t4i", { summary: "Did X; the Y pathway is infeasible because Z; carry over the W findings.", superseded: true, reason: "Y pathway infeasible (evidence in t1 report)", successorPlanFile: "local/next.md" }, new AbortController().signal, () => {}, fakeCtx);
+	const resB2 = await tools.complete_plan.execute(
+		"t4i",
+		{
+			summary: "Did X; the Y pathway is infeasible because Z; carry over the W findings.",
+			superseded: true,
+			reason: "Y pathway infeasible (evidence in t1 report)",
+			successorPlanFile: "local/next.md",
+		},
+		new AbortController().signal,
+		() => {},
+		fakeCtx,
+	);
 	const pjB = readPlan(planB);
 	check("t4-superseded-status", pjB.status === "superseded", pjB.status);
 	check(
@@ -4177,12 +4767,19 @@ section("outlook-intent-reaches-reviewer");
 	check(
 		"intent-doc-shows-detail",
 		doc.includes("  - Why this task exists at all."),
-		doc.split("\n").filter((l) => l.includes("Why this")).join(" | "),
+		doc
+			.split("\n")
+			.filter((l) => l.includes("Why this"))
+			.join(" | "),
 	);
 	check(
 		"intent-doc-shows-mission",
 		doc.includes("  - mission: Read a.txt. Append line 2. Acceptance: wc -l says 2 and the reviewer can see this step before approving."),
-		doc.split("\n").filter((l) => l.includes("mission:")).join(" | ").slice(0, 120),
+		doc
+			.split("\n")
+			.filter((l) => l.includes("mission:"))
+			.join(" | ")
+			.slice(0, 120),
 	);
 	check(
 		"intent-bare-string-normalized-not-dropped",
@@ -4235,7 +4832,13 @@ section("cumulative-and-verify");
 		},
 	};
 	for (const h of eventHandlers.session_start ?? []) await h({}, cCtx);
-	const cStart = await tools.start_plan.execute("tcum", { goal: "Cumulative artifact", outlook: [{ title: "One" }, { title: "Two" }] }, new AbortController().signal, () => {}, cCtx);
+	const cStart = await tools.start_plan.execute(
+		"tcum",
+		{ goal: "Cumulative artifact", outlook: [{ title: "One" }, { title: "Two" }] },
+		new AbortController().signal,
+		() => {},
+		cCtx,
+	);
 	const cPlanId = cStart.details.planId;
 
 	// task 1: edits a tracked file
@@ -4288,10 +4891,22 @@ section("cumulative-and-verify");
 		const diffT = fs.readFileSync(path.join(planDir(cPlanId), "cumulative.diff"), "utf8");
 		check(
 			"cumulative-truncated-stat-names-elided-paths",
-			!!cumPath && Buffer.byteLength(diffT, "utf8") <= 800 && /TRUNCATED/.test(statT) && statT.includes("z_last.txt — covered by cumulative.diff: NO") && statT.includes("m_big.txt — covered by cumulative.diff: yes"),
-			statT.split("\n").filter((l) => l.includes("covered by")).join(" | ").slice(0, 220),
+			!!cumPath &&
+				Buffer.byteLength(diffT, "utf8") <= 800 &&
+				/TRUNCATED/.test(statT) &&
+				statT.includes("z_last.txt — covered by cumulative.diff: NO") &&
+				statT.includes("m_big.txt — covered by cumulative.diff: yes"),
+			statT
+				.split("\n")
+				.filter((l) => l.includes("covered by"))
+				.join(" | ")
+				.slice(0, 220),
 		);
-		check("cumulative-truncated-stat-says-verify-against-git", /verify against `git diff /.test(statT), statT.split("\n").find((l) => l.startsWith("When anything")) ?? "(no guidance line)");
+		check(
+			"cumulative-truncated-stat-says-verify-against-git",
+			/verify against `git diff /.test(statT),
+			statT.split("\n").find((l) => l.startsWith("When anything")) ?? "(no guidance line)",
+		);
 	}
 
 	// verify convention: recorded, refused for unknown ids, and rendered everywhere
@@ -4321,13 +4936,20 @@ section("cumulative-and-verify");
 	check(
 		"verify-renders-in-plan-status",
 		cPs.content[0].text.includes("verifies t1") && ui.planSummaryText(planStore.loadPlan(cPlanId)).includes("verified by t3"),
-		`${cPs.content[0].text.split("\n").find((l) => l.includes("t3"))} / ${ui.planSummaryText(planStore.loadPlan(cPlanId)).split("\n").find((l) => l.includes("verified by"))}`,
+		`${cPs.content[0].text.split("\n").find((l) => l.includes("t3"))} / ${ui
+			.planSummaryText(planStore.loadPlan(cPlanId))
+			.split("\n")
+			.find((l) => l.includes("verified by"))}`,
 	);
 	const cFinal = buildFinalReport(planStore.loadPlan(cPlanId), "cumulative + verify check");
 	check(
 		"verify-and-artifact-in-final-report",
 		cFinal.includes("t1 ✓") && cFinal.includes("verified by t3") && cFinal.includes("verifies t1") && cFinal.includes("cumulative.diff"),
-		cFinal.split("\n").filter((l) => l.includes("verified by") || l.includes("cumulative")).join(" | ").slice(0, 140),
+		cFinal
+			.split("\n")
+			.filter((l) => l.includes("verified by") || l.includes("cumulative"))
+			.join(" | ")
+			.slice(0, 140),
 	);
 
 	await tools.complete_plan.execute("tcumc", { summary: "cumulative + verify" }, new AbortController().signal, () => {}, cCtx);
@@ -4373,12 +4995,18 @@ section("plan-artifacts");
 		const reqText = promptsA.WORKER_REQUIREMENTS.join("\n");
 		check(
 			"requirements-artifact-line-single-sourced",
-			promptsA.workerProtocol({ contextBudgetTokens: 131072, reportCapBytes: 8192 }).includes(reqText) && promptsA.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m" }).includes(reqText),
+			promptsA.workerProtocol({ contextBudgetTokens: 131072, reportCapBytes: 8192 }).includes(reqText) &&
+				promptsA.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m" }).includes(reqText),
 			"both renderings must carry the bullet verbatim",
 		);
 		// buildMissionPrompt renders the artifact dir when the caller supplies one, and
 		// omitting it stays valid (back-compat for callers/tests that pass no such field)
-		const withAdir = promptsA.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", planContext: { planDocPath: "/p/plan.md", artifactDir: "/home/x/.pi/plans/p1/artifacts/t1" } });
+		const withAdir = promptsA.buildMissionPrompt({
+			taskId: "t1",
+			title: "T",
+			mission: "m",
+			planContext: { planDocPath: "/p/plan.md", artifactDir: "/home/x/.pi/plans/p1/artifacts/t1" },
+		});
 		const withoutAdir = promptsA.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", planContext: { planDocPath: "/p/plan.md" } });
 		check(
 			"mission-artifact-dir-labelled-durable",
@@ -4387,7 +5015,13 @@ section("plan-artifacts");
 		);
 		check("mission-artifact-dir-optional", withoutAdir.includes("Plan of record:") && !withoutAdir.includes("Artifact dir:"), "omitting artifactDir must not change the block");
 
-		const aStart = await tools.start_plan.execute("tart1", { goal: "Artifact dir drill", outlook: [{ title: "Writes" }, { title: "Silent" }] }, new AbortController().signal, () => {}, aCtx);
+		const aStart = await tools.start_plan.execute(
+			"tart1",
+			{ goal: "Artifact dir drill", outlook: [{ title: "Writes" }, { title: "Silent" }] },
+			new AbortController().signal,
+			() => {},
+			aCtx,
+		);
 		const aId = aStart.details.planId;
 		// task 1: the mission names the artifact dir, and the worker writes into it
 		let capturedMission = "";
@@ -4417,7 +5051,10 @@ section("plan-artifacts");
 		check(
 			"dispatch-result-silent-on-empty-artifacts",
 			fs.existsSync(planStoreA.artifactDir(aId, "t2")) && !/artifacts:/m.test(aText2),
-			aText2.split("\n").filter((l) => l.startsWith("artifacts:")).join(" | ") || "(silent, as intended)",
+			aText2
+				.split("\n")
+				.filter((l) => l.startsWith("artifacts:"))
+				.join(" | ") || "(silent, as intended)",
 		);
 		// a scout with an ACTIVE plan leaves a copy in the plan's artifacts dir — the WHOLE
 		// scratch artifact dir, not just report.md: the mission tells the scout its artifact
@@ -4441,7 +5078,11 @@ section("plan-artifacts");
 		const copyDir1 = typeof aScout.details.artifactCopy === "string" ? aScout.details.artifactCopy : "";
 		check(
 			"scout-copied-into-active-plan-artifacts",
-			copyDir1.startsWith(scoutRoot) && /^scout-1-Layout-audit-repo-\d{8}-\d{6}/.test(path.basename(copyDir1)) && fs.existsSync(path.join(copyDir1, "report.md")) && aScoutText.includes("artifact copy") && /report: .*report\.md/.test(aScoutText),
+			copyDir1.startsWith(scoutRoot) &&
+				/^scout-1-Layout-audit-repo-\d{8}-\d{6}/.test(path.basename(copyDir1)) &&
+				fs.existsSync(path.join(copyDir1, "report.md")) &&
+				aScoutText.includes("artifact copy") &&
+				/report: .*report\.md/.test(aScoutText),
 			`${aScoutText.split("\n").find((l) => l.startsWith("artifact copy")) ?? "(no copy line)"}`,
 		);
 		check(
@@ -4457,21 +5098,46 @@ section("plan-artifacts");
 		// second scout → n increments (and a non-alnum-heavy slug stays inside 40 chars);
 		// the scratch-plan-id suffix makes the name collision-proof, so the slug cap is now
 		// checked on the slug SEGMENT, not the whole dir name
-		const aScout2 = await tools.dispatch_scout.execute("tarts2", { mission: "Probe X", title: "!!! weird /// title ??? that is very long indeed" }, new AbortController().signal, () => {}, aCtx);
-		const scoutDirs = fs.readdirSync(scoutRoot).filter((n) => n.startsWith("scout-")).sort();
+		const aScout2 = await tools.dispatch_scout.execute(
+			"tarts2",
+			{ mission: "Probe X", title: "!!! weird /// title ??? that is very long indeed" },
+			new AbortController().signal,
+			() => {},
+			aCtx,
+		);
+		const scoutDirs = fs
+			.readdirSync(scoutRoot)
+			.filter((n) => n.startsWith("scout-"))
+			.sort();
 		check(
 			"scout-copy-numbered-and-slug-capped",
-			scoutDirs.length === 2 && scoutDirs[1].startsWith("scout-2-") && scoutDirs[1].includes("weird-title-that-is-very-long-indeed".slice(0, 40)) && /^scout-2-.{1,40}-\d{8}-\d{6}/.test(scoutDirs[1]) && aScout2.content[0].text.includes(scoutDirs[1]),
+			scoutDirs.length === 2 &&
+				scoutDirs[1].startsWith("scout-2-") &&
+				scoutDirs[1].includes("weird-title-that-is-very-long-indeed".slice(0, 40)) &&
+				/^scout-2-.{1,40}-\d{8}-\d{6}/.test(scoutDirs[1]) &&
+				aScout2.content[0].text.includes(scoutDirs[1]),
 			JSON.stringify(scoutDirs),
 		);
 		// collision-proof: DELETE a copy and re-dispatch — `n` repeats, but the scratch-plan-id
 		// suffix keeps the dir distinct (this is exactly the reuse a bare counter cannot survive)
 		fs.rmSync(path.join(scoutRoot, scoutDirs[1]), { recursive: true, force: true });
-		const aScout2b = await tools.dispatch_scout.execute("tarts2b", { mission: "Probe X again", title: "!!! weird /// title ??? that is very long indeed" }, new AbortController().signal, () => {}, aCtx);
-		const scoutDirsB = fs.readdirSync(scoutRoot).filter((n) => n.startsWith("scout-")).sort();
+		const aScout2b = await tools.dispatch_scout.execute(
+			"tarts2b",
+			{ mission: "Probe X again", title: "!!! weird /// title ??? that is very long indeed" },
+			new AbortController().signal,
+			() => {},
+			aCtx,
+		);
+		const scoutDirsB = fs
+			.readdirSync(scoutRoot)
+			.filter((n) => n.startsWith("scout-"))
+			.sort();
 		check(
 			"scout-copy-name-collision-proof-after-delete",
-			scoutDirsB.length === 2 && scoutDirsB.some((n) => n.startsWith("scout-2-") && n !== scoutDirs[1]) && typeof aScout2b.details.artifactCopy === "string" && fs.existsSync(aScout2b.details.artifactCopy),
+			scoutDirsB.length === 2 &&
+				scoutDirsB.some((n) => n.startsWith("scout-2-") && n !== scoutDirs[1]) &&
+				typeof aScout2b.details.artifactCopy === "string" &&
+				fs.existsSync(aScout2b.details.artifactCopy),
 			JSON.stringify({ before: scoutDirs[1], after: scoutDirsB }),
 		);
 		workerModA.runWorker = async () => okA("scouted the repo");
@@ -4480,7 +5146,11 @@ section("plan-artifacts");
 		const artSection = aFinal.split("## Artifacts")[1]?.split("\n")[1] ?? "";
 		check(
 			"final-report-artifacts-section",
-			aFinal.includes("## Artifacts") && aFinal.includes(`\`${aDir1}\` (t1)`) && aFinal.includes("findings.md") && aFinal.includes("scout-1-Layout-audit-repo") && !aFinal.includes(`\`${planStoreA.artifactDir(aId, "t2")}\` (t2)`),
+			aFinal.includes("## Artifacts") &&
+				aFinal.includes(`\`${aDir1}\` (t1)`) &&
+				aFinal.includes("findings.md") &&
+				aFinal.includes("scout-1-Layout-audit-repo") &&
+				!aFinal.includes(`\`${planStoreA.artifactDir(aId, "t2")}\` (t2)`),
 			(aFinal.split("## Artifacts")[1] ?? "").slice(0, 200).replace(/\n/g, " | "),
 		);
 		check("final-report-artifacts-says-not-in-diff", /NOT part of `cumulative\.diff`/.test(artSection) || /NOT part of `cumulative\.diff`/.test(aFinal), artSection.slice(0, 120));
@@ -4521,7 +5191,11 @@ section("ergonomics-drift-and-version");
 
 	const dStart = await tools.start_plan.execute("tdrift", { goal: "Drift visible early", outlook: ["Step one"] }, new AbortController().signal, () => {}, fakeCtx);
 	const dId = dStart.details.planId;
-	check("drift-render-says-ids-are-editorial", reviewMod.renderPlanReviewMarkdown(readPlan(dId), { now: "t" }).includes("assigned in **dispatch order**"), "doc must state the numbering rule");
+	check(
+		"drift-render-says-ids-are-editorial",
+		reviewMod.renderPlanReviewMarkdown(readPlan(dId), { now: "t" }).includes("assigned in **dispatch order**"),
+		"doc must state the numbering rule",
+	);
 	await commands.planreview.handler("approve", fakeCtx);
 	check("drift-approved-before-edit", readPlan(dId).review.status === "approved", JSON.stringify(readPlan(dId).review.status));
 	const psClean = await tools.plan_status.execute("tdrift-ps1", {}, new AbortController().signal, () => {}, fakeCtx);
@@ -4547,7 +5221,11 @@ section("ergonomics-drift-and-version");
 	} catch (e) {
 		driftBlock = e instanceof Error ? e.message : String(e);
 	}
-	check("drift-still-blocks-at-dispatch", /changed after approval/.test(driftBlock) && readPlan(dId).review.status === "pending", `${driftBlock.slice(0, 60)} / ${readPlan(dId).review.status}`);
+	check(
+		"drift-still-blocks-at-dispatch",
+		/changed after approval/.test(driftBlock) && readPlan(dId).review.status === "pending",
+		`${driftBlock.slice(0, 60)} / ${readPlan(dId).review.status}`,
+	);
 	const psAfter = await tools.plan_status.execute("tdrift-ps4", {}, new AbortController().signal, () => {}, fakeCtx);
 	check("pending-status-says-blocked", psAfter.content[0].text.includes("⏸ pending"), psAfter.content[0].text.split("\n").find((l) => l.includes("review:")) ?? "(none)");
 
@@ -4559,7 +5237,11 @@ section("ergonomics-drift-and-version");
 	await commands.planreview.handler("approve", fakeCtx);
 	const mirrorBeforeDelete = fs.readFileSync(path.join(tmpHome, ".pi", "plans", dId, "plan.md"), "utf8");
 	fs.rmSync(docPathOf(dId));
-	check("drift-mirror-still-present", mirrorBeforeDelete.length > 0 && fs.existsSync(path.join(tmpHome, ".pi", "plans", dId, "plan.md")), "mirror must survive for the next check to be meaningful");
+	check(
+		"drift-mirror-still-present",
+		mirrorBeforeDelete.length > 0 && fs.existsSync(path.join(tmpHome, ".pi", "plans", dId, "plan.md")),
+		"mirror must survive for the next check to be meaningful",
+	);
 	const psUnreadable = await tools.plan_status.execute("tdrift-ps5", {}, new AbortController().signal, () => {}, fakeCtx);
 	check(
 		"unreadable-doc-status-is-honest",
@@ -4584,18 +5266,57 @@ section("ergonomics-drift-and-version");
 	// change (or a reorder) must
 	const vStart = await tools.start_plan.execute(
 		"tver",
-		{ goal: "Version churn", outlook: [{ title: "A", detail: "d" }, { title: "B", profile: "fast" }] },
+		{
+			goal: "Version churn",
+			outlook: [
+				{ title: "A", detail: "d" },
+				{ title: "B", profile: "fast" },
+			],
+		},
 		new AbortController().signal,
 		() => {},
 		fakeCtx,
 	);
 	const vId = vStart.details.planId;
 	const v0 = readPlan(vId).version;
-	await tools.set_outlook.execute("tver1", { titles: [{ title: "A", detail: "d" }, { title: "B", profile: "fast" }] }, new AbortController().signal, () => {}, fakeCtx);
+	await tools.set_outlook.execute(
+		"tver1",
+		{
+			titles: [
+				{ title: "A", detail: "d" },
+				{ title: "B", profile: "fast" },
+			],
+		},
+		new AbortController().signal,
+		() => {},
+		fakeCtx,
+	);
 	check("version-stable-on-identical-outlook", readPlan(vId).version === v0, `v${v0} → v${readPlan(vId).version}`);
-	await tools.set_outlook.execute("tver2", { titles: [{ title: "B", profile: "fast" }, { title: "A", detail: "d" }] }, new AbortController().signal, () => {}, fakeCtx);
+	await tools.set_outlook.execute(
+		"tver2",
+		{
+			titles: [
+				{ title: "B", profile: "fast" },
+				{ title: "A", detail: "d" },
+			],
+		},
+		new AbortController().signal,
+		() => {},
+		fakeCtx,
+	);
 	check("version-bumps-on-reorder", readPlan(vId).version === v0 + 1, `→ v${readPlan(vId).version} (order is meaning here)`);
-	await tools.set_outlook.execute("tver3", { titles: [{ title: "A", detail: "d" }, { title: "B", profile: "fast" }] }, new AbortController().signal, () => {}, fakeCtx);
+	await tools.set_outlook.execute(
+		"tver3",
+		{
+			titles: [
+				{ title: "A", detail: "d" },
+				{ title: "B", profile: "fast" },
+			],
+		},
+		new AbortController().signal,
+		() => {},
+		fakeCtx,
+	);
 	check("version-bumps-on-real-change", readPlan(vId).version === v0 + 2, `→ v${readPlan(vId).version}`);
 	await tools.complete_plan.execute("tver-c", { summary: "version churn checks" }, new AbortController().signal, () => {}, fakeCtx);
 	fs.rmSync(cfgFile, { force: true });
@@ -4632,7 +5353,8 @@ section("drift-classification-and-rearm-notify");
 		};
 	};
 	let cseq = 0;
-	const clsPlan = async (goal, extra = {}) => (await tools.start_plan.execute(`tcls${cseq++}`, { goal, outlook: ["Step one"], ...extra }, new AbortController().signal, () => {}, fakeCtx)).details.planId;
+	const clsPlan = async (goal, extra = {}) =>
+		(await tools.start_plan.execute(`tcls${cseq++}`, { goal, outlook: ["Step one"], ...extra }, new AbortController().signal, () => {}, fakeCtx)).details.planId;
 	const clsDoc = (id) => path.join(scratchRepo, readPlan(id).review.file);
 	const clsBaseline = (id) => store.approvedDocPath(id);
 	const clsDispatch = async (mission) => {
@@ -4643,11 +5365,16 @@ section("drift-classification-and-rearm-notify");
 			return e instanceof Error ? e.message : String(e);
 		}
 	};
-	const clsReviewLine = async () => ((await tools.plan_status.execute(`tcls-s${cseq++}`, {}, new AbortController().signal, () => {}, fakeCtx)).content[0].text.split("\n").find((l) => l.includes("review:")) ?? "");
+	const clsReviewLine = async () =>
+		(await tools.plan_status.execute(`tcls-s${cseq++}`, {}, new AbortController().signal, () => {}, fakeCtx)).content[0].text.split("\n").find((l) => l.includes("review:")) ?? "";
 	const APPENDIX = "\n## Appendix\n\nAdjudication: t1 landed clean, no follow-up.\n";
 	const appendAppendix = (id) => fs.appendFileSync(clsDoc(id), APPENDIX);
 	const rearmNotices = (since) => notifications.slice(since).filter(([t, l]) => l === "warning" && /Review gate re-armed/.test(t));
-	const lastWidget = (since) => (widgetCalls.slice(since).map(([, c]) => (c ?? []).join(" ")).at(-1) ?? "");
+	const lastWidget = (since) =>
+		widgetCalls
+			.slice(since)
+			.map(([, c]) => (c ?? []).join(" "))
+			.at(-1) ?? "";
 
 	try {
 		// ---- the baseline lands in the plan dir at approval, and is not the doc of record
@@ -4659,16 +5386,12 @@ section("drift-classification-and-rearm-notify");
 			typeof p1.review.approvedBytesPath === "string" && p1.review.approvedBytesPath === clsBaseline(id) && fs.existsSync(clsBaseline(id)),
 			JSON.stringify(p1.review.approvedBytesPath ?? null),
 		);
-		check(
-			"baseline-holds-the-approved-bytes",
-			fs.readFileSync(clsBaseline(id), "utf8") === fs.readFileSync(clsDoc(id), "utf8"),
-			"the baseline is the bytes the human approved",
-			);
+		check("baseline-holds-the-approved-bytes", fs.readFileSync(clsBaseline(id), "utf8") === fs.readFileSync(clsDoc(id), "utf8"), "the baseline is the bytes the human approved");
 		check(
 			"baseline-is-not-the-worker-mirror",
 			clsBaseline(id) !== path.join(tmpHome, ".pi", "plans", id, "plan.md") && fs.existsSync(path.join(tmpHome, ".pi", "plans", id, "plan.md")),
 			"approved-doc.md is its own file; the worker mirror stays the worker mirror",
-			);
+		);
 
 		// ---- appendix-only drift: still a hard block, and the message says what changed
 		appendAppendix(id);
@@ -4698,7 +5421,10 @@ section("drift-classification-and-rearm-notify");
 		const driftNotices = rearmNotices(notesBefore);
 		check(
 			"rearm-notify-fires-at-drift",
-			driftNotices.length === 1 && /changed after approval/.test(driftNotices[0][0]) && /new "## Appendix" only/.test(driftNotices[0][0]) && /\/planreview approve/.test(driftNotices[0][0]),
+			driftNotices.length === 1 &&
+				/changed after approval/.test(driftNotices[0][0]) &&
+				/new "## Appendix" only/.test(driftNotices[0][0]) &&
+				/\/planreview approve/.test(driftNotices[0][0]),
 			JSON.stringify(notifications.slice(notesBefore).map(([t, l]) => [l, t.slice(0, 50)])),
 		);
 		check(
@@ -4727,7 +5453,11 @@ section("drift-classification-and-rearm-notify");
 		// the classification clause (and the plan id) is masked out: the classification can add
 		// information, never authority.
 		{
-			const mask = (s) => s.replace(/\d{8}-\d{6}-[a-z0-9-]+/g, "<id>").replace(/\(+.*?\)+(?=: dispatch will re-arm)/, "(<detail>)").replace(/What changed: .*?\. The human must/, "What changed: <detail>. The human must");
+			const mask = (s) =>
+				s
+					.replace(/\d{8}-\d{6}-[a-z0-9-]+/g, "<id>")
+					.replace(/\(+.*?\)+(?=: dispatch will re-arm)/, "(<detail>)")
+					.replace(/What changed: .*?\. The human must/, "What changed: <detail>. The human must");
 			const idA = await clsPlan("Baseline identity");
 			await commands.planreview.handler("approve", fakeCtx);
 			appendAppendix(idA);
@@ -4746,25 +5476,32 @@ section("drift-classification-and-rearm-notify");
 				delete raw.review.approvedBytesPath;
 				fs.writeFileSync(pj, JSON.stringify(raw, null, 2));
 			}
-			check("baseline-stripped-from-b", readPlan(idB).review.approvedBytesPath === undefined && !!readPlan(idB).review.contentHash, JSON.stringify(readPlan(idB).review.approvedBytesPath ?? null));
+			check(
+				"baseline-stripped-from-b",
+				readPlan(idB).review.approvedBytesPath === undefined && !!readPlan(idB).review.contentHash,
+				JSON.stringify(readPlan(idB).review.approvedBytesPath ?? null),
+			);
 			const lineB = await clsReviewLine();
 			const errB = await clsDispatch("no baseline");
 			const afterB = readPlan(idB).review;
 
-			check("identity-pairs-edit-identical", fs.readFileSync(clsDoc(idA), "utf8").endsWith(APPENDIX) && fs.readFileSync(clsDoc(idB), "utf8").endsWith(APPENDIX), "both docs must have received the same appended appendix block for this to prove anything");
+			check(
+				"identity-pairs-edit-identical",
+				fs.readFileSync(clsDoc(idA), "utf8").endsWith(APPENDIX) && fs.readFileSync(clsDoc(idB), "utf8").endsWith(APPENDIX),
+				"both docs must have received the same appended appendix block for this to prove anything",
+			);
 			check(
 				"no-baseline-still-blocks",
 				/dispatch_task blocked.*changed after approval/.test(errB ?? "") && afterB.status === "pending" && afterB.approvedAt === undefined && clsCalls.length === spawnsAllowed,
 				errB ?? "no throw",
 			);
-			check(
-				"no-baseline-says-no-detail",
-				/What changed: no detail available \(approved bytes not recorded\)\./.test(errB ?? ""),
-				errB ?? "no throw",
-			);
+			check("no-baseline-says-no-detail", /What changed: no detail available \(approved bytes not recorded\)\./.test(errB ?? ""), errB ?? "no throw");
 			check(
 				"with-baseline-blocks-and-says-what-changed",
-				/dispatch_task blocked.*changed after approval/.test(errA ?? "") && /What changed: \+\d+\/\u22120 lines; new "## Appendix" only/.test(errA ?? "") && afterA.status === "pending" && afterA.approvedAt === undefined,
+				/dispatch_task blocked.*changed after approval/.test(errA ?? "") &&
+					/What changed: \+\d+\/\u22120 lines; new "## Appendix" only/.test(errA ?? "") &&
+					afterA.status === "pending" &&
+					afterA.approvedAt === undefined,
 				`${errA?.slice(0, 90)} / ${afterA.status}`,
 			);
 			const mA = mask(errA ?? "");
@@ -4817,7 +5554,11 @@ section("drift-classification-and-rearm-notify");
 			const bigRel = "big-plan-doc.md";
 			const filler = `## Filler\n\n${"filler line for the persisted-bytes size guard\n".repeat(12000)}`;
 			fs.writeFileSync(path.join(scratchRepo, bigRel), `# Big doc\n\n## Steps\n\n- [ ] One\n\n${filler}\n`);
-			check("oversize-doc-is-over-cap", Buffer.byteLength(fs.readFileSync(path.join(scratchRepo, bigRel), "utf8"), "utf8") > 262144, `${Buffer.byteLength(fs.readFileSync(path.join(scratchRepo, bigRel), "utf8"), "utf8")} bytes`);
+			check(
+				"oversize-doc-is-over-cap",
+				Buffer.byteLength(fs.readFileSync(path.join(scratchRepo, bigRel), "utf8"), "utf8") > 262144,
+				`${Buffer.byteLength(fs.readFileSync(path.join(scratchRepo, bigRel), "utf8"), "utf8")} bytes`,
+			);
 			const idBig = await clsPlan("", { goal: "Big doc", planFile: bigRel });
 			await commands.planreview.handler("approve", fakeCtx);
 			check(
@@ -4829,7 +5570,10 @@ section("drift-classification-and-rearm-notify");
 			const errBig = await clsDispatch("over-cap drift");
 			check(
 				"over-cap-drift-still-blocks-without-detail",
-				/dispatch_task blocked.*changed after approval/.test(errBig ?? "") && /What changed: no detail available \(approved bytes not recorded\)\./.test(errBig ?? "") && readPlan(idBig).review.status === "pending" && clsCalls.length === spawnsAllowed,
+				/dispatch_task blocked.*changed after approval/.test(errBig ?? "") &&
+					/What changed: no detail available \(approved bytes not recorded\)\./.test(errBig ?? "") &&
+					readPlan(idBig).review.status === "pending" &&
+					clsCalls.length === spawnsAllowed,
 				errBig ?? "no throw",
 			);
 			await commands.planreview.handler("approve", fakeCtx);
@@ -4842,7 +5586,11 @@ section("drift-classification-and-rearm-notify");
 			await commands.planreview.handler("approve", fakeCtx);
 			const baselineBefore = fs.existsSync(clsBaseline(idM));
 			fs.rmSync(clsDoc(idM));
-			check("unreadable-baseline-still-on-disk", baselineBefore && fs.existsSync(clsBaseline(idM)), "the approved-bytes copy exists — if it could satisfy the gate, everything after this would pass for the wrong reason");
+			check(
+				"unreadable-baseline-still-on-disk",
+				baselineBefore && fs.existsSync(clsBaseline(idM)),
+				"the approved-bytes copy exists — if it could satisfy the gate, everything after this would pass for the wrong reason",
+			);
 			const lineUnreadable = await clsReviewLine();
 			check(
 				"unreadable-with-baseline-still-says-not-readable",
@@ -4894,7 +5642,7 @@ section("steer-while-running");
 	let release;
 	const gate = new Promise((r) => {
 		release = r;
-		});
+	});
 	let activeGate = gate; // the stub awaits whatever gate is current, so a second run can hang too
 	let captured = null; // what the real executor contract hands us: (text, source) => bool
 	const fakeSends = [];
@@ -4947,13 +5695,26 @@ section("steer-while-running");
 	const dispatchP = tools.dispatch_task.execute("tsteer1", { mission: "long task", title: "Long" }, new AbortController().signal, () => {}, sCtx);
 	await settle(() => readPlan(sId).tasks[0]?.status === "running");
 	const sRes = await tools.steer_worker.execute("tsteer2", { message: "the overlay suite is flaky, do not trust its green" }, new AbortController().signal, () => {}, sCtx);
-	check("steer-delivered-to-running-worker", fakeSends.length === 1 && fakeSends[0].source === "conductor" && fakeSends[0].text.includes("do not trust its green"), JSON.stringify(fakeSends));
+	check(
+		"steer-delivered-to-running-worker",
+		fakeSends.length === 1 && fakeSends[0].source === "conductor" && fakeSends[0].text.includes("do not trust its green"),
+		JSON.stringify(fakeSends),
+	);
 	check(
 		"steer-result-explains-what-arrives",
 		sRes.content[0].text.includes("Injected into t1") && sRes.content[0].text.includes("[conductor note, turn N]") && sRes.details.delivered === true,
 		sRes.content[0].text.split("\n")[0],
 	);
-	check("steer-empty-refused", await tools.steer_worker.execute("tsteer3", { message: "   " }, new AbortController().signal, () => {}, sCtx).then(() => "no-throw", (e) => /empty/.test(e.message)), "empty message must not be delivered");
+	check(
+		"steer-empty-refused",
+		await tools.steer_worker
+			.execute("tsteer3", { message: "   " }, new AbortController().signal, () => {}, sCtx)
+			.then(
+				() => "no-throw",
+				(e) => /empty/.test(e.message),
+			),
+		"empty message must not be delivered",
+	);
 	check("steer-does-not-cancel-the-run", readPlan(sId).tasks[0].status === "running", readPlan(sId).tasks[0].status);
 
 	release();
@@ -5001,18 +5762,25 @@ section("steer-while-running");
 	let release2;
 	activeGate = new Promise((r) => {
 		release2 = r;
-		});
+	});
 	const sDispatch2 = tools.dispatch_task.execute("tsteer5", { mission: "long task 2", title: "Long 2" }, new AbortController().signal, () => {}, sCtx);
 	await settle(() => readPlan(sId).tasks[1]?.status === "running");
 	check(
 		"steer-taskid-mismatch-rejects",
 		await tools.steer_worker
 			.execute("tsteer6", { message: "wrong addressee", taskId: "t1" }, new AbortController().signal, () => {}, sCtx)
-			.then(() => "no-throw", (e) => /is not the running task/.test(e.message) && fakeSends.length === 1),
+			.then(
+				() => "no-throw",
+				(e) => /is not the running task/.test(e.message) && fakeSends.length === 1,
+			),
 		"mismatched taskId must reject without delivering",
 	);
 	const sRes2 = await tools.steer_worker.execute("tsteer7", { message: "right addressee", taskId: "t2" }, new AbortController().signal, () => {}, sCtx);
-	check("steer-taskid-match-delivers", fakeSends.length === 2 && fakeSends[1].text === "right addressee" && /Injected into t2/.test(sRes2.content[0].text), JSON.stringify(fakeSends));
+	check(
+		"steer-taskid-match-delivers",
+		fakeSends.length === 2 && fakeSends[1].text === "right addressee" && /Injected into t2/.test(sRes2.content[0].text),
+		JSON.stringify(fakeSends),
+	);
 	release2();
 	await sDispatch2;
 	check(
@@ -5088,7 +5856,11 @@ section("Resume back-link + outlook map");
 	);
 	// the merged write, not just the snapshot: the successor's push and the predecessor's
 	// back-patch are ONE disk write, so a plan.json re-read shows both
-	check("resume-predecessor-status-untouched", rlLoaded.tasks[0].status === "failed" && rlLoaded.tasks[1].status === "done", `${rlLoaded.tasks[0].status}/${rlLoaded.tasks[1].status}`);
+	check(
+		"resume-predecessor-status-untouched",
+		rlLoaded.tasks[0].status === "failed" && rlLoaded.tasks[1].status === "done",
+		`${rlLoaded.tasks[0].status}/${rlLoaded.tasks[1].status}`,
+	);
 
 	// (b) the link renders on the not-done row and the counts line splits the thread
 	const rlPs = await tools.plan_status.execute("rl4", {}, sig, () => {}, rlCtx);
@@ -5098,19 +5870,11 @@ section("Resume back-link + outlook map");
 	const rlT2Line = rlPsText.split("\n").find((l) => l.startsWith("  t2 ")) ?? "";
 	check("plan-status-row-shows-resumes", rlT2Line.includes("resumes t1"), rlT2Line.slice(0, 160));
 	const rlCounts = rlPsText.split("\n").find((l) => l.startsWith("tasks:")) ?? "";
-	check(
-		"plan-status-counts-closed-by-resume",
-		rlCounts.includes("0 genuinely open") && rlCounts.includes("1 closed by resume (t1→t2)"),
-		rlCounts,
-	);
+	check("plan-status-counts-closed-by-resume", rlCounts.includes("0 genuinely open") && rlCounts.includes("1 closed by resume (t1→t2)"), rlCounts);
 
 	// (c) Outlook → tasks: exact (t1), nearest (t2), unconsumed item; an unmapped task later
 	const rlMap = rlPsText.slice(rlPsText.indexOf("Outlook → tasks:"));
-	check(
-		"plan-status-outlook-map-exact",
-		/\bt1 Outlook one$/m.test(rlMap),
-		rlMap.split("\n").slice(0, 4).join(" | ").slice(0, 200),
-	);
+	check("plan-status-outlook-map-exact", /\bt1 Outlook one$/m.test(rlMap), rlMap.split("\n").slice(0, 4).join(" | ").slice(0, 200));
 	check("plan-status-outlook-map-nearest", /\bt2 Outlook one \(nearest match\?\)/m.test(rlMap), rlMap.split("\n").slice(0, 4).join(" | ").slice(0, 200));
 	check("plan-status-outlook-map-unconsumed", /— Outlook two \(no task yet\)/m.test(rlMap), rlMap.split("\n").slice(0, 6).join(" | ").slice(0, 240));
 
@@ -5128,9 +5892,17 @@ section("Resume back-link + outlook map");
 	check("complete-details-split", rlDone.details.notDone === 1 && rlDone.details.openTasks === 0 && rlDone.details.closedByResume === 1, JSON.stringify(rlDone.details));
 	// the final report renders the link AND the map
 	const rlFinal = fs.readFileSync(rlDone.details.finalReport, "utf8");
-	const rlT1Meta = rlFinal.split("### t1")[1]?.split("\n").find((l) => l.startsWith("_")) ?? "";
+	const rlT1Meta =
+		rlFinal
+			.split("### t1")[1]
+			?.split("\n")
+			.find((l) => l.startsWith("_")) ?? "";
 	check("final-report-resumed-by", rlT1Meta.includes("→ resumed by t2"), rlT1Meta.slice(0, 200));
-	check("final-report-outlook-map", rlFinal.includes("## Outlook → tasks") && rlFinal.includes("t1 Outlook one") && rlFinal.includes("— Outlook two (no task yet)"), rlFinal.split("## Outlook → tasks")[1]?.split("\n").slice(1, 6).join(" | ").slice(0, 200));
+	check(
+		"final-report-outlook-map",
+		rlFinal.includes("## Outlook → tasks") && rlFinal.includes("t1 Outlook one") && rlFinal.includes("— Outlook two (no task yet)"),
+		rlFinal.split("## Outlook → tasks")[1]?.split("\n").slice(1, 6).join(" | ").slice(0, 200),
+	);
 
 	// (b3) NEVER UNDERCOUNT: a chain whose successor also died → 1 genuinely open + 1 closed.
 	// Hand-written plans here (the counting is what is under test, not the executor).
@@ -5167,7 +5939,10 @@ section("Resume back-link + outlook map");
 	const dangRes = await tools.complete_plan.execute("rl9", { summary: "dangling" }, sig, () => {}, rlCtx3);
 	check(
 		"complete-warn-dangling-backlink-is-open",
-		dangRes.content[0].text.includes("1 task(s) ended in a non-done state") && !dangRes.content[0].text.includes("closed by resume") && dangRes.details.openTasks === 1 && dangRes.details.closedByResume === 0,
+		dangRes.content[0].text.includes("1 task(s) ended in a non-done state") &&
+			!dangRes.content[0].text.includes("closed by resume") &&
+			dangRes.details.openTasks === 1 &&
+			dangRes.details.closedByResume === 0,
 		`${dangRes.content[0].text.split("\n")[2] ?? dangRes.content[0].text} | ${JSON.stringify(dangRes.details)}`,
 	);
 
@@ -5204,7 +5979,10 @@ section("Resume back-link + outlook map");
 			updatedAt: new Date(0).toISOString(),
 			status: "active",
 			outlook: ["Old item"],
-			tasks: [{ id: "t1", title: "Old item", mission: "m", attachedReports: [], status: "failed", failureReason: "error" }, { id: "t2", title: "Junk link", mission: "m", attachedReports: [], status: "done", failureReason: null, resumedBy: 42 }],
+			tasks: [
+				{ id: "t1", title: "Old item", mission: "m", attachedReports: [], status: "failed", failureReason: "error" },
+				{ id: "t2", title: "Junk link", mission: "m", attachedReports: [], status: "done", failureReason: null, resumedBy: 42 },
+			],
 		}),
 	);
 	const legacyPlan = planStoreL.loadPlan(legacyId);
@@ -5264,7 +6042,9 @@ section("Outlook map matcher tiers");
 	);
 	check(
 		"outlook-map-real-stopword-list",
-		entryOf(real, "t8").outlook === "Doc-only guidance: anchor drift, appendix placement, CHANGELOG rollup" && entryOf(real, "t8").via === "title" && entryOf(real, "t8").nearest === true,
+		entryOf(real, "t8").outlook === "Doc-only guidance: anchor drift, appendix placement, CHANGELOG rollup" &&
+			entryOf(real, "t8").via === "title" &&
+			entryOf(real, "t8").nearest === true,
 		JSON.stringify(entryOf(real, "t8")),
 	);
 	check(
@@ -5284,10 +6064,21 @@ section("Outlook map matcher tiers");
 	// (2) GUARD — an unrelated pair stays `—`, and the item stays unconsumed. This is the new failure
 	// mode: a fuzzy tier that matches anything is worse than the strict matcher it replaces.
 	const far = mapOf(["Overlay surfacing: landed diffstat + standing rules"], [["t1", "Scout report digest and report path"]]);
-	check("outlook-map-unrelated-dash", entryOf(far, "t1").outlook === null && entryOf(far, "t1").via === null && far.unconsumed.length === 1 && far.unconsumed[0] === "Overlay surfacing: landed diffstat + standing rules", `${JSON.stringify(entryOf(far, "t1"))} | ${JSON.stringify(far.unconsumed)}`);
+	check(
+		"outlook-map-unrelated-dash",
+		entryOf(far, "t1").outlook === null &&
+			entryOf(far, "t1").via === null &&
+			far.unconsumed.length === 1 &&
+			far.unconsumed[0] === "Overlay surfacing: landed diffstat + standing rules",
+		`${JSON.stringify(entryOf(far, "t1"))} | ${JSON.stringify(far.unconsumed)}`,
+	);
 	// and the rendering says so in both forms
 	const farLines = ps.outlookTaskMapLines(P(["Overlay surfacing: landed diffstat + standing rules"], [["t1", "Scout report digest and report path"]]), "");
-	check("outlook-map-unrelated-renders", farLines.some((l) => l.startsWith("t1 —")) && farLines.some((l) => l === "— Overlay surfacing: landed diffstat + standing rules (no task yet)"), farLines.join(" | "));
+	check(
+		"outlook-map-unrelated-renders",
+		farLines.some((l) => l.startsWith("t1 —")) && farLines.some((l) => l === "— Overlay surfacing: landed diffstat + standing rules (no task yet)"),
+		farLines.join(" | "),
+	);
 	// one shared domain word is not a mapping
 	const oneWord = mapOf(["Verify the plan"], [["t1", "Plan artifacts directory"]]);
 	check("outlook-map-one-shared-word-not-a-match", entryOf(oneWord, "t1").outlook === null, JSON.stringify(entryOf(oneWord, "t1")));
@@ -5295,7 +6086,11 @@ section("Outlook map matcher tiers");
 	// (3) an exact match must beat a fuzzier competitor for the SAME task: the strict item is listed
 	// second, so a first-come fuzzy pick would take the wrong one.
 	const exactWins = mapOf(["Gate drift classification + re-arm notification", "Gate drift-classification feasibility map"], [["t1", "Gate drift-classification feasibility map"]]);
-	check("outlook-map-exact-beats-fuzzy", entryOf(exactWins, "t1").outlook === "Gate drift-classification feasibility map" && entryOf(exactWins, "t1").via === "exact", JSON.stringify(entryOf(exactWins, "t1")));
+	check(
+		"outlook-map-exact-beats-fuzzy",
+		entryOf(exactWins, "t1").outlook === "Gate drift-classification feasibility map" && entryOf(exactWins, "t1").via === "exact",
+		JSON.stringify(entryOf(exactWins, "t1")),
+	);
 
 	// (4) MISSION tier — the signal the protocol actually creates: the conductor is told to reuse/adapt
 	// the pre-drafted mission, so a task whose title was re-invented outright still links by mission.
@@ -5304,19 +6099,40 @@ section("Outlook map matcher tiers");
 	const adapted =
 		"Classify review-gate doc drift before blocking. reviewDriftCheck in review.ts returns a bare boolean today; make it name the cause (edited doc, unreadable doc, no doc) and have the dispatch block message print the class. Add one test per class and finish with npm run check green.";
 	const mTier = mapOf([{ title: "Completely different editorial heading", mission: drafted }], [["t1", "Feasibility map for the gate drift change", adapted]]);
-	check("outlook-map-mission-tier", entryOf(mTier, "t1").outlook === "Completely different editorial heading" && entryOf(mTier, "t1").via === "mission" && entryOf(mTier, "t1").nearest === true, JSON.stringify(entryOf(mTier, "t1")));
+	check(
+		"outlook-map-mission-tier",
+		entryOf(mTier, "t1").outlook === "Completely different editorial heading" && entryOf(mTier, "t1").via === "mission" && entryOf(mTier, "t1").nearest === true,
+		JSON.stringify(entryOf(mTier, "t1")),
+	);
 	// thin mission text ("verify, do not fix") overlaps everything and proves nothing → no mission link
-	const thin = mapOf([{ title: "Overlay surfacing: landed diffstat + standing rules", mission: "verify, do not fix" }], [["t1", "Scout report digest and report path", "verify, do not fix"],]);
+	const thin = mapOf(
+		[{ title: "Overlay surfacing: landed diffstat + standing rules", mission: "verify, do not fix" }],
+		[["t1", "Scout report digest and report path", "verify, do not fix"]],
+	);
 	check("outlook-map-thin-mission-no-link", entryOf(thin, "t1").outlook === null, JSON.stringify(entryOf(thin, "t1")));
 
 	// (5) NON-EXCLUSIVE by design: a resume chain legitimately maps two tasks to one item, so both
 	// rows name the same outlook item and it is NOT listed as unconsumed.
-	const chain = mapOf(["Resume back-link and the outlook→task map"], [["t2", "Resume back-link and outlook→task map"], ["t3", "Resume back-link and outlook→task map (redo)"]]);
-	check("outlook-map-resume-chain-shares-item", entryOf(chain, "t2").outlook === entryOf(chain, "t3").outlook && chain.unconsumed.length === 0, `${JSON.stringify(chain.tasks)} | ${JSON.stringify(chain.unconsumed)}`);
+	const chain = mapOf(
+		["Resume back-link and the outlook→task map"],
+		[
+			["t2", "Resume back-link and outlook→task map"],
+			["t3", "Resume back-link and outlook→task map (redo)"],
+		],
+	);
+	check(
+		"outlook-map-resume-chain-shares-item",
+		entryOf(chain, "t2").outlook === entryOf(chain, "t3").outlook && chain.unconsumed.length === 0,
+		`${JSON.stringify(chain.tasks)} | ${JSON.stringify(chain.unconsumed)}`,
+	);
 
 	// (6) back-compat: a string outlook item and an OutlookItem with no mission behave identically
 	const strItem = mapOf(["Plan artifacts directory"], [["t1", "Plan artifacts directory"]]);
-	check("outlook-map-string-outlook-item", entryOf(strItem, "t1").outlook === "Plan artifacts directory" && entryOf(strItem, "t1").via === "exact", JSON.stringify(entryOf(strItem, "t1")));
+	check(
+		"outlook-map-string-outlook-item",
+		entryOf(strItem, "t1").outlook === "Plan artifacts directory" && entryOf(strItem, "t1").via === "exact",
+		JSON.stringify(entryOf(strItem, "t1")),
+	);
 }
 
 // ---------------------------------------------------------------- standing rules (Plan.notes / set_plan_notes)
@@ -5362,7 +6178,9 @@ section("standing-rules");
 		});
 		check(
 			"standing-rules-block-above-mission",
-			withRules.includes("STANDING RULES") && withRules.indexOf("STANDING RULES") < withRules.indexOf("MISSION") && withRules.indexOf("STANDING RULES") > withRules.indexOf("Task t1: T"),
+			withRules.includes("STANDING RULES") &&
+				withRules.indexOf("STANDING RULES") < withRules.indexOf("MISSION") &&
+				withRules.indexOf("STANDING RULES") > withRules.indexOf("Task t1: T"),
 			withRules.split("\n").slice(0, 4).join(" | ").slice(0, 160),
 		);
 		check(
@@ -5371,7 +6189,11 @@ section("standing-rules");
 			withRules.split("\n")[2] ?? "(no label line)",
 		);
 		check("standing-rules-content-present", withRules.includes("Locate by TEXT.\nKill what you spawn."), "");
-		check("standing-rules-absent-when-unset", !plain.includes("STANDING RULES") && plain === promptsN.buildMissionPrompt({ taskId: "t1", title: "T", mission: "do the thing", standingRules: "   " }), "unset/blank → an unchanged mission");
+		check(
+			"standing-rules-absent-when-unset",
+			!plain.includes("STANDING RULES") && plain === promptsN.buildMissionPrompt({ taskId: "t1", title: "T", mission: "do the thing", standingRules: "   " }),
+			"unset/blank → an unchanged mission",
+		);
 		const bigRules = `${"rule one\n".repeat(400)}\nfinal rule survives\n`;
 		const cappedRules = promptsN.buildMissionPrompt({ taskId: "t1", title: "T", mission: "m", standingRules: bigRules });
 		const rulesSlice = cappedRules.slice(cappedRules.indexOf("STANDING RULES"), cappedRules.indexOf("MISSION"));
@@ -5394,7 +6216,13 @@ section("standing-rules");
 			noPlanErr?.message ?? "(no error thrown)",
 		);
 
-		const nStart = await tools.start_plan.execute("tn1", { goal: "Standing rules drill", outlook: [{ title: "Ruled" }, { title: "Scout" }] }, new AbortController().signal, () => {}, nCtx);
+		const nStart = await tools.start_plan.execute(
+			"tn1",
+			{ goal: "Standing rules drill", outlook: [{ title: "Ruled" }, { title: "Scout" }] },
+			new AbortController().signal,
+			() => {},
+			nCtx,
+		);
 		const nId = nStart.details.planId;
 		const nNotes = () => readPlan(nId).notes;
 
@@ -5402,7 +6230,8 @@ section("standing-rules");
 		const nSet = await tools.set_plan_notes.execute("tn2", { notes: "Locate by surrounding TEXT, never by line number." }, new AbortController().signal, () => {}, nCtx);
 		check(
 			"standing-rules-replace-result-bytes-and-echo",
-			nSet.content[0].text.includes(`replaced (${Buffer.byteLength("Locate by surrounding TEXT, never by line number.", "utf8")} bytes)`) && nSet.content[0].text.includes("Locate by surrounding TEXT"),
+			nSet.content[0].text.includes(`replaced (${Buffer.byteLength("Locate by surrounding TEXT, never by line number.", "utf8")} bytes)`) &&
+				nSet.content[0].text.includes("Locate by surrounding TEXT"),
 			nSet.content[0].text.split("\n")[0],
 		);
 		check("standing-rules-replace-persisted", nNotes() === "Locate by surrounding TEXT, never by line number.", String(nNotes()));
@@ -5410,10 +6239,17 @@ section("standing-rules");
 		// ---- append: joins, and re-setting an identical rule does NOT stack
 		await tools.set_plan_notes.execute("tn3", { notes: "Locate by surrounding TEXT, never by line number.", mode: "append" }, new AbortController().signal, () => {}, nCtx);
 		check("standing-rules-append-dedups-identical", nNotes() === "Locate by surrounding TEXT, never by line number.", JSON.stringify(nNotes()));
-		const nApp = await tools.set_plan_notes.execute("tn4", { notes: "Before reporting, kill what you spawned and prove it with pgrep.", mode: "append" }, new AbortController().signal, () => {}, nCtx);
+		const nApp = await tools.set_plan_notes.execute(
+			"tn4",
+			{ notes: "Before reporting, kill what you spawned and prove it with pgrep.", mode: "append" },
+			new AbortController().signal,
+			() => {},
+			nCtx,
+		);
 		check(
 			"standing-rules-append-joins-with-blank-line",
-			nNotes() === "Locate by surrounding TEXT, never by line number.\n\nBefore reporting, kill what you spawned and prove it with pgrep." && nApp.content[0].text.includes("appended"),
+			nNotes() === "Locate by surrounding TEXT, never by line number.\n\nBefore reporting, kill what you spawned and prove it with pgrep." &&
+				nApp.content[0].text.includes("appended"),
 			JSON.stringify(nNotes()),
 		);
 
@@ -5436,12 +6272,20 @@ section("standing-rules");
 		const nWarn = await tools.set_plan_notes.execute("tn6", { notes: "r\n".repeat(1400) }, new AbortController().signal, () => {}, nCtx);
 		check(
 			"standing-rules-over-injection-cap-warns",
-			nWarn.content[0].text.includes(String(promptsN.STANDING_RULES_INJECT_MAX_BYTES)) && Buffer.byteLength(nNotes(), "utf8") > promptsN.STANDING_RULES_INJECT_MAX_BYTES && Buffer.byteLength(nNotes(), "utf8") <= 2 * promptsN.STANDING_RULES_INJECT_MAX_BYTES,
+			nWarn.content[0].text.includes(String(promptsN.STANDING_RULES_INJECT_MAX_BYTES)) &&
+				Buffer.byteLength(nNotes(), "utf8") > promptsN.STANDING_RULES_INJECT_MAX_BYTES &&
+				Buffer.byteLength(nNotes(), "utf8") <= 2 * promptsN.STANDING_RULES_INJECT_MAX_BYTES,
 			nWarn.content[0].text.split("\n")[0],
 		);
 
 		// ---- THE point: a task dispatched AFTER the write carries the block above its MISSION
-		await tools.set_plan_notes.execute("tn7", { notes: "Locate by surrounding TEXT, never by line number.\nBefore reporting, kill what you spawned and prove it with pgrep." }, new AbortController().signal, () => {}, nCtx);
+		await tools.set_plan_notes.execute(
+			"tn7",
+			{ notes: "Locate by surrounding TEXT, never by line number.\nBefore reporting, kill what you spawned and prove it with pgrep." },
+			new AbortController().signal,
+			() => {},
+			nCtx,
+		);
 		workerModN.runWorker = async (opts) => {
 			capturedN = opts.missionPrompt ?? "";
 			return okN("did it under the rules");
@@ -5449,11 +6293,17 @@ section("standing-rules");
 		await tools.dispatch_task.execute("tn8", { mission: "Apply the rename across the docs", title: "Ruled" }, new AbortController().signal, () => {}, nCtx);
 		check(
 			"standing-rules-dispatched-mission-carries-block-above-mission",
-			capturedN.includes("STANDING RULES") && capturedN.indexOf("STANDING RULES") < capturedN.indexOf("MISSION") && capturedN.includes("kill what you spawned and prove it with pgrep"),
+			capturedN.includes("STANDING RULES") &&
+				capturedN.indexOf("STANDING RULES") < capturedN.indexOf("MISSION") &&
+				capturedN.includes("kill what you spawned and prove it with pgrep"),
 			capturedN.split("\n").slice(0, 5).join(" | ").slice(0, 200),
 		);
 		// the rules are plan-lifetime, not task text: the mission itself is intact below them
-		check("standing-rules-mission-text-intact", capturedN.includes("Apply the rename across the docs") && !capturedN.includes("STANDING RULES", capturedN.indexOf("MISSION")), capturedN.split("\nMISSION")[1]?.slice(0, 40) ?? "(no mission block)");
+		check(
+			"standing-rules-mission-text-intact",
+			capturedN.includes("Apply the rename across the docs") && !capturedN.includes("STANDING RULES", capturedN.indexOf("MISSION")),
+			capturedN.split("\nMISSION")[1]?.slice(0, 40) ?? "(no mission block)",
+		);
 
 		// ---- scout under an active plan inherits them (same rule as the artifact-dir copy)
 		workerModN.runWorker = async (opts) => {
@@ -5481,7 +6331,10 @@ section("standing-rules");
 		const nFinal = planStoreN.buildFinalReport(planStoreN.loadPlan(nId), "notes drill");
 		check(
 			"standing-rules-final-report-section-after-summary",
-			nFinal.includes("## Standing rules") && nFinal.indexOf("## Standing rules") > nFinal.indexOf("## Summary") && nFinal.indexOf("## Standing rules") < nFinal.indexOf("## Tasks") && nFinal.includes("kill what you spawned"),
+			nFinal.includes("## Standing rules") &&
+				nFinal.indexOf("## Standing rules") > nFinal.indexOf("## Summary") &&
+				nFinal.indexOf("## Standing rules") < nFinal.indexOf("## Tasks") &&
+				nFinal.includes("kill what you spawned"),
 			nFinal.split("## Standing rules")[1]?.split("\n").slice(1, 4).join(" | ").slice(0, 140),
 		);
 
@@ -5516,12 +6369,26 @@ section("standing-rules");
 		fs.mkdirSync(path.join(legacyDirN, "tasks"), { recursive: true });
 		fs.writeFileSync(
 			`${legacyDirN}/plan.json`,
-			JSON.stringify({ id: legacyN, version: 3, goal: "pre-notes plan", repo: nRepo, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), status: "active", outlook: [], tasks: [{ id: "t1", title: "Old", mission: "m", attachedReports: [], status: "done", failureReason: null }] }),
+			JSON.stringify({
+				id: legacyN,
+				version: 3,
+				goal: "pre-notes plan",
+				repo: nRepo,
+				createdAt: new Date(0).toISOString(),
+				updatedAt: new Date(0).toISOString(),
+				status: "active",
+				outlook: [],
+				tasks: [{ id: "t1", title: "Old", mission: "m", attachedReports: [], status: "done", failureReason: null }],
+			}),
 		);
 		const legacyPlanN = planStoreN.loadPlan(legacyN);
 		check("legacy-plan-notes-absent", legacyPlanN !== null && legacyPlanN.notes === undefined, JSON.stringify(legacyPlanN?.notes));
 		const legacyFinalN = planStoreN.buildFinalReport(legacyPlanN, "legacy");
-		check("legacy-final-report-has-no-standing-rules", !legacyFinalN.includes("## Standing rules") && legacyFinalN.includes("## Tasks"), legacyFinalN.split("\n").slice(6, 9).join(" | ").slice(0, 120));
+		check(
+			"legacy-final-report-has-no-standing-rules",
+			!legacyFinalN.includes("## Standing rules") && legacyFinalN.includes("## Tasks"),
+			legacyFinalN.split("\n").slice(6, 9).join(" | ").slice(0, 120),
+		);
 		// a non-string (hand-torn) notes value is dropped, never injected
 		fs.writeFileSync(`${legacyDirN}/plan.json`, JSON.stringify({ ...legacyPlanN, notes: 42 }, null, 2));
 		check("malformed-notes-dropped", planStoreN.loadPlan(legacyN).notes === undefined, JSON.stringify(planStoreN.loadPlan(legacyN).notes));

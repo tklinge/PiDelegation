@@ -180,7 +180,9 @@ export function createWatchdog({ capMs, counters = true }) {
 	});
 	return {
 		state,
-		section: (name) => { state.section = name; },
+		section: (name) => {
+			state.section = name;
+		},
 		noteCheck: (name, cond) => {
 			state.lastCheck = name;
 			if (counters) {
@@ -200,9 +202,7 @@ export function createWatchdog({ capMs, counters = true }) {
  */
 export function createCheck(wd, { dashExtra = false, trimEnd = false } = {}) {
 	const check = (name, cond, extra = "") => {
-		let line = dashExtra
-			? `${cond ? "PASS" : "FAIL"} ${name}${extra ? ` — ${extra}` : ""}`
-			: `${cond ? "PASS" : "FAIL"} ${name} ${extra}`;
+		let line = dashExtra ? `${cond ? "PASS" : "FAIL"} ${name}${extra ? ` — ${extra}` : ""}` : `${cond ? "PASS" : "FAIL"} ${name} ${extra}`;
 		if (trimEnd) line = line.trimEnd();
 		console.log(line);
 		if (!cond) check.failures++;

@@ -272,9 +272,7 @@ export function planSummaryText(plan: Plan, liveRunning?: RunningInfo | null): s
 	const lines: string[] = [];
 	lines.push(
 		`Plan ${plan.id} — ${plan.status}` +
-		(plan.status === "superseded" && plan.supersededReason
-			? ` (↪ superseded — ${plan.supersededReason}${plan.supersededBy ? ` · successor: ${plan.supersededBy}` : ""})`
-			: ""),
+			(plan.status === "superseded" && plan.supersededReason ? ` (↪ superseded — ${plan.supersededReason}${plan.supersededBy ? ` · successor: ${plan.supersededBy}` : ""})` : ""),
 	);
 	lines.push(`goal: ${plan.goal}`);
 	lines.push(`repo: ${plan.repo}`);
@@ -328,7 +326,9 @@ export function dispatchRenderCall(args: unknown, theme: Theme) {
 	let text = paint(theme, "toolTitle", theme.bold ? theme.bold("dispatch_task") : "dispatch_task");
 	if (typeof a.title === "string") text += ` ${paint(theme, "muted", a.title.slice(0, 60))}`;
 	if (typeof a.profile === "string") text += ` ${paint(theme, "muted", a.profile)}`;
-	const mission = String(a.mission ?? "").replace(/\s+/g, " ").trim();
+	const mission = String(a.mission ?? "")
+		.replace(/\s+/g, " ")
+		.trim();
 	if (mission) {
 		text += "\n" + paint(theme, "dim", `  ${mission.slice(0, 80)}${mission.length > 80 ? "…" : ""}`);
 	}
@@ -405,22 +405,17 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 			const ctxWarn = ctxWarningTier(peak, live.budgetTokens);
 			const turnWarn = turnWarningTier(turnsUsed, live.turnsBudget);
 			const color = ctxWarn || turnWarn ? "warning" : "dim";
-			lines.push(
-				paint(theme, color, `  ctx ${ctxFill(peak, live.budgetTokens)} · turn ${turnFill(turnsUsed, live.turnsBudget)}`),
-			);
+			lines.push(paint(theme, color, `  ctx ${ctxFill(peak, live.budgetTokens)} · turn ${turnFill(turnsUsed, live.turnsBudget)}`));
 			return new Text(lines.join("\n"), 0, 0);
 		}
 		// fallback: plain tail from the content text
 		const r = (result ?? {}) as { content?: { type?: string; text?: string }[] };
-		const tail = Array.isArray(r.content)
-			? (r.content.find((c) => c?.type === "text")?.text ?? "").trim()
-			: "";
+		const tail = Array.isArray(r.content) ? (r.content.find((c) => c?.type === "text")?.text ?? "").trim() : "";
 		return new Text(paint(theme, "muted", `worker running${tail ? ` — ${tail.slice(-120)}` : "…"}`), 0, 0);
 	}
 	const d = (result as { details?: DispatchResultDetails })?.details;
 	if (!d) {
-		const text = ((result as { content?: { type?: string; text?: string }[] })?.content ?? [])
-			.find((c) => c?.type === "text")?.text ?? "";
+		const text = ((result as { content?: { type?: string; text?: string }[] })?.content ?? []).find((c) => c?.type === "text")?.text ?? "";
 		return new Text(text.slice(0, 2000), 0, 0);
 	}
 	// §9.3 result row: status icon, digest, changed-file count,
@@ -445,10 +440,9 @@ export function dispatchRenderResult(result: unknown, options: { expanded?: bool
 		text += "\n" + paint(theme, "error", `  ⚠ NO REPORT: cut off at the cap without a report — the digest is the interruption record, verify with git`);
 	}
 	// resolved model info appended when a profile was in play
-	const modelInfo = d.profile
-		? ` · ${d.profile} · ${d.thinking ? `thinking ${d.thinking}` : "no-thinking"}`
-		: "";
-	const stats = `turns ${d.turns ?? "?"}` +
+	const modelInfo = d.profile ? ` · ${d.profile} · ${d.thinking ? `thinking ${d.thinking}` : "no-thinking"}` : "";
+	const stats =
+		`turns ${d.turns ?? "?"}` +
 		(d.usage ? ` ${formatTokensK(d.usage.input)}↑ ${formatTokensK(d.usage.output)}↓ R${formatTokensK(d.usage.cacheRead)} W${formatTokensK(d.usage.cacheWrite)}` : "") +
 		` · ctx peak ${formatTokensK(d.peakContextTokens ?? 0)} · ${d.changedFiles?.length ?? 0} file(s)` +
 		// an empty list is only "no work" when the baseline was clean
@@ -591,7 +585,13 @@ export class PlanOverlayComponent {
 		// closing the overlay via done() must also stop the refresh timer
 		// (pi may not call dispose()); idempotent with dispose()
 		const done = opts.done;
-		this.opts = { ...opts, done: () => { this.dispose(); done(); } };
+		this.opts = {
+			...opts,
+			done: () => {
+				this.dispose();
+				done();
+			},
+		};
 		this.timer = setInterval(() => {
 			try {
 				this.opts.tui.requestRender();
@@ -913,7 +913,8 @@ export class PlanOverlayComponent {
 		const chunks: string[] = [];
 		let cur = "";
 		let curW = 0;
-		for (const ch of word) { // iterate by code point (keeps surrogate pairs whole)
+		for (const ch of word) {
+			// iterate by code point (keeps surrogate pairs whole)
 			const w = visibleWidth(ch);
 			if (cur && curW + w > max) {
 				chunks.push(cur);
@@ -930,7 +931,10 @@ export class PlanOverlayComponent {
 
 	/** first substantive digest line — prefers a `-`/`*` bullet, skips heading lines. */
 	private digestFirstBullet(digest: string | undefined): string {
-		const lines = (digest ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+		const lines = (digest ?? "")
+			.split("\n")
+			.map((l) => l.trim())
+			.filter(Boolean);
 		const bullet = lines.find((l) => /^[-*][ \t]/.test(l)) ?? lines.find((l) => !l.startsWith("#"));
 		return (bullet ?? "").replace(/^[-*][ \t]*/, "").trim();
 	}
@@ -1070,9 +1074,7 @@ export class PlanOverlayComponent {
 			const maxOutlook = 15;
 			for (let i = 0; i < Math.min(plan.outlook.length, maxOutlook); i++) {
 				const staleAs = stale.get(i);
-				const line = staleAs
-					? f("dim", `  ${i + 1}. ${renderOutlookItem(plan.outlook[i])}  ‹ran as ${staleAs}›`)
-					: f("muted", `  ${i + 1}. ${renderOutlookItem(plan.outlook[i])}`);
+				const line = staleAs ? f("dim", `  ${i + 1}. ${renderOutlookItem(plan.outlook[i])}  ‹ran as ${staleAs}›`) : f("muted", `  ${i + 1}. ${renderOutlookItem(plan.outlook[i])}`);
 				lines.push(line);
 			}
 			if (plan.outlook.length > maxOutlook) lines.push(f("dim", `  … ${plan.outlook.length - maxOutlook} more`));
@@ -1083,12 +1085,7 @@ export class PlanOverlayComponent {
 			lines.push(f("toolTitle", this.opts.theme.bold("RECOVERABLE PLANS ON DISK")));
 			for (const p of snap.recoverable.slice(0, 5)) {
 				const interrupted = p.tasks.filter((t) => t.status === "interrupted").length;
-				lines.push(
-					f(
-						"muted",
-						`  ${p.id} — ${p.goal} — ${p.tasks.length} task(s)${interrupted ? `, ${interrupted} interrupted` : ""} — ${p.repo}`,
-					),
-				);
+				lines.push(f("muted", `  ${p.id} — ${p.goal} — ${p.tasks.length} task(s)${interrupted ? `, ${interrupted} interrupted` : ""} — ${p.repo}`));
 			}
 		}
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
@@ -1114,9 +1111,9 @@ export class PlanOverlayComponent {
 		for (const ch of plain) {
 			const cw = visibleWidth(ch);
 			if (vw + cw > room - 1) break;
-				out += ch;
-				vw += cw;
-			}
+			out += ch;
+			vw += cw;
+		}
 		return out + "…";
 	}
 
@@ -1190,7 +1187,10 @@ export class PlanOverlayComponent {
 			const n = plan.notes.trim();
 			const [capped, removed] = capToBytes(n, EPIC_NOTES_MAX_BYTES);
 			lines.push(`STANDING RULES (plan-lifetime — carried into every later mission, above its MISSION; ${Buffer.byteLength(n, "utf8")} B on disk, set with set_plan_notes)`);
-			if (removed > 0) lines.push(`     — shown capped at ${EPIC_NOTES_MAX_BYTES} B; the engine's own injection cut is marked inside the text below (full text: plan_status / plan.json \`notes\`)`);
+			if (removed > 0)
+				lines.push(
+					`     — shown capped at ${EPIC_NOTES_MAX_BYTES} B; the engine's own injection cut is marked inside the text below (full text: plan_status / plan.json \`notes\`)`,
+				);
 			lines.push(...wrap(capped, "  | "));
 			lines.push("");
 		}
@@ -1227,7 +1227,9 @@ export class PlanOverlayComponent {
 				// whose words changed this task mid-flight (§7.5)
 				t.steerings?.length ? `steered ×${t.steerings.length} (${t.steerings.map((n) => `${n.source}@t${n.turnAtSend ?? "?"}`).join(", ")})` : null,
 				taskDurationLabel(t),
-			].filter(Boolean).join(" · ");
+			]
+				.filter(Boolean)
+				.join(" · ");
 			lines.push(`  ${taskStatusIcon(t.status)} ${t.id} ${t.title}${meta ? ` · ${meta}` : ""}`);
 			const firstBullet = this.digestFirstBullet(t.digest);
 			if (firstBullet) lines.push(...wrap(`digest: ${firstBullet}`, "     ").slice(0, 2));
@@ -1346,10 +1348,8 @@ export class PlanOverlayComponent {
 		const lines: string[] = [];
 		const running = snap.running;
 		const headerMain = `LIVE — ${running ? `${running.taskId} running ${formatDuration(Date.now() - new Date(running.startedAt).getTime())}` : "no task running"}`;
-		const headerCtx =
-			running?.peakContextTokens ? ` · ctx ${ctxFill(running.peakContextTokens, running.budgetTokens)}` : "";
-		const headerTurns =
-			running?.turns != null ? ` · ${turnFill(running.turns, running.turnsBudget)}` : "";
+		const headerCtx = running?.peakContextTokens ? ` · ctx ${ctxFill(running.peakContextTokens, running.budgetTokens)}` : "";
+		const headerTurns = running?.turns != null ? ` · ${turnFill(running.turns, running.turnsBudget)}` : "";
 		// The color lookups below need `running`; each segment is only non-empty
 		// when `running` is set, but state that explicitly instead of leaning on
 		// the string test to carry the invariant (both tiers are pure math).
@@ -1388,4 +1388,3 @@ export class PlanOverlayComponent {
 		return lines;
 	}
 }
-

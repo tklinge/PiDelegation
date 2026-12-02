@@ -107,7 +107,10 @@ export function transcriptLines(sessionPath: string, opts?: TranscriptOptions): 
 				lines.push(toolResultLine(m, maxResultChars));
 				break;
 			case "bashExecution": {
-				const cmd = String(m.command ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+				const cmd = String(m.command ?? "")
+					.replace(/\s+/g, " ")
+					.trim()
+					.slice(0, 120);
 				const exit = m.exitCode;
 				lines.push(`→ $ ${cmd}${typeof exit === "number" ? ` (exit ${exit})` : ""}`);
 				break;
