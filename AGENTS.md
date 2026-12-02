@@ -173,9 +173,17 @@ checks — an npm user installs pi plus the extension, nothing else.
   `npm run format` (`biome format`), chained into `npm run check`; fix with
   `npm run format:write`. The linter is unchanged: `recommended` + exactly one
   exception, `style.useTemplate: "off"`. Real churn of enabling, with pinned
-  biome 2.6.9: house style (tabs, 180) = extension `.ts` 691 lines,
-  `test/**/*.mjs` 2,861 — total 15 files, +2,277/−1,278; biome's default 80
-  cols would have churned 3,187 + 10,878 = 14,065. Verified before enabling,
+  biome 2.6.9, counted by `git diff --numstat` so the number is reproducible
+  and means what it says — **both sides count**, so a re-wrapped line counts
+  twice: 15 files, +2,277/−1,278, made of 9 extension `.ts` files at
+  +345/−348 and 6 `test/**/*.mjs` files at +1,932/−930. Reproduce it with
+  `git archive <pre-format-sha> | tar -x -C /tmp/x`, enable the formatter in
+  that copy, `git init && git add -A && git commit`, format again, and read
+  `git diff --numstat`. At biome's default 80 columns the same operation
+  churns 14,065 lines (extension 3,187, tests 10,878) — the width is part of
+  the decision, not a detail, because 180 is what keeps prompt template
+  literals and guard bodies from being re-flowed beyond recognition. Verified
+  before enabling,
   not assumed: the whole battery ran green over a formatted clone; no test
   reads extension source text and none asserts whitespace-sensitive prompt
   text, so source reflow cannot break a text-matching assertion; post-format
