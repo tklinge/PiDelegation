@@ -54,7 +54,10 @@ export const WORKER_REQUIREMENTS: string[] = [
 ];
 
 /**
- * Worker protocol, passed via --append-system-prompt (~15 lines, DESIGN.md §7.3).
+ * Worker protocol, passed via --append-system-prompt (24 lines with the default caps: the
+ * 6 shared requirement bullets, the budget/final-message lines, and the 14-line
+ * REPORT_FORMAT; DESIGN.md §7.3's "~15 lines" describes the older, shorter copy — the code
+ * here is authoritative, and the count moves only if REQUIREMENTS or REPORT_FORMAT changes).
  */
 export function workerProtocol(cfg: DelegationConfig): string {
 	return `You are a focused delegation worker with ONE narrow mission (stated in the user message).
@@ -197,6 +200,16 @@ ${REPORT_FORMAT}`);
 }
 
 /**
+ * Byte cap on the STANDING RULES block at INJECTION (middle-out, so the tail survives).
+ * ONE definition: `buildMissionPrompt` applies it, and `index.ts` (set_plan_notes warning,
+ * plan_status echo) references it so the reported cap cannot drift from the applied one.
+ * Its documented relative is the WRITE cap, `PLAN_NOTES_MAX_BYTES` (index.ts, 4096) —
+ * exactly 2× this, so notes that pass the write gate can still be cut at injection,
+ * by design (the write cap bounds the blob; this one protects the mission).
+ */
+export const STANDING_RULES_INJECT_MAX_BYTES = 2048;
+
+/**
  * Cap content to a byte budget: `[cappedText, removedBytes]`.
  *
  * Truncated output always carries an in-text marker, so an LLM reader can never
@@ -211,8 +224,12 @@ ${REPORT_FORMAT}`);
  * what a reader orients on) and the rest as the tail, cut the middle, and NAME
  * the section headings that fell in the cut so the reader knows what is missing.
  *
- * Everything is computed line-wise: a cut never splits a line (and therefore
- * never splits a multi-byte character either). The tail is computed first, since
+ * Everything in the main path is computed line-wise: a cut never splits a line (and therefore
+ * never splits a multi-byte character either). The character-sliced fallbacks are the stated
+ * exceptions: the head-only cut and the partial leading stretch slice by UTF-16 unit, so either
+ * can strand half a surrogate pair (a lone surrogate measures 3 bytes, which is what the
+ * byte-trim loop compares). The single-line branch IS code-point-walked and never splits one.
+ * The tail is computed first, since
  * it is the part being protected; if the final line alone is bigger than the
  * tail's slice, it is kept whole and the head takes what is left. Two
  * degradations, both honest: when the budget is too small for a head+tail cut at
@@ -223,16 +240,6 @@ ${REPORT_FORMAT}`);
  * price than losing the tail. A marker longer than its reserve degrades to the
  * short form rather than blowing the budget.
  */
-/**
- * Byte cap on the STANDING RULES block at INJECTION (middle-out, so the tail survives).
- * ONE definition: `buildMissionPrompt` applies it, and `index.ts` (set_plan_notes warning,
- * plan_status echo) references it so the reported cap cannot drift from the applied one.
- * Its documented relative is the WRITE cap, `PLAN_NOTES_MAX_BYTES` (index.ts, 4096) —
- * exactly 2× this, so notes that pass the write gate can still be cut at injection,
- * by design (the write cap bounds the blob; this one protects the mission).
- */
-export const STANDING_RULES_INJECT_MAX_BYTES = 2048;
-
 export function capToBytes(text: string, maxBytes: number): [string, number] {
 	const total = Buffer.byteLength(text, "utf8");
 	if (total <= maxBytes) return [text, 0];

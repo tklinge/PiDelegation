@@ -203,12 +203,6 @@ export function verifyTaskFilePath(planId: string, taskId: string, stored: strin
 	return resolved.startsWith(root + path.sep) ? resolved : null;
 }
 
-/** Read + parse a plan.json. Returns null when missing or malformed.
- * A passing file is minimum-shape normalized: torn/hand-torn field-level
- * holes (missing outlook, null/absent task fields, missing numerics, junk
- * array entries) are repaired so plan_status/complete_plan degrade gracefully
- * instead of throwing in result formatting. The id + tasks
- * validation is the hard gate; this is not a schema validator. */
 /** Defensively normalize the optional review-evidence block (malformed → dropped). */
 function parseReviewField(v: unknown): PlanReview | undefined {
 	if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
@@ -255,6 +249,14 @@ function parseLandedField(v: unknown): TaskLanded | undefined {
 	return out;
 }
 
+/**
+ * Read + parse a plan.json. Returns null when missing or malformed.
+ * A passing file is minimum-shape normalized: torn/hand-torn field-level
+ * holes (missing outlook, null/absent task fields, missing numerics, junk
+ * array entries) are repaired so plan_status/complete_plan degrade gracefully
+ * instead of throwing in result formatting. The id + tasks
+ * validation is the hard gate; this is not a schema validator.
+ */
 export function loadPlan(planId: string): Plan | null {
 	try {
 		const raw = fs.readFileSync(planJsonPath(planId), "utf8");

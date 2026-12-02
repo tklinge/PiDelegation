@@ -144,7 +144,8 @@ function getActivePlan(): Plan | null {
 }
 
 // shared live state for the /plan overlay (§9.2 live tail) + the widget.
-// The overlay re-reads this (and plan.json from disk) on a 1s-class interval.
+// The overlay re-reads this (and plan.json from disk) on its 500ms refresh (ui.ts
+// PlanOverlayComponent's timer); runWorker's own live telemetry is throttled to ~1s.
 const LIVE_TAIL_CAP = 400;
 const overlayState: {
 	running: RunningInfo | null;
@@ -331,8 +332,9 @@ export function resolveWorkerModel(
  * nothing else. The plan-dir copy (`~/.pi/plans/<id>/plan.md`) is a WORKER-FACING MIRROR,
  * never an approval source — it is re-synced only at start_plan/resubmit, so the old
  * fallback let approval bind bytes in a file no editor shows the human, and let drift
- * compare a stale copy instead of reporting "unreadable". Both readers (the gate's
- * `reviewDriftCheck` and `manualApproveReview`) resolve through here, so strictness here is
+ * compare a stale copy instead of reporting "unreadable".
+ * Every reader (the gate's `reviewDriftCheck`, `manualApproveReview` and `resubmitReview`, all
+ * via `readReviewDoc`) resolves through here, so strictness here is
  * the review gate's one-path rule: a missing repo doc reads as unreadable — approval is refused,
  * `plan_status` says NOT READABLE, dispatch re-arms. Approval evidence hashes THIS doc;
  * post-approval edits must be visible to `resubmit`/`show`/dispatch re-verification.
@@ -768,8 +770,8 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 		// Graceful-finish rule: a stop at the HARD context ceiling is
 		// still a success when the worker delivered a valid final report.
 		// "Valid" := result.finalText is non-empty after trimming — equivalently,
-		// extracted.report is NOT the "(no final text)" fallback (extractReport
-		// never returns empty; worker.ts:530-532).
+		// extracted.report is NOT the "(no final text)" fallback (extractReport caps
+		// `text || "(no final text)"`, so it never returns an empty report).
 		const overBudgetStop = result.failureReason === "context_budget_exceeded";
 		const overTurnsStop = result.failureReason === "max_turns";
 		// A hard-cap stop whose worker never wrote the report format: the last
@@ -909,6 +911,10 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
 	}
 }
 
+// Cap on the covered-paths list `cumulative.stat.txt` writes when the diff was capped (the
+// diff itself is capped separately, by cfg.cumulativeDiffCapBytes).
+const CUMULATIVE_COVERED_LIST_CAP = 200;
+
 /**
  * Write the plan's cumulative delta artifacts: after every task,
  * `~/.pi/plans/<id>/cumulative.diff` (working tree vs the plan's baseline sha) plus
@@ -926,8 +932,6 @@ async function executeTask(opts: ExecuteTaskOptions): Promise<{ task: Task; exit
  * must be able to tell WHICH files the elision ate, or a half-delta artifact reads as
  * complete.
  */
-const CUMULATIVE_COVERED_LIST_CAP = 200;
-
 export function writeCumulativeArtifacts(plan: Plan, task: Task, cfg: DelegationConfig): string | null {
 	if (!cfg.gitRecord) return null;
 	const base = plan.tasks.find((t) => t.preSha)?.preSha ?? task.preSha;
@@ -1103,7 +1107,6 @@ function profileEchoBlock(plan: Plan): string {
 	return table ? `${table}\n` : "";
 }
 
-/** Full tool result text for a finished dispatch (what the conductor LLM reads). */
 /**
  * The one-line record of mid-task steering that heads a task's report.md (§7.5).
  *
@@ -1127,6 +1130,7 @@ function steeringHeader(notes: SteerNote[]): string {
 	);
 }
 
+/** Full tool result text for a finished dispatch (what the conductor LLM reads). */
 function formatDispatchResult(plan: Plan, t: Task): string {
 	const icon = t.status === "done" ? "✓" : t.status === "cancelled" ? "↷" : "✗";
 	const lines: string[] = [];

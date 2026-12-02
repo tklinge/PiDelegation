@@ -66,7 +66,11 @@ function validBudget(b?: number): b is number {
 	return typeof b === "number" && Number.isFinite(b) && b > 0;
 }
 
-/** 8-char context fill bar: `▓`/`░`, filled cells = round(usage/budget * 8) clamped to [0,8]. */
+/** 8-char context fill bar: `▓`/`░`, filled cells = round(usage/budget * 8) clamped to [0,8].
+ * The clamp covers finite ratios only: `ctxBar(0, 0)` returns "" (0/0 → NaN, and `"▓".repeat(NaN)`
+ * is 0 cells), while a non-zero usage over a 0 budget fills the bar (Infinity clamps to 8).
+ * Callers never feed it a bad denominator: `ctxFill`/`ctxPct` guard on `validBudget` and print a
+ * bare count instead. */
 export function ctxBar(usage: number, budget: number): string {
 	const cells = Math.max(0, Math.min(8, Math.round((usage / budget) * 8)));
 	return "▓".repeat(cells) + "░".repeat(8 - cells);
@@ -91,7 +95,9 @@ export function ctxWarningTier(usage: number, budget?: number): boolean {
 	return validBudget(budget) && usage / budget >= 0.75;
 }
 
-/** 8-cell turns fill bar: `▓`/`░`, filled cells = round(used/budget * 8) clamped to [0,8]. */
+/** 8-cell turns fill bar: `▓`/`░`, filled cells = round(used/budget * 8) clamped to [0,8].
+ * Same degenerate case as `ctxBar`: `turnBar(0, 0)` returns "" (NaN → `repeat` 0 cells); the
+ * `turnFill`/`turnPct` callers guard on `validBudget` first. */
 export function turnBar(used: number, budget: number): string {
 	const cells = Math.max(0, Math.min(8, Math.round((used / budget) * 8)));
 	return "▓".repeat(cells) + "░".repeat(8 - cells);
@@ -226,9 +232,10 @@ export function notifyUser(ctx: UiCtx, text: string, level: "info" | "warning" |
 const normalizeTitle = (s: string): string => s.toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
- * the ONE compact renderer for outlook items (used by the outlook pane,
- * planSummaryText, staleOutlookMarkers, plan_status and start_plan/set_outlook
- * results). Bare strings render exactly as before (no brackets); objects render
+ * the ONE compact renderer for outlook items (used by the overlay's outlook pane and its `p`
+ * Epic view, planSummaryText, plan_status and start_plan/set_outlook
+ * results — `staleOutlookMarkers` matches on the raw title and does NOT render through here).
+ * Bare strings render exactly as before (no brackets); objects render
  * `[profile] title` — brackets only when a profile is set.
  */
 export function renderOutlookItem(item: string | OutlookItem): string {
@@ -508,7 +515,9 @@ type OverlayView = "main" | "report" | "live" | "mission" | "plan" | "goal";
  *   goal   — read-only pager over the full (wrapped, never truncated) goal (`g`)
  *
  * Keys (main): ↑/↓ or j/k select · r report · m mission · l live · p plan ·
- *              g goal · f feedback · esc/ctrl-c close.
+ *              g goal · a approve (double-press; only while a review is pending) ·
+ *              esc/q/ctrl-c close. There is no `f` key: the framed feedback input it
+ *              once documented was removed, and `a` (review approval) took its place.
  * Keys (report/plan/goal/mission pagers): ↑/↓ scroll · pgup/pgdn page ·
  *              home/end (also ctrl-a/ctrl-e) · esc/ctrl-c back (esc/ctrl-c in
  *              main closes). ctrl-c in a sub-view returns to main.
@@ -566,7 +575,7 @@ export class PlanOverlayComponent {
 	private liveCache: { path: string; size: number; lines: string[]; wrapped: Map<number, string[]> } | null = null; // size- AND width-cached transcript
 	/** Live view: show raw `◆ ` thinking lines (default) instead of collapsed markers. Toggled by `t`; the footer hint renders it lowercase like the other single-key hints (single keys arrive lowercased, so shift-T works too). */
 	private showThinking = true;
-	// framed feedback input (f) + mission view (m)
+	// mission view (m) — read-only pager over the selected task's mission text
 	private missionText = ""; // raw mission text; wrapped at render time
 	private missionOffset = 0;
 	private missionTitle = "";
@@ -607,7 +616,10 @@ export class PlanOverlayComponent {
 	}
 
 	invalidate(): void {
-		/* nothing cached — render() rebuilds from the snapshot every time */
+		/* render() rebuilds the visible body from the snapshot every time. The state that
+		 * does persist across renders is self-invalidating or re-read on entry (the live
+		 * transcript cache keys on the session file's size; report/mission text is read when
+		 * its view is opened), so there is nothing for a caller to force here. */
 	}
 
 	handleInput(data: string): void {
@@ -1279,7 +1291,6 @@ export class PlanOverlayComponent {
 	// -- live view (transcript-backed, less-like, stick-to-tail) -------------
 
 	/**
-		/**
 	 * Wrapped, ready-to-print body of the live view: the transcript (size-cached
 	 * parse + per-width wrapped cache) or the liveLines fallback, with the
 	 * in-flight partial line appended last. Wrapping the full transcript is the

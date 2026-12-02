@@ -241,7 +241,11 @@ export interface Plan {
 	status: PlanStatus;
 	/** Pre-execution review evidence; absent on legacy plans → unrestricted. */
 	review?: PlanReview;
-	/** Tier-2 successor plan id (set when this plan is superseded). */
+	/**
+	 * Tier-2 successor: the repo-relative PATH of the revised plan doc the successor starts
+	 * from (set when this plan is superseded) — it is `complete_plan`'s `successorPlanFile`,
+	 * stored verbatim by `supersedePlan`, NOT a plan id. Rendered as "successor: <path>".
+	 */
 	supersededBy?: string;
 	/** Why the pathway failed (set when this plan is superseded; DESIGN.md §5.5). */
 	supersededReason?: string;

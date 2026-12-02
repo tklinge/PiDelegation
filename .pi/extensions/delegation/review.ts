@@ -322,7 +322,8 @@ function docSections(lines: string[]): { order: string[]; bodies: Map<string, st
 }
 
 /** Bounded line-count diff: trim the common prefix/suffix, then LCS over what is left
- * (two-row DP, so O(rows) memory). If the middle is bigger than the cell cap the whole
+ * (two-row DP over the `b` side, so memory is O(columns) = O(mb.length), not the table's
+ * O(rows × columns)). If the middle is bigger than the cell cap the whole
  * middle counts as rewritten — a bounded, still-deterministic answer; docs of record are
  * a few KB, so the cap is a guard rail, not a path anything takes. */
 const LCS_CELL_CAP = 4_000_000;

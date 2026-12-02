@@ -42,7 +42,9 @@ function isPiEntryScript(script: string): boolean {
  * harness or an SDK embedder it is some unrelated script, and spawning it as the
  * worker re-runs that script instead of pi — `test/tools.test.mjs` fork-bombed
  * itself exactly that way (worker → test suite → worker → …). Anything not
- * identifiable as pi falls back to `pi` on PATH.
+ * identifiable as pi falls back to `pi` on PATH — except under a host that is neither
+ * node nor bun, where the current interpreter is re-run with the same args (they are pi's
+ * args, so nothing foreign is spliced in).
  */
 export function getPiInvocation(args: string[]): { command: string; args: string[] } {
 	const currentScript = process.argv[1];
@@ -336,8 +338,9 @@ class RpcTransport implements WorkerTransport {
 	abort(opts: { graceMs?: number; sendAbortCommand?: boolean } = {}): void {
 		const proc = this.proc;
 		// killTimer set ⇒ a ladder is already armed: a second abort adds nothing
-		// (and must not schedule a second ladder); if the run has since settled,
-		// the armed ladder's own `kill if alive` checks make it a no-op.
+		// (and must not schedule a second ladder); if the run has since settled, the armed
+		// ladder still fires and `proc.kill` on a dead child is a no-op (Node returns false;
+		// a throwing ESRCH is caught inside scheduleKillLadder).
 		if (!proc || this.killTimer) return;
 		// 1) graceful: rpc.md "abort" — let the worker finish its final output and
 		// emit agent_settled (settle() resolves the run). OPT OUT for a handoff
@@ -501,7 +504,8 @@ export function summarizeToolCall(toolName: string, args: unknown): string {
 	}
 }
 
-/** Stable signature for loop detection: toolName + args with sorted keys. */
+/** Stable JSON rendering with object keys sorted (arrays keep order) — the args half of
+ * `callSignature`, which adds the tool name. */
 function stableStringify(value: unknown): string {
 	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
 	if (value && typeof value === "object") {
@@ -945,7 +949,9 @@ export function extractReport(finalText: string, cfg: DelegationConfig): Extract
 
 // ---------------------------------------------------------------- process liveness
 
-/** True when a process with this pid exists and is signalable (Linux). Never throws. */
+/** True when a process with this pid exists. EPERM counts as alive (the process is real, just
+ * not ours to signal — the caller's kill then fails and is swallowed); only ESRCH and friends
+ * mean "gone". Never throws. */
 export function isPidAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
@@ -1019,8 +1025,10 @@ export function syncSleepMs(ms: number): void {
 
 /**
  * Best-effort kill ladder: SIGTERM → wait up to ~5s (polling liveness every
- * ~250ms) → SIGKILL if still alive. Returns true if it attempted a kill,
- * false if the pid was already gone (ESRCH on the first SIGTERM). Never throws.
+ * ~250ms) → SIGKILL if still alive. Returns false only when the first SIGTERM could not
+ * reach the process at all (ESRCH — already gone — or EPERM, which must not enter the
+ * polling loop); every other path returns true, including "SIGTERM landed, SIGKILL followed".
+ * Never throws.
  */
 export function killProcessLadder(pid: number): boolean {
 	try {
