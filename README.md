@@ -246,8 +246,8 @@ and what we deliberately do *not* treat as one, is in
 
 - **pi** (`@earendil-works/pi-coding-agent`) — **no version pin**; pi releases
   too often for a pin to be anything but a recurring false alarm. What has
-  actually been run: the battery below (typecheck, lint, the five suites, the
-  load check) — always against the **installed** pi, the one whose types
+  actually been run: the battery below (typecheck, lint, format, the five
+  suites, the load check) — always against the **installed** pi, the one whose types
   `npm run typecheck` links. Which pi that was is recorded by the run itself
   (the tools suite prints the version), so keep that output as the evidence
   rather than pinning a number here. The crash drills need a live model server and are
@@ -268,12 +268,13 @@ and what we deliberately do *not* treat as one, is in
 ## Tests
 
 Two commands cover everything: `npm test` runs the five no-LLM suites in
-order, and `npm run check` is the full battery — typecheck → lint → the five
-suites → the load check. That one command is what you run after a pi upgrade.
+order, and `npm run check` is the full battery — typecheck → lint → format →
+the five suites → the load check. That one command is what you run after a pi
+upgrade.
 
 ```bash
 npm test        # guards, tools, review, transcript, overlay (~25s)
-npm run check   # typecheck + lint + the five suites + the load check
+npm run check   # typecheck + lint + format + the five suites + the load check
 ```
 
 The suites are plain node scripts that load the extension TS via pi's bundled
@@ -316,10 +317,12 @@ Both self-preflight in ≤30s when the server is down and are single-instance:
   copies instead of installing our own is the point: the types being checked
   are the ones the running pi ships, which is what keeps the no-pin policy
   honest.
-- `npm run lint` is Biome in **lint-only** mode; the formatter is off by
-  decision, because adopting one churns ~8.3k of the repo's ~6.5k lines and
-  would turn every later diff into a style diff. House style (tabs, double
-  quotes, long lines) is enforced in review, not by a tool.
+- `npm run lint` is Biome lint; `npm run format` is Biome format (enabled by
+  decision, house settings: tabs, 180 cols — the churn was 15 files,
+  +2,277/−1,278, versus 14,065 lines at Biome's default 80). Both are in
+  `npm run check`; fix formatting yourself with `npm run format:write`.
+  House style (tabs, double
+  quotes, long lines) is what the formatter now enforces.
 - DevDependencies are pinned **exact** (`typescript` 5.9.3,
   `@biomejs/biome` 2.6.9) so a silent minor bump cannot show up as someone
   else's new findings; `package-lock.json` is committed for `npm ci`.
@@ -332,8 +335,10 @@ Both self-preflight in ≤30s when the server is down and are single-instance:
 ## Contributing
 
 Run `npm run check` before sending anything; it is the whole gate and it is
-fast. There is no formatter — match the surrounding file (tabs, double
-quotes, wrapped markdown prose) rather than re-flowing it. Test conventions
+fast. Formatting is a tool call, not a style debate — run
+`npm run format:write` (tabs, double quotes, 180 cols are what it enforces;
+wrapped markdown prose is outside its scope — match the surrounding file
+rather than re-flowing it). Test conventions
 and the operational gotchas live in [`AGENTS.md`](./AGENTS.md); the suites are
 the compatibility harness, so a change to worker/transport behavior is only
 done when they are green, and behavior that cannot be covered without a model

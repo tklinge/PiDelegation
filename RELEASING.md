@@ -71,7 +71,7 @@ works offline against the registry only.
 
 ```bash
 npm ci          # expect: "added 2 packages" (typescript, @biomejs/biome — both pinned EXACT in package.json)
-npm run check   # runs, in order: typecheck → lint → test (5 suites) → test:load
+npm run check   # runs, in order: typecheck → lint → format → test (5 suites) → test:load
 ```
 
 `npm run check` chains with `&&` — it stops at the first failure. Expect
@@ -82,6 +82,8 @@ these landmarks (in this order):
 [typecheck] OK — no type errors
 > biome lint
 Checked 17 files in NNms. No fixes applied.          ← exit 0, zero diagnostics
+> biome format
+Checked 17 files in NNms. No fixes applied.          ← exit 0, tree already formatted
 ALL GUARD TESTS PASSED
 ALL TOOLS TESTS PASSED
 ALL REVIEW FOUNDATION TESTS PASSED

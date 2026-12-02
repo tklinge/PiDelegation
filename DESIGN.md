@@ -1101,8 +1101,8 @@ overrides follow: param > profile > global.
    pin to be informative). Worker stream parsing is written defensively —
    unknown events ignored — but a pi release can still change the JSON event
    stream or session format in ways the no-LLM suites won't see. After a pi
-   upgrade, run `npm run check` (typecheck + lint + the five suites + the load
-   check), and ideally one crash drill;
+   upgrade, run `npm run check` (typecheck + lint + format + the five suites +
+   the load check), and ideally one crash drill;
    the tools suite prints the pi version it ran against.
 2. **Local servers underreport `usage.totalTokens`.** The reference local
    server reports `totalTokens` far below the real context size (a worker
@@ -1254,8 +1254,8 @@ PiDelegation/
 ├── LICENSE                    MIT
 ├── package.json               npm + pi package manifest (v0.1.0; `pi` manifest, files allowlist, check-only scripts, pinned devDeps)
 ├── package-lock.json          `npm ci` reproducibility for the two dev tools (never packed)
-├── tsconfig.json              typecheck settings (strict, noEmit, nodenext) — no build
-├── biome.json                 lint scope + rules (formatter off, by decision)
+├── tsconfig.json              typecheck settings (strict, noUncheckedIndexedAccess, noEmit, nodenext) — no build
+├── biome.json                 lint scope + rules + formatter (tabs, 180 cols; assist off)
 ├── scripts/
 │   └── typecheck.mjs          # links the installed pi's types into ./node_modules, runs tsc --noEmit
 ├── local/                     maintainer-only (audits, eval, research); gitignored
@@ -1288,8 +1288,8 @@ node built-ins plus pi's own packages, which is what the `peerDependencies`
 entry declares (users install pi; nothing of ours gets vendored at runtime).
 `package.json` is a real package manifest, not just metadata: the `pi` key
 tells pi's loader which file to load, `files` is the tarball allowlist, and the
-scripts are **checks only** (`typecheck`, `lint`, `test`, `test:load`, and
-`check` chaining them) backed by two exact-pinned devDependencies
+scripts are **checks only** (`typecheck`, `lint`, `format`, `test`, `test:load`,
+and `check` chaining them) backed by two exact-pinned devDependencies
 (`typescript`, `@biomejs/biome`). Those tools live in this repo: `scripts/`,
 `test/`, `tsconfig.json`, `biome.json` and `package-lock.json` stay out of the
 published tarball, which carries the extension, the example config and the

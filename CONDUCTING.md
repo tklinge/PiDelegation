@@ -74,7 +74,7 @@ it is computed at render time, so nothing is ever written back into the hashed p
 ## Verifying a worker's result
 
 A digest is a claim. Check it with the repo's own gates — for this repo,
-`npm run check` (typecheck → lint → five suites → load check), and the crash drills only
+`npm run check` (typecheck → lint → format → five suites → load check), and the crash drills only
 when a worker touched worker/transport stop paths.
 
 Do **not** trust the summary field alone:

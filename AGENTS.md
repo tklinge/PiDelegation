@@ -48,7 +48,8 @@ work around it. Uninstall: `rm ~/.pi/agent/extensions/delegation`.
   runtime npm deps (node built-ins + pi's own packages only). The
   packaging decision was taken: `package.json` carries the publish
   metadata plus a `pi` manifest and check-only scripts (`test`,
-  `test:load`, `typecheck`, `lint`, `check`) — still no `dependencies`,
+  `test:load`, `typecheck`, `lint`, `format`, `check`) — still no
+  `dependencies`,
   still no build, and devDependencies are the two check tools only. Do
   not add a bundler or a build step; a new devDependency is a packaging
   decision, not a convenience.
@@ -107,8 +108,8 @@ tools, and everything in this section is **repo-only**: `scripts/`, `test/`,
 tarball (`package.json` `files`), so an installed package has no tests and no
 checks — an npm user installs pi plus the extension, nothing else.
 
-- `npm run check` — the whole battery in one command: typecheck → lint → the
-  five suites → load check. This is the gate; run it after every change and
+- `npm run check` — the whole battery in one command: typecheck → lint → format →
+  the five suites → load check. This is the gate; run it after every change and
   after every pi upgrade. It is also **the conductor's verification command**: a
   dispatched task is not believed green until this passes over the worktree the
   worker left (`CONDUCTING.md` → "Verifying a worker's result"). Give a verify
@@ -138,8 +139,17 @@ checks — an npm user installs pi plus the extension, nothing else.
   `[typecheck] note: missing … — skipped …` and is not fatal in itself, but the
   run then dies in `tsc` on the unresolved import — loud by consequence, never a
   silent green (same "verify against reality" posture as §12.1). Not finding pi
-  at all is a hard error. `tsconfig.json` keeps `strict`, `noEmit`,
+  at all is a hard error. `tsconfig.json` keeps `strict`,
+  `noUncheckedIndexedAccess`, `noEmit`,
   `allowImportingTsExtensions`, `module`/`moduleResolution: nodenext`.
+  `noUncheckedIndexedAccess` was adopted with cost accounting: `strict` alone
+  reports 0 errors; the flag reported 64 errors collapsing to 26 distinct index
+  reads across 7 files, fixed in 59 insertions / 33 deletions with zero `!`
+  assertions, zero casts on index reads and zero `@ts-expect-error`. DECLINED,
+  with reasons recorded so the question is not re-litigated from zero:
+  `exactOptionalPropertyTypes` (46 sites) and
+  `noPropertyAccessFromIndexSignature` (115 sites) — shape noise, no bug class
+  behind either.
 - `npm run lint` — bare `biome lint`; the **scope lives in `biome.json`**
   (`files.includes`: the extension's `.ts` files plus `test/`'s `.mjs`; `local/`
   and `node_modules/` drop out via `vcs.useIgnoreFile`). Rules stay at biome's
@@ -155,13 +165,27 @@ checks — an npm user installs pi plus the extension, nothing else.
   the intended tool error), the two deliberate grouping blocks in
   `test/tools.test.mjs`, and the two-space marker regex in
   `test/guards.test.mjs`.
-- **The formatter is off, permanently** (`biome.json` `formatter.enabled: false`,
-  and no `javascript.formatter` options — a formatter that runs nowhere needs no
-  style settings). Adopting one churns ~8.3k of the repo's ~6.5k lines (measured
-  with house-style settings: tabs, double quotes, 180 cols) — an unreviewable
-  diff, blame destroyed. House style: tabs, double quotes, long lines fine; keep
-  diffs minimal and reviewable. If a formatter is ever adopted it is its own
-  isolated commit, and no other diff rides along with it.
+- **The formatter is enabled** (reverses the earlier "off, permanently" —
+  adopted 2026-12-02 in its own isolated commit, as the standing rule required).
+  `biome.json` → `formatter: { enabled: true, indentStyle: "tab", lineWidth: 180 }` —
+  the house settings, not biome's defaults; `assist` stays off deliberately
+  (organizeImports is churn without correctness gain). Enforced by the new
+  `npm run format` (`biome format`), chained into `npm run check`; fix with
+  `npm run format:write`. The linter is unchanged: `recommended` + exactly one
+  exception, `style.useTemplate: "off"`. Real churn of enabling, with pinned
+  biome 2.6.9: house style (tabs, 180) = extension `.ts` 691 lines,
+  `test/**/*.mjs` 2,861 — total 15 files, +2,277/−1,278; biome's default 80
+  cols would have churned 3,187 + 10,878 = 14,065. Verified before enabling,
+  not assumed: the whole battery ran green over a formatted clone; no test
+  reads extension source text and none asserts whitespace-sensitive prompt
+  text, so source reflow cannot break a text-matching assertion; post-format
+  PASS counts were identical to pre-format. The honest cost at 180 cols: biome
+  collapses single-statement guard bodies onto the condition line and wraps
+  long template literals — string values stay byte-identical and the output is
+  stable. Durable rule, honored rather than conditional: a formatter-style
+  reflow is its own isolated commit, and no other diff rides along with it.
+  House style is what biome now enforces: tabs, double quotes, long lines
+  fine; keep diffs minimal and reviewable.
 - **Dev installs must not fetch a copy of pi.** `package.json` declares the three
   host-provided packages as `peerDependencies` (what pi's packaging docs require
   of a published extension), so `.npmrc` sets `legacy-peer-deps=true`: without
@@ -180,7 +204,7 @@ checks — an npm user installs pi plus the extension, nothing else.
 ## Running the tests
 
 No-LLM (fast, run on every change; `npm test` chains these five, and
-`npm run check` adds typecheck, lint and the load check):
+`npm run check` adds typecheck, lint, format and the load check):
 
 ```bash
 node test/guards.test.mjs && node test/tools.test.mjs \

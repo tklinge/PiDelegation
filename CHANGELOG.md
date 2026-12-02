@@ -36,9 +36,9 @@ that report a bounded structured digest instead of a transcript.
 ### Tooling
 
 - Added TypeScript typecheck (`npm run typecheck`, run against the
-  *installed* pi's own types) and Biome lint (`npm run lint`, lint-only —
-  the formatter is deliberately off) gates; `npm run check` chains
-  typecheck → lint → the five no-LLM test suites → the extension load
+  *installed* pi's own types) and Biome lint (`npm run lint`) gates; `npm run
+  check` chains
+  typecheck → lint → format → the five no-LLM test suites → the extension load
   check, which remains the pi-compatibility harness (there is no pi
   version pin). The five suites now share `test/helpers/harness.mjs`
   (jiti/pi locator, per-suite watchdog, check counter) and still run
@@ -457,3 +457,53 @@ follow-up. Each entry names the failure the run actually paid for.
   and `CONDUCTING.md` → "Verifying a worker's result" tells the operator to fall back to the
   git diff whenever the stat file says truncated or cannot name what is missing (§7.4;
   `test/tools.test.mjs` → `cumulative-truncated-stat-names-elided-paths`).
+
+### Code quality pass (2026-12-02)
+
+An in-repo audit of the checks themselves — what the gate actually enforces,
+what the docs claim it enforces, and what the typechecker was configured to
+see. Executed as a plan against this repo; every number below was measured
+before and after, not asserted.
+
+- **The formatter went from "off, permanently" to enabled and gated.**
+  `biome.json` now carries `formatter: { enabled: true, indentStyle: "tab",
+  lineWidth: 180 }` — the house settings, not Biome's defaults: at 80 columns
+  enabling would have churned 14,065 lines (3,187 extension `.ts` + 10,878
+  `test/**/*.mjs`); at tabs/180 the real churn was 15 files, +2,277/−1,278
+  (extension `.ts` 691 lines, `test/**/*.mjs` 2,861). New `npm run format`
+  (`biome format`) and `npm run format:write` scripts; `format` is chained
+  into `npm run check`, now typecheck → lint → format → the five suites →
+  load check. `assist` stays off deliberately (organizeImports is churn
+  without correctness gain); the linter is untouched (`recommended` + the one
+  `style/useTemplate: "off"` exception). Verified before enabling, not
+  assumed: the whole battery ran green over a formatted clone, no test reads
+  extension source text or asserts whitespace-sensitive prompt text, and
+  post-format PASS counts were identical to pre-format. The honest cost at
+  180 cols: single-statement guard bodies collapse onto the condition line and
+  long template literals wrap — string values stay byte-identical and the
+  output is stable. The format commit carries nothing else, honoring the
+  standing rule (AGENTS.md → "The formatter is enabled").
+- **`noUncheckedIndexedAccess` adopted, with the bill paid up front.**
+  `strict` alone reported 0 errors; the flag reported 64, collapsing to 26
+  distinct index reads across 7 files — fixed in 59 insertions / 33 deletions
+  with **zero** `!` assertions, zero casts on index reads, zero
+  `@ts-expect-error`. Declined, with the reasons recorded so the question is
+  not re-litigated from zero: `exactOptionalPropertyTypes` (46 sites) and
+  `noPropertyAccessFromIndexSignature` (115 sites) — shape noise, no bug class
+  behind either.
+- **Coverage filled on four surfaces** (+266 checks, 950 → 1,216): the
+  plan-store surface (guards 125→159), the worker's git and JSONL edges,
+  the ui formatters and widget lines, and the protocol/notes/config helpers
+  (tools 583→701, overlay 94→208; review 130 and transcript 18 unchanged).
+- **23 wrong comments fixed in the extension** — stale section cites, comments
+  describing behavior the code no longer has, and citations pointing at the
+  wrong mechanism.
+- **Documentation accuracy pass.** The formatter decision, the `check`
+  composition, and the `tsconfig.json` settings were each described — wrongly,
+  in some places still quoting the pre-adoption tree — across `AGENTS.md`,
+  `README.md`, `DESIGN.md`, `CONDUCTING.md`, `RELEASING.md` and this file; all
+  six now state the same truth, including the stale "~8.3k churn of ~6.5k
+  lines" figures (the tree is 8,598 extension TS lines + 11,192 test `.mjs`
+  lines). `README.md` → Contributing now says "run `npm run format:write`"
+  instead of "there is no formatter — match the surrounding file", which had
+  become advice that produces a failing gate.
