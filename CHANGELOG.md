@@ -491,14 +491,16 @@ before and after, not asserted.
   not re-litigated from zero: `exactOptionalPropertyTypes` (46 sites) and
   `noPropertyAccessFromIndexSignature` (115 sites) — shape noise, no bug class
   behind either.
-- **Coverage filled on four surfaces** (+266 checks, 950 → 1,216 — every figure
-  here is a `PASS`-line count run from an archive of the named commit, not a
-  diff stat): the plan-store surface in **tools** (583→663, +513 lines,
-  `7708307`), the worker's git and JSONL edges in **guards** (125→159, +314,
-  `8c2538c`), the ui formatters and widget lines in **overlay** (94→208, +463,
-  `64a2ee3`), and the protocol/notes/config helpers back in **tools**
-  (663→701, +292, `5e8ad5e`); review 130 and transcript 18 unchanged. (The
-  first version of this bullet had the first two of those four swapped.)
+- **Coverage filled on four surfaces** (+266 checks there, 950 → 1,216 overall
+  for the coverage tasks; the plan's final total is 1,217, the extra check
+  being the child-ran guard added when the two toothless checks below were
+  rebuilt — every figure here is a `PASS`-line count run from an archive of the
+  named commit, not a diff stat): the plan-store surface in **tools** (583→663,
+  +513 lines, `7708307`), the worker's git and JSONL edges in **guards**
+  (125→159, +314, `8c2538c`), the ui formatters and widget lines in **overlay**
+  (94→208, +463, `64a2ee3`), and the protocol/notes/config helpers back in
+  **tools** (663→701, +292, `5e8ad5e`); review 130 and transcript 18 unchanged.
+  (The first version of this bullet had the first two of those four swapped.)
 - **Two toothless checks rebuilt** (the independent verifier's finding: a test
   that cannot fail is worse than no test).
   `rungit-nongit-no-stderr-leak` and its
