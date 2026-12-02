@@ -192,7 +192,7 @@ cd /tmp && HOME=$H pi -p --thinking off "/delegation-test"
 No Usage line → the `pi` manifest / `files` list is broken in the tarball;
 do not publish. (This recipe has been run green: `pi install` →
 `Installed`, `pi list` shows it, Usage line prints, double-load even
-conflicts with `Tool "start_plan" conflicts with …` which proves the seven
+conflicts with `Tool "start_plan" conflicts with …` which proves the eight
 tools registered.) Cleanup + proof your real HOME survived:
 
 ```bash
@@ -303,7 +303,8 @@ overlay must render — review line, task pane, live view `l`); after `✓`,
 scratch `$H`). Then:
 
 ```bash
-ls "$H/.pi/plans/"*/        # expect: plan.json, plan.md, review doc, tasks/…, final-report.md
+ls "$H/.pi/plans/"*/        # expect: plan.json, plan.md, review doc, approved-doc.md,
+#                                  tasks/…, artifacts/<tN>/, final-report.md
 rm -rf "$H" /tmp/rel-smoke
 ```
 

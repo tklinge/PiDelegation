@@ -423,3 +423,25 @@ follow-up. Each entry names the failure the run actually paid for.
   with a `shown capped at 600 B` line and the engine's own middle-out marker inside the text
   (the last rule survives the cut), and **absent entirely when `notes` is unset**. No new key,
   no new modal, no engine change — rendering only.
+- **The `Outlook → tasks` map was confidently wrong, which is worse than no map.** It matched
+  exact normalized titles, else a substring either way — and a live 10-task run mapped **6 of 10**,
+  every miss a re-title at dispatch (`the outlook→task map` vs `outlook→task map`, `landed diffstat +
+  standing rules` vs `landed + standing rules`, `Feasibility map for the gate drift change` vs
+  `Gate drift-classification feasibility map` — word order). Each miss rendered `—` **and** then put
+  its outlook item in the "(no task yet)" list, so the conductor was told in the same breath that the
+  work both did not exist and was still outstanding. Matching is now TIERED: exact after
+  normalization (casefold, punctuation/arrows stripped, bare `the/a/an` dropped, compared as tokens)
+  → **mission overlap** (an outlook item's pre-drafted `mission` against the mission actually
+  dispatched: a contiguous shared distinctive run, or high containment over distinctive vocabulary)
+  → thresholded title-token containment. Mission text is its own tier, ahead of title fuzz, because
+  the protocol tells the conductor to reuse/adapt the pre-drafted mission — a re-titled dispatch is
+  routine, a rewritten mission is not, so it is the stronger link; thin mission text (under 8
+  distinctive tokens — "verify, do not fix") links nothing. Both non-exact tiers keep the existing
+  `(nearest match?)` label, so the output shape is unchanged (exact / `(nearest match?)` / `—` plus
+  unconsumed items); `via` is exposed on the returned entries for tests, never rendered. Matching
+  stays **non-exclusive** — a resume chain legitimately maps two tasks to one item, which is why the
+  exact-vs-fuzz ordering is enforced per task and NOT across tasks (the cross-task version of that
+  guard mis-marks resumed successors; t2 removed it for exactly that reason). An item matched by any
+  tier is no longer listed as unconsumed (§6.1, §8.1; `test/tools.test.mjs` → "Outlook map matcher
+  tiers": the four real pairs, both failure directions — a fuzzy tier that matches anything is the
+  new failure mode — and an exact match beating a fuzzier competitor).

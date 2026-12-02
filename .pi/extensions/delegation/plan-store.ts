@@ -745,38 +745,159 @@ export function resumedInto(t: Task, plan: Plan): string | null {
  * The outlook↔`tN` map (DESIGN.md §6.1). Two namespaces exist: the plan doc/outlook use
  * editorial titles, the engine assigns ids in DISPATCH order, and after any Tier-1 scope change
  * they diverge. This is the read-only bridge — computed, never persisted, and never written into
- * the plan-of-record doc (whose hash is the review gate's anchor). Matching: exact title, else
- * best-effort substring (marked `nearest`), else unmapped; outlook items no task consumed are
- * returned separately because THAT is the direction a conductor actually needs.
+ * the plan-of-record doc (whose hash is the review gate's anchor). Matching is TIERED because the
+ * conductor re-titles at dispatch: an exact normalized title, else mission-text overlap, else a
+ * thresholded token containment (both non-exact tiers are marked `nearest` and render
+ * `(nearest match?)`), else unmapped; outlook items no task consumed are returned separately
+ * because THAT is the direction a conductor actually needs.
+ *
+ * The tiers exist in this order for an observed reason: a live 10-task run mapped only 6 of its
+ * tasks, every miss a re-title at dispatch (`the outlook→task map` vs `outlook→task map`, word
+ * order swapped, one word added). A bridge that answers `—` for those and then calls the item
+ * "no task yet" is worse than no bridge — it is confidently wrong, and the conductor acts on it.
+ *
+ * Matching is NON-EXCLUSIVE (two tasks may map to one item, which is what a resume chain is), so
+ * the "never steal an exact match" ordering is PER TASK, not per plan: within one task, exact
+ * beats mission beats fuzz. A cross-task version of that guard was tried and removed — it
+ * mis-marked resumed successors, which legitimately fuzzy-match the item their predecessor matched exactly.
  */
 export interface OutlookTaskMap {
 	/** One entry per task, in task order. `outlook` null = no plausible outlook item. */
-	tasks: { taskId: string; outlook: string | null; nearest: boolean }[];
+	tasks: { taskId: string; outlook: string | null; nearest: boolean; via: OutlookMatchVia }[];
 	/** Rendered outlook items no task matched (the unconsumed remainder). */
 	unconsumed: string[];
 }
 
+/** Which tier produced a mapping. `exact` = normalized title equality; `mission` = mission-text
+ * overlap (the conductor is told to reuse/adapt the pre-drafted mission, so this is the strongest
+ * signal after an exact title); `title` = thresholded token containment. Rendered tiers are only
+ * exact / nearest / none — `mission` and `title` both render `(nearest match?)`; `via` exists for
+ * tests and diagnostics, never for output. */
+export type OutlookMatchVia = "exact" | "mission" | "title" | null;
+
+/** Bare articles: the only words title normalization drops, because `the X` and `X` are the same
+ * title to a human and this exact difference broke a real map. */
+const TITLE_STOP = new Set(["the", "a", "an"]);
+/** Mission prose carries ordinary English, so its comparison drops a wider function-word set —
+ * otherwise containment is dominated by shared stopwords and every pair looks alike. */
+const MISSION_STOP = new Set([...TITLE_STOP, "and", "or", "to", "of", "in", "on", "for", "with", "by", "at", "as", "is", "are", "be", "it", "its", "that", "this", "from", "do", "not", "so", "than", "into", "their", "they"]);
+/** Title fuzz: token containment (shared / smaller side) over this, with at least this many shared
+ * tokens. 2 shared is the floor because a real plan has short titles sharing one domain word
+ * ("plan", "docs") and one shared word is not a mapping. */
+const TITLE_FUZZ_RATIO = 0.75;
+const TITLE_FUZZ_MIN_SHARED = 2;
+/** Mission overlap: shared distinctive tokens, their containment ratio, and the floor on the
+ * smaller mission's size under which mission text is too thin to mean anything ("verify, do not
+ * fix" overlaps everything and proves nothing). */
+const MISSION_MIN_SHARED = 6;
+const MISSION_MIN_RATIO = 0.6;
+const MISSION_MIN_TOKENS = 8;
+
+function titleTokens(s: string): string[] {
+	return s
+		.toLowerCase()
+		.replace(/[^a-z0-9 ]+/g, " ")
+		.split(" ")
+		.filter((w) => w !== "" && !TITLE_STOP.has(w));
+}
+
+function missionTokens(s: string): string[] {
+	return s
+		.toLowerCase()
+		.replace(/[^a-z0-9 ]+/g, " ")
+		.split(" ")
+		.filter((w) => w !== "" && !MISSION_STOP.has(w));
+}
+
+/** Shared distinct tokens, and their ratio over the SMALLER distinct-token side — containment, not
+ * Jaccard: a re-title that adds words (`+ CHANGELOG rollup`) keeps the task's tokens inside the
+ * item's and should still read as the same thing. */
+function tokenContainment(a: string[], b: string[]): { shared: number; ratio: number } {
+	const setA = new Set(a);
+	const setB = new Set(b);
+	let shared = 0;
+	for (const w of setA) if (setB.has(w)) shared++;
+	const denom = Math.min(setA.size, setB.size);
+	return { shared, ratio: denom === 0 ? 0 : shared / denom };
+}
+
+/** Mission-text link between an outlook item's pre-drafted mission and the mission actually
+ * dispatched. Either signal suffices: a contiguous shared run of distinctive words (reuse, adapted
+ * wording around it), or high containment over the distinctive vocabulary. */
+function missionsLink(itemMission: string, taskMission: string): boolean {
+	const a = missionTokens(itemMission);
+	const b = missionTokens(taskMission);
+	if (a.length < MISSION_MIN_TOKENS || b.length < MISSION_MIN_TOKENS) return false;
+	const [shortT, longT] = a.length <= b.length ? [a, b] : [b, a];
+	const run = shortT.slice(0, Math.min(10, shortT.length));
+	if (run.length >= 6 && ` ${longT.join(" ")} `.includes(` ${run.join(" ")} `)) return true;
+	const { shared, ratio } = tokenContainment(a, b);
+	return shared >= MISSION_MIN_SHARED && ratio >= MISSION_MIN_RATIO;
+}
+
 export function outlookTaskMap(plan: Plan): OutlookTaskMap {
-	const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
-	const items = plan.outlook.map((it) => (typeof it === "string" ? it : it.title)).filter((s) => s.trim() !== "");
+	const items: { title: string; mission: string | null }[] = [];
+	for (const it of plan.outlook) {
+		const title = typeof it === "string" ? it : it.title;
+		if (title.trim() === "") continue;
+		const mission = typeof it === "string" ? null : typeof it.mission === "string" && it.mission.trim() !== "" ? it.mission : null;
+		items.push({ title, mission });
+	}
 	const consumed = new Set<number>();
 	const tasks: OutlookTaskMap["tasks"] = [];
 	for (const t of plan.tasks) {
-		const tt = norm(t.title);
-		let idx = tt ? items.findIndex((o) => norm(o) === tt) : -1;
-		let nearest = false;
-		if (idx === -1 && tt.length >= 4) {
-			// best-effort only, and only on a non-trivial title: substring either way, flagged
-			idx = items.findIndex((o) => {
-				const oo = norm(o);
-				return oo.length >= 4 && (oo.includes(tt) || tt.includes(oo));
+		const tt = titleTokens(t.title);
+		let idx = -1;
+		let via: OutlookMatchVia = null;
+		// 1. exact, after normalization (casefold, punctuation/arrows, bare articles)
+		if (tt.length > 0) {
+			const key = tt.join(" ");
+			idx = items.findIndex((o) => titleTokens(o.title).join(" ") === key);
+			if (idx >= 0) via = "exact";
+		}
+		// 2. mission overlap — ahead of title fuzz, because a re-title is routine and a rewritten
+		// mission is not (the protocol asks the conductor to reuse/adapt the pre-drafted one)
+		const taskMission = typeof t.mission === "string" ? t.mission : "";
+		if (idx === -1 && taskMission.trim() !== "") {
+			let best = -1;
+			let bestScore = { shared: 0, ratio: 0 };
+			items.forEach((o, i) => {
+				if (o.mission === null || !missionsLink(o.mission, taskMission)) return;
+				const s = tokenContainment(missionTokens(o.mission), missionTokens(taskMission));
+				if (best === -1 || s.shared > bestScore.shared) {
+					best = i;
+					bestScore = s;
+				}
 			});
-			nearest = idx !== -1;
+			if (best >= 0) {
+				idx = best;
+				via = "mission";
+			}
+		}
+		// 3. title fuzz, best candidate wins (ties keep outlook order); still `nearest`, so it is
+		// always visibly a guess
+		if (idx === -1 && tt.length > 1) {
+			let best = -1;
+			let bestScore = { shared: 0, ratio: 0 };
+			items.forEach((o, i) => {
+				const s = tokenContainment(tt, titleTokens(o.title));
+				if (s.ratio < TITLE_FUZZ_RATIO || s.shared < TITLE_FUZZ_MIN_SHARED) return;
+				// a tied guess prefers an item no task has claimed yet, so a resumed successor does
+				// not quietly take its predecessor's item when another candidate fits as well
+				if (best === -1 || s.shared > bestScore.shared || (s.shared === bestScore.shared && consumed.has(best) && !consumed.has(i))) {
+					best = i;
+					bestScore = s;
+				}
+			});
+			if (best >= 0) {
+				idx = best;
+				via = "title";
+			}
 		}
 		if (idx >= 0) consumed.add(idx);
-		tasks.push({ taskId: t.id, outlook: idx >= 0 ? items[idx] : null, nearest });
+		tasks.push({ taskId: t.id, outlook: idx >= 0 ? items[idx].title : null, nearest: via !== null && via !== "exact", via });
 	}
-	return { tasks, unconsumed: items.filter((_, i) => !consumed.has(i)) };
+	return { tasks, unconsumed: items.filter((_, i) => !consumed.has(i)).map((o) => o.title) };
 }
 
 /** Compact one-line-per-pair rendering of outlookTaskMap (shared by plan_status and final-report.md). */
@@ -879,7 +1000,7 @@ export function buildFinalReport(plan: Plan, summary: string, opts?: { supersede
 		lines.push("No outlook items — nothing to map.");
 	} else {
 		lines.push(...outlookTaskMapLines(plan, "- "));
-		lines.push("Task ids are assigned in dispatch order; the left column is the task, the right the outlook item it came from (`—` = no outlook match, `(nearest match?)` = best-effort title match).");
+		lines.push("Task ids are assigned in dispatch order; the left column is the task, the right the outlook item it came from (`—` = no outlook match, `(nearest match?)` = best-effort match on shared mission or title wording).");
 	}
 	lines.push("");
 	lines.push("## Caveats / could not verify");

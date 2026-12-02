@@ -5162,6 +5162,99 @@ section("Resume back-link + outlook map");
 	workerModL.runWorker = realRunWorkerL;
 }
 
+// ---------------------------------------------------------------- outlook→task matcher tiers
+section("Outlook map matcher tiers");
+//
+// The map's matching quality, unit-tested straight against plan-store (no dispatch — the matcher is
+// pure over plan.outlook + plan.tasks). Every case below is a REAL drift pair from this plan's own
+// 10-task run, where the old exact/substring matcher mapped 6 of 10 and then told the conductor the
+// other four items had "no task yet". Tiers: exact (normalized title) → mission (shared mission
+// text, the signal the protocol actually creates) → title fuzz (thresholded token containment).
+// The two failure directions are both tested: a re-titled pair must map, an unrelated pair must NOT.
+{
+	const ps = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/plan-store.ts"));
+	const P = (outlook, tasks) => ({ outlook, tasks: tasks.map(([id, title, mission]) => ({ id, title, mission: mission ?? "" })) });
+	const mapOf = (outlook, tasks) => ps.outlookTaskMap(P(outlook, tasks));
+	const entryOf = (m, id) => m.tasks.find((e) => e.taskId === id);
+
+	// (1) the four real re-title pairs, in their real shape (article + arrow, word order, added word,
+	// added word). Titles only — no mission — so these prove the TITLE normalization does its job.
+	const real = mapOf(
+		[
+			"Resume back-link and the outlook→task map",
+			"Doc-only guidance: anchor drift, appendix placement, CHANGELOG rollup",
+			"Overlay surfacing: landed diffstat + standing rules",
+			"Feasibility map for the gate drift change",
+		],
+		[
+			["t2", "Resume back-link and outlook→task map"],
+			["t8", "Doc-only guidance: anchor drift and appendix placement"],
+			["t10", "Overlay surfacing: landed + standing rules"],
+			["t6", "Gate drift-classification feasibility map"],
+		],
+	);
+	check(
+		"outlook-map-real-article-arrow",
+		entryOf(real, "t2").outlook === "Resume back-link and the outlook→task map" && entryOf(real, "t2").via === "exact",
+		JSON.stringify(entryOf(real, "t2")),
+	);
+	check(
+		"outlook-map-real-stopword-list",
+		entryOf(real, "t8").outlook === "Doc-only guidance: anchor drift, appendix placement, CHANGELOG rollup" && entryOf(real, "t8").via === "title" && entryOf(real, "t8").nearest === true,
+		JSON.stringify(entryOf(real, "t8")),
+	);
+	check(
+		"outlook-map-real-dropped-word",
+		entryOf(real, "t10").outlook === "Overlay surfacing: landed diffstat + standing rules" && entryOf(real, "t10").via === "title",
+		JSON.stringify(entryOf(real, "t10")),
+	);
+	// the word-order case — no shared prefix at all, only the thresholded tier can reach it
+	check(
+		"outlook-map-real-word-order",
+		entryOf(real, "t6").outlook === "Feasibility map for the gate drift change" && entryOf(real, "t6").via === "title",
+		JSON.stringify(entryOf(real, "t6")),
+	);
+	// and NOTHING in that plan is left claiming "no task yet" — the confidently-wrong half of the bug
+	check("outlook-map-real-no-unconsumed", real.unconsumed.length === 0, JSON.stringify(real.unconsumed));
+
+	// (2) GUARD — an unrelated pair stays `—`, and the item stays unconsumed. This is the new failure
+	// mode: a fuzzy tier that matches anything is worse than the strict matcher it replaces.
+	const far = mapOf(["Overlay surfacing: landed diffstat + standing rules"], [["t1", "Scout report digest and report path"]]);
+	check("outlook-map-unrelated-dash", entryOf(far, "t1").outlook === null && entryOf(far, "t1").via === null && far.unconsumed.length === 1 && far.unconsumed[0] === "Overlay surfacing: landed diffstat + standing rules", `${JSON.stringify(entryOf(far, "t1"))} | ${JSON.stringify(far.unconsumed)}`);
+	// and the rendering says so in both forms
+	const farLines = ps.outlookTaskMapLines(P(["Overlay surfacing: landed diffstat + standing rules"], [["t1", "Scout report digest and report path"]]), "");
+	check("outlook-map-unrelated-renders", farLines.some((l) => l.startsWith("t1 —")) && farLines.some((l) => l === "— Overlay surfacing: landed diffstat + standing rules (no task yet)"), farLines.join(" | "));
+	// one shared domain word is not a mapping
+	const oneWord = mapOf(["Verify the plan"], [["t1", "Plan artifacts directory"]]);
+	check("outlook-map-one-shared-word-not-a-match", entryOf(oneWord, "t1").outlook === null, JSON.stringify(entryOf(oneWord, "t1")));
+
+	// (3) an exact match must beat a fuzzier competitor for the SAME task: the strict item is listed
+	// second, so a first-come fuzzy pick would take the wrong one.
+	const exactWins = mapOf(["Gate drift classification + re-arm notification", "Gate drift-classification feasibility map"], [["t1", "Gate drift-classification feasibility map"]]);
+	check("outlook-map-exact-beats-fuzzy", entryOf(exactWins, "t1").outlook === "Gate drift-classification feasibility map" && entryOf(exactWins, "t1").via === "exact", JSON.stringify(entryOf(exactWins, "t1")));
+
+	// (4) MISSION tier — the signal the protocol actually creates: the conductor is told to reuse/adapt
+	// the pre-drafted mission, so a task whose title was re-invented outright still links by mission.
+	const drafted =
+		"Split the review-gate drift check into classifications so the block message can name the cause. Edit reviewDriftCheck in review.ts, keep the dispatch-site wording, add a test per class, run npm run check.";
+	const adapted =
+		"Classify review-gate doc drift before blocking. reviewDriftCheck in review.ts returns a bare boolean today; make it name the cause (edited doc, unreadable doc, no doc) and have the dispatch block message print the class. Add one test per class and finish with npm run check green.";
+	const mTier = mapOf([{ title: "Completely different editorial heading", mission: drafted }], [["t1", "Feasibility map for the gate drift change", adapted]]);
+	check("outlook-map-mission-tier", entryOf(mTier, "t1").outlook === "Completely different editorial heading" && entryOf(mTier, "t1").via === "mission" && entryOf(mTier, "t1").nearest === true, JSON.stringify(entryOf(mTier, "t1")));
+	// thin mission text ("verify, do not fix") overlaps everything and proves nothing → no mission link
+	const thin = mapOf([{ title: "Overlay surfacing: landed diffstat + standing rules", mission: "verify, do not fix" }], [["t1", "Scout report digest and report path", "verify, do not fix"],]);
+	check("outlook-map-thin-mission-no-link", entryOf(thin, "t1").outlook === null, JSON.stringify(entryOf(thin, "t1")));
+
+	// (5) NON-EXCLUSIVE by design: a resume chain legitimately maps two tasks to one item, so both
+	// rows name the same outlook item and it is NOT listed as unconsumed.
+	const chain = mapOf(["Resume back-link and the outlook→task map"], [["t2", "Resume back-link and outlook→task map"], ["t3", "Resume back-link and outlook→task map (redo)"]]);
+	check("outlook-map-resume-chain-shares-item", entryOf(chain, "t2").outlook === entryOf(chain, "t3").outlook && chain.unconsumed.length === 0, `${JSON.stringify(chain.tasks)} | ${JSON.stringify(chain.unconsumed)}`);
+
+	// (6) back-compat: a string outlook item and an OutlookItem with no mission behave identically
+	const strItem = mapOf(["Plan artifacts directory"], [["t1", "Plan artifacts directory"]]);
+	check("outlook-map-string-outlook-item", entryOf(strItem, "t1").outlook === "Plan artifacts directory" && entryOf(strItem, "t1").via === "exact", JSON.stringify(entryOf(strItem, "t1")));
+}
+
 // ---------------------------------------------------------------- standing rules (Plan.notes / set_plan_notes)
 section("standing-rules");
 //

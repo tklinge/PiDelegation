@@ -263,7 +263,15 @@ thing without warning.
    Post-approval **doc drift is checked from `plan.review.contentHash`** by
    `reviewDriftCheck()`, which is pure (no mutation) and shared by the gate and
    `plan_status` — so `plan_status` can say `⚠ DOC DRIFTED` before a dispatch composes a
-   mission the gate would then reject, and the two cannot disagree.
+   mission the gate would then reject, and the two cannot disagree. The verdict is
+   **classified**, not just true/false: approval also persists the doc bytes it bound
+   (`plan.review.approvedBytesPath` → the plan dir's `approved-doc.md`), and drift is
+   diffed against those, so the block message can say *what* changed (edited doc vs
+   unreadable doc vs no baseline) instead of "something moved". Every re-arm path —
+   drift at dispatch, unreadable doc, `/planreview resubmit`, `set_outlook(reReview:
+   true)` — goes through one `announceReviewRearm()`, which `notify`s the human with the
+   class and where to re-approve; the human must hear it at the re-arm, not from the
+   conductor's next message.
 - **`reviewDocAbs()` reads one file, on purpose:** `plan.review.file`, never the plan-dir
   mirror (`~/.pi/plans/<id>/plan.md`), which exists only to point WORKERS at the plan
   (`planContext.planDocPath`). Both readers (`reviewDriftCheck`, `manualApproveReview`) go
@@ -358,7 +366,9 @@ thing without warning.
     the doc of record (`plan.review.file`, repo-relative — NOT the plan-dir
     mirror) against the **approved-at** hash on every dispatch and re-arms on
     drift (hard blocks, advisory warns), so an edit made after approval still
-    blocks. Keep the two approval channels equivalent — they are one code path by
+    blocks; the drift is **classified** against the bytes that approval persisted
+    (`approvedBytesPath` / `approved-doc.md`), and each re-arm fires one shared
+    `announceReviewRearm()` notify naming the class. Keep the two approval channels equivalent — they are one code path by
     construction, and `tools.test.mjs` asserts the evidence they record has the
     same shape (`approval-channels-record-identical-shape`), so a forked channel fails a
     test rather than surprising a human. Approval calls `injectReviewMessage` —

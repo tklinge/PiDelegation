@@ -83,8 +83,10 @@ the three things this extension is.
                         │  MAIN PI SESSION  (cwd: anywhere)          │
  user ⇄ chat/steer/esc ⇄│  conductor LLM  +  delegation extension    │
                         │    tools: start_plan, dispatch_task,       │
-                        │          set_outlook, complete_plan,       │
-                        │          plan_status                       │
+                        │          dispatch_scout, set_outlook,      │
+                        │          set_plan_notes, complete_plan,    │
+                        │          plan_status, steer_worker         │
+                        │          (all eight: §8.1)                 │
                         │    UI: widget · /plan overlay · tool rows  │
                         └───────────────┬────────────────────────────┘
                                         │ spawn (one at a time)
@@ -103,6 +105,7 @@ the three things this extension is.
           tasks/t<n>/session.jsonl   worker's pi session (resume-in-place)
           artifacts/<tN>/      durable non-report output (what a later task reads)
           artifacts/scout-<n>-<slug>/  scout reports copied into the active plan
+          approved-doc.md      bytes the review approval bound (drift baseline, §5.5)
           final-report.md    written by complete_plan
 ```
 
@@ -320,8 +323,12 @@ when a doc hash was already approved this session):
   in chat, which carries more signal than a comment field; a native approve-only variant is
   the option if a structured "report reviewed" record is ever wanted.
 - **Scouts:** `dispatch_scout` runs one self-contained research worker in a scratch plan
-  (no plan required; the scratch plan is marked `complete` immediately — invisible to the
-  recovery scan) and returns status + digest + report path. **Scouts are not gated** —
+  (no plan required; the scratch plan is marked `complete` immediately — so it never enters
+  the active-plan set or the recovery scan, though `plan_status` lists recent scouts for the
+  repo, §8.1), returns status + digest + report path, and has an operator surface of its own
+  while it runs (widget line, start/finish notifications, §9.1/§9.4). When a plan is active
+  for the repo, its report is also copied into the plan's artifact dir (§7.4).
+  **Scouts are not gated** —
   same worker, same access, no plan of record — so they are not a read-only affordance.
 
 ## 6. State format
@@ -405,7 +412,8 @@ profile → config → conductor; §8.1/§11) from the config's `profiles`/`defa
 
 Alongside `plan.json` the plan dir holds: `plan.md` (the worker-facing mirror, §5.5),
 `cumulative.diff` + `cumulative.stat.txt` (§7.4), `tasks/<tN>/{report.md,session.jsonl}`
-(§6.3), `artifacts/<tN>/` and `artifacts/scout-<n>-<slug>/` (§7.4), and
+(§6.3), `artifacts/<tN>/` and `artifacts/scout-<n>-<slug>/` (§7.4), `approved-doc.md`
+(the doc bytes the review approval bound — the drift-classification baseline, §5.5), and
 `final-report.md` (written by `complete_plan`, which includes an `## Artifacts` section).
 
 ### 6.2 Worker report format (mandated by the mission template, §7.3)
@@ -587,9 +595,16 @@ WORKING STATE                            ← only on resumeTaskId / dirty-tree c
 - The repo has uncommitted changes (possibly from that task):
 <git status --porcelain + short diffstat>
 
+PLAN OF RECORD                            ← only when the plan doc / artifact dir / prior
+- Plan of record: ~/.pi/plans/<id>/plan.md — read for context.    ← reports exist; paths only,
+- Artifact dir: ~/.pi/plans/<id>/artifacts/<taskId>/ — DURABLE    ← the worker reads the files
+  output goes here; throwaway scratch alone stays in /tmp.         ← itself
+
 REQUIREMENTS
 - Work autonomously; stay within the mission's scope.
-- Do NOT commit to git. Do NOT create files outside the mission's scope (temp files: /tmp).
+- Do NOT commit to git. Do NOT create files outside the mission's scope. Anything later work
+  must read goes in the ARTIFACT DIR named in the mission (it is durable); throwaway scratch
+  alone goes in /tmp — /tmp is NOT durable.
 - If the work is larger than you can finish well, stop cleanly and report exactly what remains.
 - End with your final report in EXACTLY this format (full report ≤ 8KB):
   <report format from §6.2>
@@ -650,7 +665,8 @@ sizes; it never reads artifact bytes, so no new trust surface appears
 is active for the session, copies the scout's `report.md` into
 `artifacts/scout-<n>-<slug>/` and prints that path beside the scratch one — a scout's
 findings stay reachable through the plan even though its scratch plan stays terminal and
-invisible to `plan_status` and the recovery scan (§8.1). Costs, stated: artifacts live
+outside the active-plan set and the recovery scan (`plan_status` nevertheless lists recent
+scouts for the repo, §8.1). Costs, stated: artifacts live
 under `$HOME` and are never garbage-collected (same policy as reports —
 `rm -rf ~/.pi/plans/<id>`), so writing is uncapped while only *listing* is; and they are
 outside the repo, therefore never part of `cumulative.diff` (the final report says so).
@@ -729,13 +745,13 @@ prevented by the workers' `--no-extensions` spawn (unchanged).
 | Tool | Params (TypeBox) | Behavior |
 |---|---|---|
 | `start_plan` | `goal?: string` (or `planFile` with a `# <goal>` heading), `repo?: string` (default cwd), `outlook?: Array<{title, profile?, detail?, mission?}>`, `planFile?: string` (repo-relative plan doc; `# <goal>` + `## Steps` checkboxes parse into goal/outlook — a `- profile:` sub-line sets the profile, a `- mission:` sub-line sets a single-line mission, other `- ` sub-lines accumulate as `detail`) | Creates `~/.pi/plans/<id>/plan.json`, writes the review doc of record and arms the review gate when `reviewGate ≠ off` (§5.5), injects/refreshes the conductor-protocol message, returns plan id + state summary — the result **echoes back the stored outlook shape**, one line per item (compact form + a field-presence suffix for object items, e.g. `[main] Append drill one (detail, mission)` / `Append drill two (title only)`; never the full detail/mission text) so the conductor can self-correct against what actually landed. Fails if session already owns an active plan. The description/guidelines scope plans to work that genuinely spans 2+ tasks or would bloat the session's context (trivial one-shot edits are done directly, not planned); a 0-1-item outlook triggers a note in the result suggesting direct handling plus a one-line `complete_plan` to clear the vestigial plan. |
-| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `verifies?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, usage/peak-ctx, report path, and a pointer to the plan's `cumulative.diff`. `verifies` (a task id in this plan) records the verify convention of §7.4 — validated before creation (unknown id or a running target rejects), no engine behavior attached. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
+| `dispatch_task` | `mission: string`, `title?: string`, `attachReports?: string[]`, `resumeTaskId?: string`, `verifies?: string`, `contextBudgetTokens?: number` (per-task override), `maxTurns?: number`, `profile?: string`, `model?: string`, `thinking?: string` | Runs one worker (§7). Model/thinking resolve per dispatch: `params → profile → config → conductor session`, where a selected profile is authoritative for its own dimensions; unknown profiles and invalid model/thinking combinations (e.g. thinking on a non-reasoning model, or an unsupported thinking level) reject with an actionable error before any task is created (pure, exported `resolveWorkerModel`; capability lookup via `ctx.modelRegistry`, warn+pass-through on registry miss). The tool description appends a GLOBAL-config-only profile summary (frozen at registration — repo-level profiles are not listed there); the EFFECTIVE profile table for the plan's repo (repo `.pi/delegation.json` merged over global, each profile with its effective budget — own if configured, else the merged global default — and the default marked only when `defaultProfile` is set) is echoed in the `start_plan` and `dispatch_task` results, so the conductor chooses profiles from that echoed table. Fails if no active plan or another task is running. Returns: status, digest, failure info, changed files, `landed: +N −M in K files` (git-derived, §10 tier A — never the worker's claim), usage/peak-ctx, report path, a pointer to the plan's `cumulative.diff`, and — when the task wrote any — a one-line listing of its durable artifact dir (§7.4; names + sizes, contents not read). `verifies` (a task id in this plan) records the verify convention of §7.4 — validated before creation (unknown id or a running target rejects), no engine behavior attached. Tool result carries an explicit next-step nudge ("Plan <id> active: <n> outlook item(s), <done>/<total> task(s) done, <running> running — dispatch the next task, update the outlook (set_outlook), or complete the plan (complete_plan) after verifying."). |
 | `set_outlook` | `titles: Array<{title, profile?, detail?, mission?}>`, `reReview?: boolean` | Replaces the advisory outlook; the result echoes the stored outlook shape like `start_plan` does (self-correction affordance). Input is normalized (`plan-store.normalizeOutlook`): a bare title string is accepted and stored as `{ title }`, blank items/fields are dropped, so stored outlook is always objects. `reReview` (or config `reviewReReview: always`) re-hashes the plan doc and re-opens the human review gate (Tier 1, §5.5). |
 | `set_plan_notes` | `notes: string`, `mode?: "replace" \| "append"` (default `replace`) | Sets the active plan's **standing rules** (`Plan.notes`, §6.1) — plan-lifetime execution constraints composed into EVERY later task's mission as a `STANDING RULES` block ABOVE `MISSION` (§7.3). The layer it fills: config is repo-global and static, the plan doc is human-approved and reaches workers as a *path*, missions and reports are per-task, `steer_worker` reaches one live worker — so a fact learned mid-run had nowhere to live that a later worker is guaranteed to read, and the conductor re-typed such facts into every mission by hand. `append` joins with a blank line and skips a line the plan already carries (re-setting a lesson must not stack duplicates). Requires an active plan; rejects an empty `notes`. **Two-layer cap:** the write is rejected above **4096 bytes** (nothing lands — the check runs inside the merge patch, before the save), and the injection is capped middle-out at **2048**; the tool result reports the resulting byte count + a 200-char echo, and warns when the notes exceed the injection cap. **What it cannot do:** touch the review gate (no read/write/re-hash/re-approve of review state, no version bump), change acceptance criteria, budgets, or scope — an approach or scope change is a plan-doc edit plus `set_outlook(reReview: true)`. Surfaced read-only in `plan_status` and in `final-report.md` (`## Standing rules`, §10). |
-| `complete_plan` | `summary: string`, `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + per-task index with digests + aggregated "Needs Decision" items + an `## Outlook → tasks` map + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). The not-done warning separates a resumed thread from an unresolved one: a not-done task is **closed by resume** when it has `resumedBy` AND that successor exists in the plan (`plan-store.resumedInto`), everything else is **genuinely open** — so a t16→t17 chain reads `⚠ 0 task(s) genuinely open; 1 closed by resume (t16→t17)` instead of counting t16 as a failure. The chain is never followed (a successor that died is counted on its own row) and a dangling `resumedBy` stays open, so the rule can only move a task from open to closed, never hide one; with no resume in the plan the wording is the original `N task(s) ended in a non-done state`. |
-| `dispatch_scout` | `mission: string`, `title?`, `profile?`, `model?`, `thinking?`, `contextBudgetTokens?`, `maxTurns?` | One-off research worker in a scratch plan — **no plan required**, distinct from `dispatch_task` (plan-bound, review-gated). Returns status + digest + report path; the scratch plan is marked `complete` immediately (terminal, invisible to the recovery scan). Works during the planning phase (workers are separate processes, outside the conductor's write-gate). |
+| `complete_plan` | `summary: string`, `superseded?: boolean` (+ `reason?: string`, required with it) + `successorPlanFile?: string` (Tier 2, §5.5) | Writes `final-report.md` (summary + `## Standing rules` when set (§6.1) + per-task index with digests + an `## Outlook → tasks` map + `## Caveats / could not verify` aggregated from the task reports (§6.2) + aggregated "Needs Decision" items + the `cumulative.diff` pointer + an `## Artifacts` listing (per-task dirs and the scout copies) + `git log --stat` of plan commits; a "Superseded — <reason>" header section in Tier 2), sets status `complete` (or `superseded`), clears widget. Protocol requires independent verification first (§8.3). The not-done warning separates a resumed thread from an unresolved one: a not-done task is **closed by resume** when it has `resumedBy` AND that successor exists in the plan (`plan-store.resumedInto`), everything else is **genuinely open** — so a t16→t17 chain reads `⚠ 0 task(s) genuinely open; 1 closed by resume (t16→t17)` instead of counting t16 as a failure. The chain is never followed (a successor that died is counted on its own row) and a dangling `resumedBy` stays open, so the rule can only move a task from open to closed, never hide one; with no resume in the plan the wording is the original `N task(s) ended in a non-done state`. |
+| `dispatch_scout` | `mission: string`, `title?`, `profile?`, `model?`, `thinking?`, `contextBudgetTokens?`, `maxTurns?` | One-off research worker in a scratch plan — **no plan required**, distinct from `dispatch_task` (plan-bound, review-gated). Returns status + digest + report path, plus the copied report path when a plan is active for the same repo (§7.4); the scratch plan is marked `complete` immediately, so it is terminal and outside the active-plan set and the recovery scan — but NOT invisible: it gets a live widget line (§9.1), start/finish notifications (§9.4), and it appears in `plan_status`'s "Recent scouts for this repo" block (repo-filtered, newest first, capped). Works during the planning phase (workers are separate processes, outside the conductor's write-gate). |
 | `steer_worker` | `message: string`, `taskId?: string` | Mid-task steering (§7.5): inject a note into the RUNNING worker (default: the running task; `taskId` must name it). Refuses (with the reason) when no plan is active, no task is running, the id is not the running task, the message is empty, or the run has no live channel. Framing, budgets and recording are the executor's (§7.5); the tool only reports what happened. |
-| `plan_status` | — | Read-only: active plan state (goal, repo, **review line** (status + doc-drift verdict + `reviewed@vN, now vM`), task log w/ digests, outlook, counts) + any stale/interrupted plans found on disk (recovery affordance). The review line is the pre-dispatch warning surface: if the plan of record changed after approval it says `⚠ DOC DRIFTED … dispatch will re-arm the gate` (and `⏸ pending` while unapproved) — a pure re-hash of a local file, so it never mutates state and cannot disagree with the gate (one detector, `reviewDriftCheck`, shared with `dispatch_task`). Task lines carry `steered ×N` when the worker was steered mid-run (§7.5) and `→ resumed by tN` / `resumes tN` on the two halves of a resume chain (§5.3, §6.1). The counts line applies the same closed-by-resume split as `complete_plan`'s warning, and an `Outlook → tasks:` block pairs each `tN` with the outlook item it came from (exact title, `(nearest match?)` for a best-effort one, `—` unmapped, plus any outlook item no task consumed) — the read-only bridge between the doc's editorial numbering and the engine's dispatch order; it is computed at render time and NEVER written to the plan doc, whose hash is the review gate (§5.5). |
+| `plan_status` | — | Read-only: active plan state (goal, repo, **review line** (status + doc-drift verdict + `reviewed@vN, now vM`), task log w/ digests, outlook, counts) + the `standing rules:` echo (byte count + the injected copy, when `Plan.notes` is set — §6.1) + a "Recent scouts for this repo" block (this repo's scout scratch plans, newest first, capped — §7.4) + any stale/interrupted plans found on disk (recovery affordance). The review line is the pre-dispatch warning surface: if the plan of record changed after approval it says `⚠ DOC DRIFTED … dispatch will re-arm the gate` (and `⏸ pending` while unapproved) — a pure re-hash of a local file, so it never mutates state and cannot disagree with the gate (one detector, `reviewDriftCheck`, shared with `dispatch_task`). Task lines carry `steered ×N` when the worker was steered mid-run (§7.5) and `→ resumed by tN` / `resumes tN` on the two halves of a resume chain (§5.3, §6.1). The counts line applies the same closed-by-resume split as `complete_plan`'s warning, and an `Outlook → tasks:` block pairs each `tN` with the outlook item it came from — matched in TIERS, because the conductor re-titles at dispatch: exact after title normalization (casefold, punctuation/arrows, bare articles), else shared mission text (the protocol asks the conductor to reuse/adapt the item's pre-drafted mission, so this is the strongest signal after an exact title), else thresholded token containment; both non-exact tiers render `(nearest match?)`, `—` is unmapped, and any outlook item no task consumed is listed after the tasks (an item matched by a fuzzy tier is NOT listed there) — the read-only bridge between the doc's editorial numbering and the engine's dispatch order, computed at render time and NEVER written to the plan doc, whose hash is the review gate (§5.5). Mapping is non-exclusive (a resume chain maps two tasks to one item); within one task a fuzzy match never displaces an exact one. |
 
 Tool descriptions + `promptGuidelines` teach the conductor the loop. Long-running
 `dispatch_task` supports live rendering (§9.3).
@@ -844,6 +860,11 @@ Idle-with-plan: `… · 3 done · 12 planned · idle`. Cleared on `complete_plan
 While a review is pending the line carries a `⏸ review pending` suffix (approved
 reviews show `review ✓`); a superseded plan shows `↪ superseded`.
 
+A running **scout** (§5.4, §8.1) has no plan of its own to show, so it takes the line
+instead: `⏳ scout api-scan — running 12s · ctx 4k/131k` (`ui.scoutWidgetLines`) — the
+same ctx/turns segments as a task row, naming the scout rather than a plan. It owns the
+widget only while it runs; the active plan's line is restored when it finishes.
+
 ### 9.2 `/plan` overlay (custom TUI, read-only; `ctx.ui.custom`, TUI mode only)
 
 - **Tasks pane:** `id · status icon (✓ ✗ ⏳ ↷⌀) · title · peak ctx · duration · profile
@@ -920,7 +941,9 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
   The print-mode console fallback stays quiet: only →/✗/⚠ lines stream to the console.
 - Result: status icon, digest, changed-file count, `turns ↑ ↓ R W · ctx peak · duration`,
   report path; **`· <profile> · <thinking|no-thinking>`** appended when a profile was in
-  play; expand (Ctrl+O) → full digest + open-issues list. Done tasks that
+  play; expand (Ctrl+O) → full digest + open-issues list. The git-derived `landed:` line
+  (§10) rides the tool's **text** result above the digest (`formatDispatchResult`), not the
+  compact tool row — the row stays a one-glance budget/status surface. Done tasks that
   finished at the hard ceiling carry a `⚠ over budget` indicator (and `· ⚠over` in the
   collapsed stats line); task lists flag them `⚠ over-budget`. Done tasks stopped at the
   turn cap carry `⚠ over turns` (and `· ⚠over-turns` in the collapsed stats line).
@@ -931,6 +954,15 @@ reviews show `review ✓`); a superseded plan shows `↪ superseded`.
 
 - Plan start/complete → `notify`.
 - Task failure → `notify(warning)` with reason (conductor still gets the tool result).
+- Task start → `notify(info)` (`▶ <plan> <tN> "<title>" started (cwd <repo>)`), so a
+  delegated run is audible at the moment it takes the machine.
+- Review gate **re-armed** → `notify(warning)` naming the drift class and where to re-approve
+  (`/plan` key `a`, or `/planreview approve`) — one shared announcement for every re-arm path
+  (§5.5), and the reason the human learns about a post-approval edit at the moment it happens
+  rather than from the conductor's next message.
+- Scout start/finish → `notify(info)` (`▶ scout "<title>" started (cwd <repo>)`, then
+  `✓ scout "<title>" done — report: <path>`; a non-done scout is a `warning`) — a scout is not
+  plan-bound, so without this it would run with no operator-visible footprint at all (§9.1).
 - Startup recovery scan finds interrupted plans → `notify(info)` once.
 
 ## 10. Git policy

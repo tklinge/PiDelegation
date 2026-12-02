@@ -17,7 +17,10 @@ What that commitment turns into, one line each:
 
 - **A digest, not a transcript.** Each task reports a structured ≤1.5 KB
   digest (`digestCapBytes: 1536`) and the conductor's context receives the
-  digest rather than the worker transcript.
+  digest rather than the worker transcript. Its last bullet is a mandated
+  `caveat:` line — what the worker did *not* verify — and the full report ends
+  with a `## Caveats / could not verify` section the conductor does not see
+  (DESIGN.md §6.2): an unqualified "done" is treated as an unfinished claim.
 - **Budgets are enforced, not suggested.** Per-task context ceiling, turn
   limits, and loop detection are checked in the worker's guard loop and abort
   it, so a stalled or looping worker costs a bounded amount of time and tokens.
@@ -151,7 +154,8 @@ Configuration: `~/.pi/agent/delegation.json` (global) overlaid key-by-key by
 `<repo>/.pi/delegation.json` — budgets, caps, and named model profiles. See
 [DESIGN.md §11](./DESIGN.md). Plan state is stored in
 `~/.pi/plans/<plan-id>/` (never inside the target repo) — including each task's
-`artifacts/<taskId>/` dir, the durable home for worker output a later task must read
+`artifacts/<taskId>/` dir (and the scout copies under `artifacts/scout-<n>-<slug>/`), the
+durable home for worker output a later task must read
 (`/tmp` is not durable; see DESIGN.md §7.4).
 
 > **Install shape matters (AGENTS.md → "Extension loading is realpath-deduped"):** pi
