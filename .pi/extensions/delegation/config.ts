@@ -150,8 +150,7 @@ export function renderProfileTable(cfg: DelegationConfig, header = "Available mo
 	const names = Object.keys(profiles);
 	if (names.length === 0) return "";
 	const lines = [header];
-	for (const name of names) {
-		const p = profiles[name];
+	for (const [name, p] of Object.entries(profiles)) {
 		const budget = resolveEffectiveBudget(cfg, name);
 		let line = ` - ${name} (${p.model}, ${p.thinking ? `thinking ${p.thinking}` : "no thinking"}, · ${kNotation(budget)} budget)`;
 		if (p.description) line += `: ${p.description}`;

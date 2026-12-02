@@ -2200,12 +2200,12 @@ function registerTools(pi: ExtensionAPI): void {
 			const plan = getActivePlan();
 			if (!plan) throw new Error("steer_worker: no active plan in this session — nothing is running.");
 			const running = plan.tasks.filter((t) => t.status === "running");
-			if (running.length === 0) {
+			const [target] = running;
+			if (!target) {
 				throw new Error(`steer_worker: no running task in plan ${plan.id} — the note would go nowhere (dispatch_task first, or resume).`);
 			}
 			const text = typeof params.message === "string" ? params.message.trim() : "";
 			if (!text) throw new Error("steer_worker: message is empty — nothing to send.");
-			const target = running[0];
 			// Optional caller-side guard: with serial execution there is exactly one running
 			// task, so an id mismatch means the conductor is confused about state — refuse.
 			const wantId = typeof params.taskId === "string" ? params.taskId.trim() : "";
@@ -2612,7 +2612,14 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 
 	const resumeMatch = argStr.match(/^--resume\s+(\S+)(?::(t\d+))?$/);
 	if (resumeMatch) {
-		const [, planArg, taskArg] = resumeMatch;
+		const planArg = resumeMatch[1];
+		if (!planArg) {
+			// unreachable for this pattern — `(?::(t\d+))?` is the only optional group, so a
+			// successful match always binds group 1 to at least one non-space character
+			emit(ctx, "Usage: /delegation-test --resume <planId>[:tN]");
+			return;
+		}
+		const taskArg = resumeMatch[2];
 		const plan = loadPlan(planArg);
 		if (!plan) {
 			emit(ctx, `No such plan: ${planArg}`);

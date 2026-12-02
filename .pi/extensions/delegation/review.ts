@@ -80,6 +80,15 @@ export interface ParsedPlanDoc {
 	contentHash: string;
 }
 
+/** Group 1 of a regex match, as a string. The five patterns in `parsePlanFile`
+ * below all have a mandatory `(.+)`/`(.+?)` first group, so the `""` branch is
+ * unreachable there — it is the total form of the read (a group that did not
+ * participate has no text), and `""` is already that parser's "no goal" / "no
+ * text" value. Do NOT reuse it for a pattern with an optional group. */
+function firstGroup(m: RegExpMatchArray): string {
+	return m[1] ?? "";
+}
+
 /** Parse a plan-of-record markdown doc (DESIGN.md §5.5). Pure — no I/O. */
 export function parsePlanFile(content: string): ParsedPlanDoc {
 	const lines = content.split(/\r?\n/);
@@ -91,13 +100,13 @@ export function parsePlanFile(content: string): ParsedPlanDoc {
 		if (!goal) {
 			const h = line.match(/^#\s+(.+?)\s*$/);
 			if (h) {
-				goal = h[1].trim();
+				goal = firstGroup(h).trim();
 				continue;
 			}
 		}
 		const item = line.match(/^-\s*\[\s?\]\s+(.+?)\s*$/);
 		if (item) {
-			const text = item[1].trim();
+			const text = firstGroup(item).trim();
 			if (/^\(.*\)$/.test(text)) {
 				current = null; // placeholder line, e.g. "(no outlook yet)"
 				continue;
@@ -113,12 +122,12 @@ export function parsePlanFile(content: string): ParsedPlanDoc {
 		if (current) {
 			const sub = raw.trim().match(/^-\s+(.+)$/);
 			if (sub) {
-				const text = sub[1].trim();
+				const text = firstGroup(sub).trim();
 				const pm = text.match(/^profile:\s*(.+)$/);
 				const mm = text.match(/^mission:\s*(.+)$/);
-				if (pm) current.profile = pm[1].trim();
+				if (pm) current.profile = firstGroup(pm).trim();
 				else if (mm)
-					current.mission = mm[1].trim(); // single-line in the doc form; the tool field is free-form
+					current.mission = firstGroup(mm).trim(); // single-line in the doc form; the tool field is free-form
 				else current.detail = current.detail ? `${current.detail} ${text}` : text;
 			}
 		}
@@ -126,8 +135,8 @@ export function parsePlanFile(content: string): ParsedPlanDoc {
 	if (!goal) {
 		const idx = lines.findIndex((l) => /^##\s+Context\s*$/i.test(l.trim()));
 		if (idx >= 0) {
-			for (let i = idx + 1; i < lines.length; i++) {
-				const t = lines[i].trim();
+			for (const rest of lines.slice(idx + 1)) {
+				const t = rest.trim();
 				if (!t) continue;
 				if (/^#/.test(t)) break;
 				goal = t;
@@ -332,13 +341,21 @@ function lineDiffCounts(a: string[], b: string[]): { added: number; removed: num
 	for (let i = 1; i <= ma.length; i++) {
 		cur[0] = 0;
 		for (let j = 1; j <= mb.length; j++) {
-			cur[j] = ma[i - 1] === mb[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]);
+			// Typed-array reads are total: an index outside the buffer reads 0, so `?? 0`
+			// restates the runtime value rather than inventing one. All three indices are
+			// in [0, mb.length] by the loop bounds and the two zero-length early returns.
+			const diag = prev[j - 1] ?? 0;
+			const above = prev[j] ?? 0;
+			const left = cur[j - 1] ?? 0;
+			cur[j] = ma[i - 1] === mb[j - 1] ? diag + 1 : Math.max(above, left);
 		}
 		const swap = prev;
 		prev = cur;
 		cur = swap;
 	}
-	const matched = prev[mb.length];
+	// prev.length === mb.length + 1, so mb.length is its last index; `?? 0` is the
+	// typed array's own out-of-range value (the answer an empty LCS row would give).
+	const matched = prev[mb.length] ?? 0;
 	return { added: mb.length - matched, removed: ma.length - matched };
 }
 

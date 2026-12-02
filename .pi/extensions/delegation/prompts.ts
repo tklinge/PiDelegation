@@ -265,7 +265,9 @@ export function capToBytes(text: string, maxBytes: number): [string, number] {
 		let tailStart = cps.length;
 		let tb = 0;
 		for (let i = cps.length - 1; i >= 0; i--) {
-			const b = Buffer.byteLength(cps[i], "utf8");
+			const cp = cps[i];
+			if (cp === undefined) continue; // unreachable: i is bounded by cps.length
+			const b = Buffer.byteLength(cp, "utf8");
 			if (tb + b > tailBudget) break;
 			tb += b;
 			tailStart = i;
@@ -290,14 +292,18 @@ export function capToBytes(text: string, maxBytes: number): [string, number] {
 	const tailBudget = keep - Math.floor(keep * 0.7);
 	let take = 0;
 	for (let i = end - 1; i >= 0; i--) {
-		const add = Buffer.byteLength(lines[i], "utf8") + 1;
+		const line = lines[i];
+		if (line === undefined) continue; // unreachable: i < end ≤ lines.length
+		const add = Buffer.byteLength(line, "utf8") + 1;
 		if (take > 0 && width(end) - width(i) + add > tailBudget) break;
 		take++;
 	}
 	const headBudget = Math.max(20, keep - (width(end) - width(end - take)));
 	let give = 0;
 	for (let i = 0; i < end - take; i++) {
-		const add = Buffer.byteLength(lines[i], "utf8") + 1;
+		const line = lines[i];
+		if (line === undefined) continue; // unreachable: end - take ≤ lines.length
+		const add = Buffer.byteLength(line, "utf8") + 1;
 		if (give > 0 && width(give) + add > headBudget) break;
 		give++;
 	}

@@ -919,7 +919,8 @@ export function outlookTaskMap(plan: Plan): OutlookTaskMap {
 			}
 		}
 		if (idx >= 0) consumed.add(idx);
-		tasks.push({ taskId: t.id, outlook: idx >= 0 ? items[idx].title : null, nearest: via !== null && via !== "exact", via });
+		const hit = idx >= 0 ? items[idx] : undefined;
+		tasks.push({ taskId: t.id, outlook: hit ? hit.title : null, nearest: via !== null && via !== "exact", via });
 	}
 	return { tasks, unconsumed: items.filter((_, i) => !consumed.has(i)).map((o) => o.title) };
 }

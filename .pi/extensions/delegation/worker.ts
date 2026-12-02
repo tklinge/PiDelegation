@@ -1169,7 +1169,7 @@ export function hashWorkingTreePaths(repo: string, paths: string[], maxPaths = 2
 		const hashes = stdout.split("\n").filter(Boolean);
 		if (hashes.length !== onDisk.length) return out; // unusable pairing → degrade
 		onDisk.forEach((p, i) => {
-			out[p] = hashes[i];
+			out[p] = hashes[i] ?? ABSENT_HASH;
 		});
 		return out;
 	} catch {

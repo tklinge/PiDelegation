@@ -246,8 +246,7 @@ export function renderOutlookItem(item: string | OutlookItem): string {
 export function staleOutlookMarkers(plan: Plan): Map<number, string> {
 	const markers = new Map<number, string>();
 	const ran = plan.tasks.filter((t) => t.status !== "running");
-	for (let i = 0; i < plan.outlook.length; i++) {
-		const item = plan.outlook[i];
+	for (const [i, item] of plan.outlook.entries()) {
 		const o = normalizeTitle(typeof item === "string" ? item : item.title);
 		if (o.length < 4) continue; // too short to match reliably
 		for (const t of ran) {
@@ -1018,6 +1017,7 @@ export class PlanOverlayComponent {
 			if (start > 0) lines.push(f("dim", `  … ${start} earlier task(s) (↑/↓ scrolls)`));
 			for (let i = start; i < Math.min(nTasks, start + maxTasks); i++) {
 				const t = plan.tasks[i];
+				if (t === undefined) break; // unreachable: i < nTasks and plan.tasks is a dense array
 				const isSelected = i === this.selected;
 				const cursor = isSelected ? ">" : " ";
 				const iconColor = t.status === "done" ? "success" : t.status === "running" ? "warning" : t.status === "failed" ? "error" : "muted";
@@ -1072,9 +1072,9 @@ export class PlanOverlayComponent {
 			lines.push(f("toolTitle", this.opts.theme.bold(`OUTLOOK (${plan.outlook.length}) — advisory`)));
 			if (plan.outlook.length === 0) lines.push(f("dim", "  (empty)"));
 			const maxOutlook = 15;
-			for (let i = 0; i < Math.min(plan.outlook.length, maxOutlook); i++) {
+			for (const [i, o] of plan.outlook.slice(0, maxOutlook).entries()) {
 				const staleAs = stale.get(i);
-				const line = staleAs ? f("dim", `  ${i + 1}. ${renderOutlookItem(plan.outlook[i])}  ‹ran as ${staleAs}›`) : f("muted", `  ${i + 1}. ${renderOutlookItem(plan.outlook[i])}`);
+				const line = staleAs ? f("dim", `  ${i + 1}. ${renderOutlookItem(o)}  ‹ran as ${staleAs}›`) : f("muted", `  ${i + 1}. ${renderOutlookItem(o)}`);
 				lines.push(line);
 			}
 			if (plan.outlook.length > maxOutlook) lines.push(f("dim", `  … ${plan.outlook.length - maxOutlook} more`));
@@ -1129,9 +1129,7 @@ export class PlanOverlayComponent {
 		const maxOffset = Math.max(0, total - 1);
 		const offset = Math.min(this.reportOffset, maxOffset);
 		const end = Math.min(total, offset + page);
-		for (let i = offset; i < end; i++) {
-			lines.push(f("muted", body[i]));
-		}
+		for (const line of body.slice(offset, end)) lines.push(f("muted", line));
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`));
 		return lines;
@@ -1149,9 +1147,7 @@ export class PlanOverlayComponent {
 		const maxOffset = Math.max(0, total - 1);
 		const offset = Math.min(this.missionOffset, maxOffset);
 		const end = Math.min(total, offset + page);
-		for (let i = offset; i < end; i++) {
-			lines.push(f("muted", body[i]));
-		}
+		for (const line of body.slice(offset, end)) lines.push(f("muted", line));
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`));
 		return lines;
@@ -1252,7 +1248,7 @@ export class PlanOverlayComponent {
 		const total = body.length;
 		const offset = Math.min(this.planOffset, Math.max(0, total - 1));
 		const end = Math.min(total, offset + page);
-		for (let i = offset; i < end; i++) lines.push(f("muted", body[i]));
+		for (const line of body.slice(offset, end)) lines.push(f("muted", line));
 		if (this.flashMsg && Date.now() < this.flashUntil) lines.push(f("warning", `  ⚠ ${this.flashMsg}`));
 		lines.push(f("dim", `  lines ${offset + 1}–${end} of ${total || 0} · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`));
 		return lines;
@@ -1275,7 +1271,7 @@ export class PlanOverlayComponent {
 		const total = body.length;
 		const offset = Math.min(this.goalOffset, Math.max(0, total - 1));
 		const end = Math.min(total, offset + page);
-		for (let i = offset; i < end; i++) lines.push(f("muted", body[i]));
+		for (const line of body.slice(offset, end)) lines.push(f("muted", line));
 		lines.push(f("dim", `  ${total} line(s) · ↑/↓ j/k pgup/pgdn · ctrl-a/ctrl-e top/end · esc/ctrl-c back`));
 		return lines;
 	}
@@ -1367,8 +1363,7 @@ export class PlanOverlayComponent {
 			lines.push(f("dim", "  (no worker output yet)"));
 		} else {
 			const end = Math.min(total, top + page);
-			for (let i = top; i < end; i++) {
-				const l = wrapped[i];
+			for (const l of wrapped.slice(top, end)) {
 				lines.push(f(l.startsWith("→") ? "muted" : l.startsWith("✗") || l.startsWith("⚠") ? "warning" : "dim", l));
 			}
 		}
