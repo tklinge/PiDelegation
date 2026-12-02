@@ -7,12 +7,12 @@
  * PI_JITI env var, or auto-derive from `which pi` (shared harness:
  * test/helpers/harness.mjs — jiti locator, watchdog, check counter).
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCheck, createWatchdog, importCreateJiti } from "./helpers/harness.mjs";
+import { createCheck, createWatchdog, findJiti, importCreateJiti } from "./helpers/harness.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -21,7 +21,11 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const wd = createWatchdog({ capMs: 180000 });
 const section = wd.section;
 
-const { createJiti } = await importCreateJiti();
+// resolved while the REAL HOME is still in effect; also handed to the
+// runGit child fixture so the child locates the SAME pi install (it inherits
+// the faked HOME below)
+const jitiPath = findJiti();
+const { createJiti } = await importCreateJiti(jitiPath);
 // Fake HOME BEFORE importing the extension (plan rule: tests must never touch
 // the real ~/.pi/plans). The jiti locator above already resolved against the
 // real home, so faking it here is safe; worker.ts itself never reads HOME.
@@ -1324,299 +1328,328 @@ section("17. steer-channel");
 // moved HEAD), and syncSleepMs (blocking sleep of the synchronous recovery
 // scan). taskFileDelta itself stays covered by section 10 — not duplicated.
 section("18. worker-runtime-symbols");
-{
-	// ---------------------------------------------------------------- isJsonObject
-	// The predicate gates every parsed worker-stdout line before any field read
-	// (mapEventLine / parseMessageEnd). Rejecting arrays/null/primitives is the
-	// load-bearing part; the __proto__ case pins what the predicate does NOT do.
-	check("jsonobj-accepts-empty-object", isJsonObject({}) === true);
-	check("jsonobj-accepts-plain-object", isJsonObject({ type: "session", id: "s" }) === true);
-	check(
-		"jsonobj-rejects-arrays",
-		isJsonObject([]) === false && isJsonObject([1, 2]) === false,
-		"arrays are objects — the Array.isArray guard is what keeps an ev.type field-read off a list",
-	);
-	check("jsonobj-rejects-null", isJsonObject(null) === false, 'typeof null === "object" — the explicit null guard is load-bearing');
-	check(
-		"jsonobj-rejects-primitives",
-		isJsonObject("") === false && isJsonObject("session") === false && isJsonObject(0) === false && isJsonObject(true) === false && isJsonObject(undefined) === false,
-		"incl. empty string (falsy but not object)",
-	);
-	check(
-		"jsonobj-rejects-malformed-json-via-parse",
-		(() => {
-			try {
-				return isJsonObject(JSON.parse('{"type":'));
-			} catch {
-				return "throws-before-predicate";
-			}
-		})() === "throws-before-predicate",
-		"malformed JSON never reaches the predicate — JSON.parse throws first (mapEventLine's catch drops the line)",
-	);
-	check(
-		"jsonobj-parses-jsonl-frames",
-		isJsonObject(JSON.parse('{"type":"agent_settled"}')) === true &&
-			isJsonObject(JSON.parse("[]")) === false &&
-			isJsonObject(JSON.parse("null")) === false &&
-			isJsonObject(JSON.parse('"x"')) === false &&
-			isJsonObject(JSON.parse("3")) === false,
-		"the predicate over JSON.parse output: objects pass, every other JSON value form fails",
-	);
-	// A frame whose key list includes __proto__/constructor: the predicate
-	// RETURNS TRUE (it is a shape check, not a sanitizer). That is safe only
-	// because JSON.parse does NOT invoke setters (the parsed __proto__ is a
-	// plain own property — prototype untouched) and because every reader here
-	// only reads named fields (ev.type, ev.args…), never writes keys into a
-	// shared object. Pinned so a future refactor that starts MERGING parsed
-	// frames into shared objects sees this test and re-thinks.
-	{
-		const frame = JSON.parse('{"__proto__":{"polluted":"yes"},"constructor":"x"}');
-		check(
-			"jsonobj-proto-frame-accepted-but-inert",
-			isJsonObject(frame) === true &&
-				Object.getPrototypeOf(frame) === Object.prototype &&
-				{}.polluted === undefined &&
-				Object.prototype.polluted === undefined &&
-				Object.prototype.hasOwnProperty.call(frame, "__proto__"),
-			"true (shape check), yet JSON.parse made __proto__ an own data property — prototype unchanged, nothing polluted",
-		);
-	}
-
-	// ---------------------------------------------------------------- summarizeToolCall
-	// Live-view line renderer. Two truncation regimes coexist: the known-tool
-	// branches slice the FIELD at 80 chars (no ellipsis), the default branch
-	// truncates the stringified ARGS at 60 WITH an ellipsis. Both boundaries
-	// pinned just-under / exactly-at / just-over — this is where over-long args
-	// used to blow out the widget line.
-	check("summarize-bash", summarizeToolCall("bash", { command: "git status --porcelain" }) === "→ bash git status --porcelain");
-	check(
-		"summarize-read-edit-write",
-		summarizeToolCall("read", { file_path: "src/a.ts" }) === "→ read src/a.ts" &&
-			summarizeToolCall("edit", { file_path: "b.ts" }) === "→ edit b.ts" &&
-			summarizeToolCall("write", { path: "c.md" }) === "→ write c.md",
-		"read/edit/write all render → <tool> <path>; read falls back to .path when .file_path is absent",
-	);
-	check(
-		"summarize-read-filepath-wins-over-path",
-		summarizeToolCall("read", { file_path: "real.ts", path: "other.ts" }) === "→ read real.ts",
-		"the ?? ordering is file_path ?? path — pinned so a swap cannot silently re-point live lines",
-	);
-	check(
-		"summarize-empty-or-absent-input",
-		summarizeToolCall("bash", {}) === "→ bash " &&
-			summarizeToolCall("read", {}) === "→ read " &&
-			summarizeToolCall("bash", null) === "→ bash " &&
-			summarizeToolCall("bash", undefined) === "→ bash ",
-		"known tool + no/empty/null args → label + trailing space (empty field, not an error)",
-	);
-	check(
-		"summarize-unknown-tool",
-		summarizeToolCall("dispatch_task", { planId: "p", taskId: "t" }) === '→ dispatch_task {"planId":"p","taskId":"t"}',
-		"unknown tool → JSON.stringify of the whole args object",
-	);
-	check(
-		"summarize-unknown-tool-undefined-args-falls-back",
-		summarizeToolCall("weird", undefined) === "→ weird" && summarizeToolCall("weird", () => 1) === "→ weird",
-		"JSON.stringify(undefined) is undefined → s.length throws → catch yields the bare label (also for a non-serializable function arg)",
-	);
-	{
-		// known-tool boundary: slice(0, 80), NO ellipsis
-		const s79 = "a".repeat(79);
-		const s80 = "b".repeat(80);
-		const s81 = "c".repeat(81);
-		check(
-			"summarize-bash-truncation-80",
-			summarizeToolCall("bash", { command: s79 }) === `→ bash ${s79}` &&
-				summarizeToolCall("bash", { command: s80 }) === `→ bash ${s80}` &&
-				summarizeToolCall("bash", { command: s81 }) === `→ bash ${"c".repeat(80)}`,
-			"79 kept, 80 kept exactly, 81 → first 80 (silently, no ellipsis marker)",
-		);
-		// default-branch boundary: stringify longer than 60 → slice(0,60) + "…".
-		// {"x":"<52 a>"} stringifies to exactly 60 chars; one more char → 61.
-		const j60 = JSON.stringify({ x: "a".repeat(52) });
-		const j61 = JSON.stringify({ x: "b".repeat(53) });
-		check("summarize-truncation-fixture-lengths", j60.length === 60 && j61.length === 61, `stringified lengths are ${j60.length}/${j61.length} — must straddle the 60 boundary`);
-		check(
-			"summarize-unknown-truncation-60",
-			summarizeToolCall("tool", { x: "a".repeat(52) }) === `→ tool ${j60}` && summarizeToolCall("tool", { x: "b".repeat(53) }) === `→ tool ${j61.slice(0, 60)}…`,
-			"60 kept whole, 61 → first 60 + …",
-		);
-	}
-
-	// ---------------------------------------------------------------- runGit
-	// The documented contract (AGENTS.md "Git noise in non-repo dirs"): a git
-	// call in a non-repo dir must NEVER leak `fatal: not a git repository` to
-	// the user's terminal, and must return null instead of throwing.
-	{
-		const dirs = [];
+// ---------------------------------------------------------------- isJsonObject
+// The predicate gates every parsed worker-stdout line before any field read
+// (mapEventLine / parseMessageEnd). Rejecting arrays/null/primitives is the
+// load-bearing part; the __proto__ case pins what the predicate does NOT do.
+check("jsonobj-accepts-empty-object", isJsonObject({}) === true);
+check("jsonobj-accepts-plain-object", isJsonObject({ type: "session", id: "s" }) === true);
+check(
+	"jsonobj-rejects-arrays",
+	isJsonObject([]) === false && isJsonObject([1, 2]) === false,
+	"arrays are objects — the Array.isArray guard is what keeps an ev.type field-read off a list",
+);
+check("jsonobj-rejects-null", isJsonObject(null) === false, 'typeof null === "object" — the explicit null guard is load-bearing');
+check(
+	"jsonobj-rejects-primitives",
+	isJsonObject("") === false && isJsonObject("session") === false && isJsonObject(0) === false && isJsonObject(true) === false && isJsonObject(undefined) === false,
+	"incl. empty string (falsy but not object)",
+);
+check(
+	"jsonobj-rejects-malformed-json-via-parse",
+	(() => {
 		try {
-			const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-runGit-"));
-			dirs.push(nonRepo);
-			// spy on the parent's stderr stream during the call
-			const writes = [];
-			const origWrite = process.stderr.write.bind(process.stderr);
-			process.stderr.write = (chunk, ...rest) => {
-				writes.push(String(chunk));
-				return true;
-			};
-			let threw = null;
-			let result;
+			return isJsonObject(JSON.parse('{"type":'));
+		} catch {
+			return "throws-before-predicate";
+		}
+	})() === "throws-before-predicate",
+	"malformed JSON never reaches the predicate — JSON.parse throws first (mapEventLine's catch drops the line)",
+);
+check(
+	"jsonobj-parses-jsonl-frames",
+	isJsonObject(JSON.parse('{"type":"agent_settled"}')) === true &&
+		isJsonObject(JSON.parse("[]")) === false &&
+		isJsonObject(JSON.parse("null")) === false &&
+		isJsonObject(JSON.parse('"x"')) === false &&
+		isJsonObject(JSON.parse("3")) === false,
+	"the predicate over JSON.parse output: objects pass, every other JSON value form fails",
+);
+// A frame whose key list includes __proto__/constructor: the predicate
+// RETURNS TRUE (it is a shape check, not a sanitizer). That is safe only
+// because JSON.parse does NOT invoke setters (the parsed __proto__ is a
+// plain own property — prototype untouched) and because every reader here
+// only reads named fields (ev.type, ev.args…), never writes keys into a
+// shared object. Pinned so a future refactor that starts MERGING parsed
+// frames into shared objects sees this test and re-thinks.
+{
+	const frame = JSON.parse('{"__proto__":{"polluted":"yes"},"constructor":"x"}');
+	check(
+		"jsonobj-proto-frame-accepted-but-inert",
+		isJsonObject(frame) === true &&
+			Object.getPrototypeOf(frame) === Object.prototype &&
+			{}.polluted === undefined &&
+			Object.prototype.polluted === undefined &&
+			Object.hasOwn(frame, "__proto__"),
+		"true (shape check), yet JSON.parse made __proto__ an own data property — prototype unchanged, nothing polluted",
+	);
+}
+
+// ---------------------------------------------------------------- summarizeToolCall
+// Live-view line renderer. Two truncation regimes coexist: the known-tool
+// branches slice the FIELD at 80 chars (no ellipsis), the default branch
+// truncates the stringified ARGS at 60 WITH an ellipsis. Both boundaries
+// pinned just-under / exactly-at / just-over — this is where over-long args
+// used to blow out the widget line.
+check("summarize-bash", summarizeToolCall("bash", { command: "git status --porcelain" }) === "→ bash git status --porcelain");
+check(
+	"summarize-read-edit-write",
+	summarizeToolCall("read", { file_path: "src/a.ts" }) === "→ read src/a.ts" &&
+		summarizeToolCall("edit", { file_path: "b.ts" }) === "→ edit b.ts" &&
+		summarizeToolCall("write", { path: "c.md" }) === "→ write c.md",
+	"read/edit/write all render → <tool> <path>; read falls back to .path when .file_path is absent",
+);
+check(
+	"summarize-read-filepath-wins-over-path",
+	summarizeToolCall("read", { file_path: "real.ts", path: "other.ts" }) === "→ read real.ts",
+	"the ?? ordering is file_path ?? path — pinned so a swap cannot silently re-point live lines",
+);
+check(
+	"summarize-empty-or-absent-input",
+	summarizeToolCall("bash", {}) === "→ bash " &&
+		summarizeToolCall("read", {}) === "→ read " &&
+		summarizeToolCall("bash", null) === "→ bash " &&
+		summarizeToolCall("bash", undefined) === "→ bash ",
+	"known tool + no/empty/null args → label + trailing space (empty field, not an error)",
+);
+check(
+	"summarize-unknown-tool",
+	summarizeToolCall("dispatch_task", { planId: "p", taskId: "t" }) === '→ dispatch_task {"planId":"p","taskId":"t"}',
+	"unknown tool → JSON.stringify of the whole args object",
+);
+check(
+	"summarize-unknown-tool-undefined-args-falls-back",
+	summarizeToolCall("weird", undefined) === "→ weird" && summarizeToolCall("weird", () => 1) === "→ weird",
+	"JSON.stringify(undefined) is undefined → s.length throws → catch yields the bare label (also for a non-serializable function arg)",
+);
+{
+	// known-tool boundary: slice(0, 80), NO ellipsis
+	const s79 = "a".repeat(79);
+	const s80 = "b".repeat(80);
+	const s81 = "c".repeat(81);
+	check(
+		"summarize-bash-truncation-80",
+		summarizeToolCall("bash", { command: s79 }) === `→ bash ${s79}` &&
+			summarizeToolCall("bash", { command: s80 }) === `→ bash ${s80}` &&
+			summarizeToolCall("bash", { command: s81 }) === `→ bash ${"c".repeat(80)}`,
+		"79 kept, 80 kept exactly, 81 → first 80 (silently, no ellipsis marker)",
+	);
+	// default-branch boundary: stringify longer than 60 → slice(0,60) + "…".
+	// {"x":"<52 a>"} stringifies to exactly 60 chars; one more char → 61.
+	const j60 = JSON.stringify({ x: "a".repeat(52) });
+	const j61 = JSON.stringify({ x: "b".repeat(53) });
+	check("summarize-truncation-fixture-lengths", j60.length === 60 && j61.length === 61, `stringified lengths are ${j60.length}/${j61.length} — must straddle the 60 boundary`);
+	check(
+		"summarize-unknown-truncation-60",
+		summarizeToolCall("tool", { x: "a".repeat(52) }) === `→ tool ${j60}` && summarizeToolCall("tool", { x: "b".repeat(53) }) === `→ tool ${j61.slice(0, 60)}…`,
+		"60 kept whole, 61 → first 60 + …",
+	);
+}
+
+// ---------------------------------------------------------------- runGit
+// The documented contract (AGENTS.md "Git noise in non-repo dirs"): a git
+// call in a non-repo dir must NEVER leak `fatal: not a git repository` to
+// the user's terminal, and must return null instead of throwing.
+//
+// The no-leak half of that is a property of DESCRIPTOR 2, so it is observed
+// on descriptor 2: runGit runs in a CHILD process
+// (test/helpers/rungit-child.mjs) whose fd 2 the parent captures with
+// stdio:["ignore","pipe","pipe"]. The earlier revision of these two checks
+// spied on the parent's `process.stderr.write` and so could not fail —
+// execFileSync hands git the fd, and an "inherit" regression writes past
+// any JS-level spy (measured: guard deleted, git's fatal leaked 7×, both
+// checks still PASSed). Here a flipped stdio[2] lands in the capture.
+{
+	const dirs = [];
+	try {
+		const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-runGit-"));
+		dirs.push(nonRepo);
+		const childScript = path.join(repoRoot, "test/helpers/rungit-child.mjs");
+		// PI_JITI pins the child to the SAME pi install this suite resolved
+		// (the child inherits the faked HOME, so let it re-derive nothing)
+		const spawnChild = (mode) =>
+			spawnSync(process.execPath, [childScript, nonRepo, mode], {
+				encoding: "utf8",
+				timeout: 120_000,
+				stdio: ["ignore", "pipe", "pipe"],
+				env: { ...process.env, PI_JITI: jitiPath },
+			});
+		const parse = (out) => {
 			try {
-				result = runGit(nonRepo, ["status", "--porcelain"]);
-			} catch (e) {
-				threw = e;
-			} finally {
-				process.stderr.write = origWrite;
+				return JSON.parse(String(out).trim().split("\n").pop() ?? "");
+			} catch {
+				return null;
 			}
-			const leaked = writes.join("");
-			check("rungit-nongit-returns-null", threw === null && result === null, `threw=${threw === null ? "no" : String(threw)} result=${JSON.stringify(result)}`);
-			check("rungit-nongit-no-stderr-leak", !/not a git repository|fatal:/.test(leaked), `parent-stderr during call: ${JSON.stringify(leaked.slice(0, 120)) || "(empty)"}`);
+		};
 
-			// the same call WITHOUT the stdio guard leaks — proves the assertion has teeth
-			const leakedTeeth = (() => {
-				try {
-					return execFileSync("git", ["status", "--porcelain"], { cwd: nonRepo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).stderr ?? "";
-				} catch (e) {
-					return String(e?.stderr ?? "");
-				}
-			})();
-			check(
-				"rungit-teeth-check-guarded-vs-unguarded",
-				/not a git repository/.test(leakedTeeth),
-				"an unguarded (stderr=pipe) execFileSync DOES surface 'fatal: not a git repository' — runGit's 'ignore' is the difference",
-			);
+		// guarded = the real runGit(); its fd 2 is what a terminal would see
+		const guarded = spawnChild("guarded");
+		const guardedReport = parse(guarded.stdout);
+		const guardedFd2 = guarded.stderr ?? "";
+		// ANTI-VACUITY: an empty capture must never count as a pass, so first
+		// prove the child ran, reached runGit, and reported back. Without this
+		// check a broken spawn would make the leak assertion true by absence.
+		check(
+			"rungit-nongit-child-ran",
+			guarded.status === 0 && guardedReport?.ran === true && guardedReport.mode === "guarded",
+			`status=${String(guarded.status)} signal=${String(guarded.signal)} report=${JSON.stringify(guardedReport)} stdout=${JSON.stringify(String(guarded.stdout).slice(0, 80))} stderr=${JSON.stringify(guardedFd2.slice(0, 120))}`,
+		);
+		check(
+			"rungit-nongit-returns-null",
+			guardedReport?.threw === "none" && guardedReport?.result === null,
+			`child: threw=${JSON.stringify(guardedReport?.threw)} result=${JSON.stringify(guardedReport?.result)}`,
+		);
+		check(
+			"rungit-nongit-no-stderr-leak",
+			guardedReport?.ran === true && !/not a git repository|fatal:/.test(guardedFd2),
+			`child fd 2 bytes during the call: ${JSON.stringify(guardedFd2.slice(0, 160)) || "(empty)"}`,
+		);
 
-			// normal-repo path: stdout captured verbatim (with trailing newline —
-			// several call sites compare against "true\n" exactly), null on failure
-			const r = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-runGit-repo-"));
-			dirs.push(r);
-			const git = (args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: r, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		// Control on the CHANNEL (same dir, same spawn, same capture): the same
+		// git call with stdio[2] = "inherit" — what a regression looks like —
+		// must surface on the very fd the assertion above reads. If this fails,
+		// the capture is dead and the no-leak pass above means nothing; it also
+		// pins that git really writes that text here (else the regex could never
+		// match and the no-leak check would pass vacuously).
+		const unguarded = spawnChild("unguarded");
+		const unguardedReport = parse(unguarded.stdout);
+		const unguardedFd2 = unguarded.stderr ?? "";
+		check(
+			"rungit-teeth-check-guarded-vs-unguarded",
+			unguardedReport?.ran === true && /not a git repository/.test(unguardedFd2) && !/not a git repository/.test(guardedFd2),
+			`unguarded child fd 2: ${JSON.stringify(unguardedFd2.slice(0, 160)) || "(empty)"} | guarded child fd 2: ${JSON.stringify(guardedFd2.slice(0, 80)) || "(empty)"}`,
+		);
+
+		// normal-repo path: stdout captured verbatim (with trailing newline —
+		// several call sites compare against "true\n" exactly), null on failure
+		const r = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-runGit-repo-"));
+		dirs.push(r);
+		const git = (args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: r, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		git(["init", "-b", "main"]);
+		git(["config", "user.email", "test@example.com"]);
+		git(["config", "user.name", "Test"]);
+		check("rungit-repo-stdout", runGit(r, ["rev-parse", "--is-inside-work-tree"]) === "true\n", 'exact bytes incl. trailing newline — the !== "true\\n" guards depend on it');
+		check("rungit-repo-failing-args-null", runGit(r, ["rev-parse", "--verify", "no-such-ref"]) === null, "non-zero exit inside a repo → null, no throw");
+		check("rungit-bad-cwd-null", runGit(path.join(r, "no-such-dir"), ["status"]) === null, "nonexistent cwd → null too (ENOENT is also just an error)");
+	} finally {
+		for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+	}
+}
+
+// ---------------------------------------------------------------- gitChangedSinceSha
+// The layer under the misattribution hazard. Pins the OBSERVED shape in all
+// four directions; which of those shapes is "correct" is taskFileDelta's
+// problem (section 10), not this function's — here it is pinned by test,
+// not only by AGENTS.md prose.
+{
+	const dirs = [];
+	try {
+		const mk = (withCommit) => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-gcss-"));
+			const git = (args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 			git(["init", "-b", "main"]);
 			git(["config", "user.email", "test@example.com"]);
 			git(["config", "user.name", "Test"]);
-			check("rungit-repo-stdout", runGit(r, ["rev-parse", "--is-inside-work-tree"]) === "true\n", 'exact bytes incl. trailing newline — the !== "true\\n" guards depend on it');
-			check("rungit-repo-failing-args-null", runGit(r, ["rev-parse", "--verify", "no-such-ref"]) === null, "non-zero exit inside a repo → null, no throw");
-			check("rungit-bad-cwd-null", runGit(path.join(r, "no-such-dir"), ["status"]) === null, "nonexistent cwd → null too (ENOENT is also just an error)");
-		} finally {
-			for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
-		}
-	}
-
-	// ---------------------------------------------------------------- gitChangedSinceSha
-	// The layer under the misattribution hazard. Pins the OBSERVED shape in all
-	// four directions; which of those shapes is "correct" is taskFileDelta's
-	// problem (section 10), not this function's — here it is pinned by test,
-	// not only by AGENTS.md prose.
-	{
-		const dirs = [];
-		try {
-			const mk = (withCommit) => {
-				const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-gcss-"));
-				const git = (args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-				git(["init", "-b", "main"]);
-				git(["config", "user.email", "test@example.com"]);
-				git(["config", "user.name", "Test"]);
-				if (withCommit) {
-					fs.writeFileSync(path.join(dir, "a.txt"), "one\ntwo\nthree\nfour\nfive\n");
-					git(["add", "a.txt"]);
-					git(["commit", "-m", "init"]);
-				}
-				return { dir, git };
-			};
-
-			// non-repo → [] regardless of sha (the guard, not the diff, decides)
-			const off = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-gcss-off-"));
-			dirs.push(off);
-			check("gcss-nongit-empty", JSON.stringify(gitChangedSinceSha(off, "HEAD")) === "[]");
-
-			// (a) HEAD did NOT move during the window: dirty edit + untracked file
-			// both named, tracked-diff first, untracked second, deduplicated.
-			{
-				const { dir, git } = mk(true);
-				dirs.push(dir);
-				const sha = git(["rev-parse", "HEAD"]).trim();
-				fs.writeFileSync(path.join(dir, "a.txt"), "one\nTWO\nthree\nfour\nfive\n");
-				fs.writeFileSync(path.join(dir, "u.txt"), "u\n");
-				const got = gitChangedSinceSha(dir, sha);
-				check("gcss-head-still-moved-nothing", git(["rev-parse", "HEAD"]).trim() === sha, "sanity: this window moved no HEAD");
-				check("gcss-window-a-unmoved-head", JSON.stringify(got) === JSON.stringify(["a.txt", "u.txt"]), JSON.stringify(got));
-
-				// (b) HEAD MOVED because of a commit INSIDE the window: a tracked
-				// file committed by (here) the conductor still appears against the
-				// OLD sha — git diff <sha> cannot tell whose commit moved HEAD, so
-				// this path WOULD be charged to whoever asks about the window.
-				// This is the misattribution hazard's exact shape.
+			if (withCommit) {
+				fs.writeFileSync(path.join(dir, "a.txt"), "one\ntwo\nthree\nfour\nfive\n");
 				git(["add", "a.txt"]);
-				git(["commit", "-m", "conductor committed mid-window"]);
-				const moved = gitChangedSinceSha(dir, sha);
-				check(
-					"gcss-window-b-head-moved-still-names-committed-path",
-					git(["rev-parse", "HEAD"]).trim() !== sha && moved.includes("a.txt") && moved.includes("u.txt"),
-					`sha=${sha.slice(0, 8)} moved=${JSON.stringify(moved)} — committed path STILL charged vs the old sha; the untracked one remains (status-based)`,
-				);
-				// from the NEW sha the committed change is invisible: identical
-				// window, opposite verdict — "which sha you diffed" decides the
-				// charge, not who did the work
-				const newSha = git(["rev-parse", "HEAD"]).trim();
-				check(
-					"gcss-window-b-from-new-sha-committed-path-invisible",
-					JSON.stringify(gitChangedSinceSha(dir, newSha)) === JSON.stringify(["u.txt"]),
-					`from the post-commit sha the window reads as: ${JSON.stringify(gitChangedSinceSha(dir, newSha))}`,
-				);
-
-				// dirty-but-uncommitted also survives a HEAD move into the NEW sha's
-				// view (the two channels — tracked diff + untracked status — are independent)
-				fs.writeFileSync(path.join(dir, "a.txt"), "post-commit edit\n");
-				check(
-					"gcss-window-b-dirty-after-move",
-					JSON.stringify(gitChangedSinceSha(dir, newSha)) === JSON.stringify(["a.txt", "u.txt"]),
-					JSON.stringify(gitChangedSinceSha(dir, newSha)),
-				);
+				git(["commit", "-m", "init"]);
 			}
+			return { dir, git };
+		};
 
-			// rename (R status): `git diff --name-only <sha>` on a rename reports
-			// ONLY the destination path (git's own rename detection, default on for
-			// a --name-only diff of a staged rename), so the source path NEVER
-			// appears. A caller counting "files since sha" sees 1, not 2.
-			{
-				const { dir, git } = mk(true);
-				dirs.push(dir);
-				const sha = git(["rev-parse", "HEAD"]).trim();
-				git(["mv", "a.txt", "b.txt"]);
-				const got = gitChangedSinceSha(dir, sha);
-				check(
-					"gcss-rename-names-destination-only",
-					JSON.stringify(got) === JSON.stringify(["b.txt"]),
-					`observed: ${JSON.stringify(got)} — porcelain would say "R  a.txt -> b.txt", but the diff-based channel names only the destination; a similarity-poor rename (below git's threshold) WOULD split into del+add`,
-				);
-				// a rename detection CANNOT see (wholly different content) reads as
-				// delete+add — two paths charged, both of them real
-				git(["mv", "b.txt", "c.txt"]);
-				fs.writeFileSync(path.join(dir, "c.txt"), "entirely\ndifferent\ncontent\nnow\n");
-				const split = gitChangedSinceSha(dir, sha);
-				check("gcss-low-similarity-rename-charges-both-paths", split.includes("a.txt") && split.includes("c.txt") && !split.includes("b.txt"), JSON.stringify(split));
-			}
-		} finally {
-			for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+		// non-repo → [] regardless of sha (the guard, not the diff, decides)
+		const off = fs.mkdtempSync(path.join(os.tmpdir(), "pideleg-gcss-off-"));
+		dirs.push(off);
+		check("gcss-nongit-empty", JSON.stringify(gitChangedSinceSha(off, "HEAD")) === "[]");
+
+		// (a) HEAD did NOT move during the window: dirty edit + untracked file
+		// both named, tracked-diff first, untracked second, deduplicated.
+		{
+			const { dir, git } = mk(true);
+			dirs.push(dir);
+			const sha = git(["rev-parse", "HEAD"]).trim();
+			fs.writeFileSync(path.join(dir, "a.txt"), "one\nTWO\nthree\nfour\nfive\n");
+			fs.writeFileSync(path.join(dir, "u.txt"), "u\n");
+			const got = gitChangedSinceSha(dir, sha);
+			check("gcss-head-still-moved-nothing", git(["rev-parse", "HEAD"]).trim() === sha, "sanity: this window moved no HEAD");
+			check("gcss-window-a-unmoved-head", JSON.stringify(got) === JSON.stringify(["a.txt", "u.txt"]), JSON.stringify(got));
+
+			// (b) HEAD MOVED because of a commit INSIDE the window: a tracked
+			// file committed by (here) the conductor still appears against the
+			// OLD sha — git diff <sha> cannot tell whose commit moved HEAD, so
+			// this path WOULD be charged to whoever asks about the window.
+			// This is the misattribution hazard's exact shape.
+			git(["add", "a.txt"]);
+			git(["commit", "-m", "conductor committed mid-window"]);
+			const moved = gitChangedSinceSha(dir, sha);
+			check(
+				"gcss-window-b-head-moved-still-names-committed-path",
+				git(["rev-parse", "HEAD"]).trim() !== sha && moved.includes("a.txt") && moved.includes("u.txt"),
+				`sha=${sha.slice(0, 8)} moved=${JSON.stringify(moved)} — committed path STILL charged vs the old sha; the untracked one remains (status-based)`,
+			);
+			// from the NEW sha the committed change is invisible: identical
+			// window, opposite verdict — "which sha you diffed" decides the
+			// charge, not who did the work
+			const newSha = git(["rev-parse", "HEAD"]).trim();
+			check(
+				"gcss-window-b-from-new-sha-committed-path-invisible",
+				JSON.stringify(gitChangedSinceSha(dir, newSha)) === JSON.stringify(["u.txt"]),
+				`from the post-commit sha the window reads as: ${JSON.stringify(gitChangedSinceSha(dir, newSha))}`,
+			);
+
+			// dirty-but-uncommitted also survives a HEAD move into the NEW sha's
+			// view (the two channels — tracked diff + untracked status — are independent)
+			fs.writeFileSync(path.join(dir, "a.txt"), "post-commit edit\n");
+			check(
+				"gcss-window-b-dirty-after-move",
+				JSON.stringify(gitChangedSinceSha(dir, newSha)) === JSON.stringify(["a.txt", "u.txt"]),
+				JSON.stringify(gitChangedSinceSha(dir, newSha)),
+			);
 		}
-	}
 
-	// ---------------------------------------------------------------- syncSleepMs
-	// The recovery scan's blocking sleep (Atomics.wait on a fresh
-	// SharedArrayBuffer). Pinned NOT to return early, with a deliberately
-	// generous lower bound (40 of 50ms) and a small duration, so a loaded
-	// machine cannot flake it and the suite watchdog is never at risk.
-	{
-		const t0 = Date.now();
-		const ret = syncSleepMs(50);
-		const elapsed = Date.now() - t0;
-		check("syncsleep-no-early-return", elapsed >= 40, `elapsed=${elapsed}ms for a 50ms sleep (lower bound 40ms — timing-only assertion, tolerant of scheduler slop)`);
-		check("syncsleep-returns-undefined", ret === undefined);
-		// zero must not hang or throw (the recovery scan can compute 0)
-		const t1 = Date.now();
-		syncSleepMs(0);
-		check("syncsleep-zero-returns-immediately", Date.now() - t1 < 200, `elapsed=${Date.now() - t1}ms`);
+		// rename (R status): `git diff --name-only <sha>` on a rename reports
+		// ONLY the destination path (git's own rename detection, default on for
+		// a --name-only diff of a staged rename), so the source path NEVER
+		// appears. A caller counting "files since sha" sees 1, not 2.
+		{
+			const { dir, git } = mk(true);
+			dirs.push(dir);
+			const sha = git(["rev-parse", "HEAD"]).trim();
+			git(["mv", "a.txt", "b.txt"]);
+			const got = gitChangedSinceSha(dir, sha);
+			check(
+				"gcss-rename-names-destination-only",
+				JSON.stringify(got) === JSON.stringify(["b.txt"]),
+				`observed: ${JSON.stringify(got)} — porcelain would say "R  a.txt -> b.txt", but the diff-based channel names only the destination; a similarity-poor rename (below git's threshold) WOULD split into del+add`,
+			);
+			// a rename detection CANNOT see (wholly different content) reads as
+			// delete+add — two paths charged, both of them real
+			git(["mv", "b.txt", "c.txt"]);
+			fs.writeFileSync(path.join(dir, "c.txt"), "entirely\ndifferent\ncontent\nnow\n");
+			const split = gitChangedSinceSha(dir, sha);
+			check("gcss-low-similarity-rename-charges-both-paths", split.includes("a.txt") && split.includes("c.txt") && !split.includes("b.txt"), JSON.stringify(split));
+		}
+	} finally {
+		for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
 	}
+}
+
+// ---------------------------------------------------------------- syncSleepMs
+// The recovery scan's blocking sleep (Atomics.wait on a fresh
+// SharedArrayBuffer). Pinned NOT to return early, with a deliberately
+// generous lower bound (40 of 50ms) and a small duration, so a loaded
+// machine cannot flake it and the suite watchdog is never at risk.
+{
+	const t0 = Date.now();
+	const ret = syncSleepMs(50);
+	const elapsed = Date.now() - t0;
+	check("syncsleep-no-early-return", elapsed >= 40, `elapsed=${elapsed}ms for a 50ms sleep (lower bound 40ms — timing-only assertion, tolerant of scheduler slop)`);
+	check("syncsleep-returns-undefined", ret === undefined);
+	// zero must not hang or throw (the recovery scan can compute 0)
+	const t1 = Date.now();
+	syncSleepMs(0);
+	check("syncsleep-zero-returns-immediately", Date.now() - t1 < 200, `elapsed=${Date.now() - t1}ms`);
 }
 
 const failures = check.failures;

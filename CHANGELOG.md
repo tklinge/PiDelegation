@@ -470,7 +470,7 @@ before and after, not asserted.
   lineWidth: 180 }` — the house settings, not Biome's defaults: at 80 columns
   enabling would have churned 14,065 lines (3,187 extension `.ts` + 10,878
   `test/**/*.mjs`); at tabs/180 the real churn was 15 files, +2,277/−1,278
-  (extension `.ts` 691 lines, `test/**/*.mjs` 2,861). New `npm run format`
+  (extension `.ts` 693 lines, `test/**/*.mjs` 2,862). New `npm run format`
   (`biome format`) and `npm run format:write` scripts; `format` is chained
   into `npm run check`, now typecheck → lint → format → the five suites →
   load check. `assist` stays off deliberately (organizeImports is churn
@@ -491,10 +491,35 @@ before and after, not asserted.
   not re-litigated from zero: `exactOptionalPropertyTypes` (46 sites) and
   `noPropertyAccessFromIndexSignature` (115 sites) — shape noise, no bug class
   behind either.
-- **Coverage filled on four surfaces** (+266 checks, 950 → 1,216): the
-  plan-store surface (guards 125→159), the worker's git and JSONL edges,
-  the ui formatters and widget lines, and the protocol/notes/config helpers
-  (tools 583→701, overlay 94→208; review 130 and transcript 18 unchanged).
+- **Coverage filled on four surfaces** (+266 checks, 950 → 1,216 — every figure
+  here is a `PASS`-line count run from an archive of the named commit, not a
+  diff stat): the plan-store surface in **tools** (583→663, +513 lines,
+  `7708307`), the worker's git and JSONL edges in **guards** (125→159, +314,
+  `8c2538c`), the ui formatters and widget lines in **overlay** (94→208, +463,
+  `64a2ee3`), and the protocol/notes/config helpers back in **tools**
+  (663→701, +292, `5e8ad5e`); review 130 and transcript 18 unchanged. (The
+  first version of this bullet had the first two of those four swapped.)
+- **Two toothless checks rebuilt** (the independent verifier's finding: a test
+  that cannot fail is worse than no test).
+  `rungit-nongit-no-stderr-leak` and its
+  `rungit-teeth-check-guarded-vs-unguarded` control spied on the **parent's**
+  `process.stderr.write`, which is not the channel AGENTS.md → "Git noise in
+  non-repo dirs" is about: `runGit` must keep git's `fatal: not a git
+  repository` off fd 2, and an inherited child writes to the descriptor, past
+  any JS-level hook — with `runGit`'s `stdio[2]` flipped to `"inherit"` the
+  `fatal:` reached the terminal 7× and both checks still PASSed. They now drive
+  the real `runGit` in a child process (`test/helpers/rungit-child.mjs`) whose
+  fd 2 the parent captures, with the unguarded call as a same-spawn control on
+  that channel and a `rungit-nongit-child-ran` guard so an empty capture can
+  never pass by absence; the same flip now FAILs both checks (scratch clone,
+  suite exit 1). `biome lint` is back to **0 findings** from the 4 this plan's
+  own tests introduced (3 from `8c2538c`, 1 from `64a2ee3`) — the gate could
+  not see them, because plain `biome lint` exits 0 on warnings and 2 of the 4
+  were info-level, which even `--error-on-warnings` ignores. Cleared without
+  suppression: two declaration-free section blocks removed and
+  `Object.prototype.hasOwnProperty.call` → `Object.hasOwn`; no new
+  `biome-ignore`, no rule turned off. guards 159 → 160, so the battery stands
+  at 1,217 checks.
 - **23 wrong comments fixed in the extension** — stale section cites, comments
   describing behavior the code no longer has, and citations pointing at the
   wrong mechanism.
@@ -506,4 +531,7 @@ before and after, not asserted.
   lines" figures (the tree is 8,598 extension TS lines + 11,192 test `.mjs`
   lines). `README.md` → Contributing now says "run `npm run format:write`"
   instead of "there is no formatter — match the surrounding file", which had
-  become advice that produces a failing gate.
+  become advice that produces a failing gate. (Both tree-size figures are
+  snapshots taken for that pass: 8,598 extension TS lines, 11,192 test `.mjs`
+  lines — the latter is 11,284 now that `test/helpers/rungit-child.mjs` has
+  landed, which is exactly why no check depends on them.)

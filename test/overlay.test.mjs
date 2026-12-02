@@ -940,42 +940,40 @@ section("13. ctx-bar-boundaries");
 // ---------------------------------------------------------------- 14. formatTokensK / formatDuration
 section("14. token-and-duration-formatters");
 
-{
-	// formatTokensK: <1000 raw, >=1000 rounded k. 9999 → "10k" (rounds ACROSS the
-	// k threshold), no M unit (999500 → "1000k"), half rounds up (10500 → "11k"),
-	// 0/negative/NaN all collapse to "0" (the `!n` guard also catches NaN).
-	check("fmtK-0", formatTokensK(0) === "0", formatTokensK(0));
-	check("fmtK-1", formatTokensK(1) === "1", formatTokensK(1));
-	check("fmtK-999", formatTokensK(999) === "999", formatTokensK(999));
-	check("fmtK-1000", formatTokensK(1000) === "1k", formatTokensK(1000));
-	check("fmtK-9999-rounds-to-10k", formatTokensK(9999) === "10k", formatTokensK(9999));
-	check("fmtK-10000", formatTokensK(10000) === "10k", formatTokensK(10000));
-	check("fmtK-10500-half-rounds-up", formatTokensK(10500) === "11k", formatTokensK(10500));
-	check("fmtK-99500", formatTokensK(99500) === "100k", formatTokensK(99500));
-	check("fmtK-999500-no-M-unit", formatTokensK(999500) === "1000k", formatTokensK(999500));
-	check("fmtK-1.5M", formatTokensK(1500000) === "1500k", formatTokensK(1500000));
-	check("fmtK-negative-0", formatTokensK(-100) === "0", formatTokensK(-100));
-	check("fmtK-NaN-0", formatTokensK(Number.NaN) === "0", formatTokensK(Number.NaN));
+// formatTokensK: <1000 raw, >=1000 rounded k. 9999 → "10k" (rounds ACROSS the
+// k threshold), no M unit (999500 → "1000k"), half rounds up (10500 → "11k"),
+// 0/negative/NaN all collapse to "0" (the `!n` guard also catches NaN).
+check("fmtK-0", formatTokensK(0) === "0", formatTokensK(0));
+check("fmtK-1", formatTokensK(1) === "1", formatTokensK(1));
+check("fmtK-999", formatTokensK(999) === "999", formatTokensK(999));
+check("fmtK-1000", formatTokensK(1000) === "1k", formatTokensK(1000));
+check("fmtK-9999-rounds-to-10k", formatTokensK(9999) === "10k", formatTokensK(9999));
+check("fmtK-10000", formatTokensK(10000) === "10k", formatTokensK(10000));
+check("fmtK-10500-half-rounds-up", formatTokensK(10500) === "11k", formatTokensK(10500));
+check("fmtK-99500", formatTokensK(99500) === "100k", formatTokensK(99500));
+check("fmtK-999500-no-M-unit", formatTokensK(999500) === "1000k", formatTokensK(999500));
+check("fmtK-1.5M", formatTokensK(1500000) === "1500k", formatTokensK(1500000));
+check("fmtK-negative-0", formatTokensK(-100) === "0", formatTokensK(-100));
+check("fmtK-NaN-0", formatTokensK(Number.NaN) === "0", formatTokensK(Number.NaN));
 
-	// formatDuration: units are `Xs` / `XmYs` / `XhYm` (NO day unit — a year
-	// renders as hours); seconds are rounded, negative clamps to 0s,
-	// non-finite → the literal "unknown" (the absent-duration form).
-	check("fmtDur-0", formatDuration(0) === "0s", formatDuration(0));
-	check("fmtDur-400ms-rounds-down", formatDuration(400) === "0s", formatDuration(400));
-	check("fmtDur-500ms-rounds-up", formatDuration(500) === "1s", formatDuration(500));
-	check("fmtDur-1500ms", formatDuration(1500) === "2s", formatDuration(1500));
-	check("fmtDur-59499ms-under-minute", formatDuration(59499) === "59s", formatDuration(59499));
-	check("fmtDur-exact-minute", formatDuration(60000) === "1m0s", formatDuration(60000));
-	check("fmtDur-60500ms", formatDuration(60500) === "1m1s", formatDuration(60500));
-	check("fmtDur-90s", formatDuration(90000) === "1m30s", formatDuration(90000));
-	// the seconds rounding can carry across the minute→hour boundary: 3599.999s → 3600s → "1h0m"
-	check("fmtDur-3599999ms-carries-to-hour", formatDuration(3599999) === "1h0m", formatDuration(3599999));
-	check("fmtDur-1h1m", formatDuration(3661000) === "1h1m", formatDuration(3661000));
-	check("fmtDur-negative-clamps-0s", formatDuration(-1000) === "0s", formatDuration(-1000));
-	check("fmtDur-NaN-unknown", formatDuration(Number.NaN) === "unknown", formatDuration(Number.NaN));
-	check("fmtDur-Infinity-unknown", formatDuration(Number.POSITIVE_INFINITY) === "unknown", formatDuration(Number.POSITIVE_INFINITY));
-	check("fmtDur-one-year-hours-not-days", formatDuration(315360000000) === "87600h0m", formatDuration(315360000000));
-}
+// formatDuration: units are `Xs` / `XmYs` / `XhYm` (NO day unit — a year
+// renders as hours); seconds are rounded, negative clamps to 0s,
+// non-finite → the literal "unknown" (the absent-duration form).
+check("fmtDur-0", formatDuration(0) === "0s", formatDuration(0));
+check("fmtDur-400ms-rounds-down", formatDuration(400) === "0s", formatDuration(400));
+check("fmtDur-500ms-rounds-up", formatDuration(500) === "1s", formatDuration(500));
+check("fmtDur-1500ms", formatDuration(1500) === "2s", formatDuration(1500));
+check("fmtDur-59499ms-under-minute", formatDuration(59499) === "59s", formatDuration(59499));
+check("fmtDur-exact-minute", formatDuration(60000) === "1m0s", formatDuration(60000));
+check("fmtDur-60500ms", formatDuration(60500) === "1m1s", formatDuration(60500));
+check("fmtDur-90s", formatDuration(90000) === "1m30s", formatDuration(90000));
+// the seconds rounding can carry across the minute→hour boundary: 3599.999s → 3600s → "1h0m"
+check("fmtDur-3599999ms-carries-to-hour", formatDuration(3599999) === "1h0m", formatDuration(3599999));
+check("fmtDur-1h1m", formatDuration(3661000) === "1h1m", formatDuration(3661000));
+check("fmtDur-negative-clamps-0s", formatDuration(-1000) === "0s", formatDuration(-1000));
+check("fmtDur-NaN-unknown", formatDuration(Number.NaN) === "unknown", formatDuration(Number.NaN));
+check("fmtDur-Infinity-unknown", formatDuration(Number.POSITIVE_INFINITY) === "unknown", formatDuration(Number.POSITIVE_INFINITY));
+check("fmtDur-one-year-hours-not-days", formatDuration(315360000000) === "87600h0m", formatDuration(315360000000));
 
 // ---------------------------------------------------------------- 15. taskStatusIcon / taskDurationLabel / usageString
 section("15. status-icon-duration-usage");
