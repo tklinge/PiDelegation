@@ -5,7 +5,10 @@
  *
  * Covers: mission wrapping, report wrapping, transcript-backed live view
  * (stick-to-tail, hold position across growth, end re-sticks, partial tail
- * line) and the liveLines fallback.
+ * line) and the liveLines fallback; plus direct unit tests of the pure
+ * formatters (ctx bar/pct/fill, warning tier, token/duration formatting,
+ * status icons, usage string, plan slug), scoutWidgetLines, and the guarded
+ * UI wrappers (setPlanWidget/setScoutWidget/clearPlanWidget/notifyUser).
  *
  * Uses pi's bundled jiti to load the extension's TS directly. Locate jiti via
  * PI_JITI env var, or auto-derive from `which pi` (shared harness:
@@ -52,7 +55,29 @@ const jiti = createJiti(import.meta.url, {
 		...(piTuiPath ? { "@earendil-works/pi-tui": piTuiPath } : {}),
 	},
 });
-const { PlanOverlayComponent, turnBar, turnFill, turnPct, turnWarningTier, widgetLines } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
+const {
+	PlanOverlayComponent,
+	turnBar,
+	turnFill,
+	turnPct,
+	turnWarningTier,
+	widgetLines,
+	ctxBar,
+	ctxFill,
+	ctxPct,
+	ctxWarningTier,
+	formatTokensK,
+	formatDuration,
+	taskDurationLabel,
+	taskStatusIcon,
+	usageString,
+	planSlug,
+	scoutWidgetLines,
+	setPlanWidget,
+	setScoutWidget,
+	clearPlanWidget,
+	notifyUser,
+} = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/ui.ts"));
 
 const check = createCheck(wd);
 
@@ -841,6 +866,442 @@ section("12. landed-line-and-standing-rules");
 		"",
 	);
 	h7.ov.dispose();
+}
+
+// ---------------------------------------------------------------- 13. ctx bar / ctxPct / ctxFill / warning tier
+section("13. ctx-bar-boundaries");
+
+{
+	// ctxBar: the filled-cell count follows round(usage/budget*8) clamped to [0,8],
+	// and the CHARACTER COUNT stays 8 across the whole range — a variable-width bar
+	// would shift the whole widget line.
+	const widths = [];
+	for (const u of [0, 1, 6, 7, 62, 63, 74, 75, 76, 99, 100, 101, 130, 800]) {
+		const bar = ctxBar(u, 100);
+		widths.push([u, bar.length]);
+		const filled = (bar.match(/\u2593/g) ?? []).length;
+		const expected = Math.min(8, Math.max(0, Math.round((u / 100) * 8)));
+		if (filled !== expected) check(`ctxBar-${u}-100-fill`, false, `filled=${filled} expected=${expected} bar=${JSON.stringify(bar)}`);
+	}
+	check(
+		"ctxBar-width-constant-8-cells",
+		widths.every(([, w]) => w === 8),
+		`non-8: ${JSON.stringify(widths.filter(([, w]) => w !== 8))}`,
+	);
+	check("ctxBar-0pct", ctxBar(0, 100) === "\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591", ctxBar(0, 100));
+	check("ctxBar-75pct", ctxBar(75, 100) === "\u2593\u2593\u2593\u2593\u2593\u2593\u2591\u2591", ctxBar(75, 100));
+	check("ctxBar-100pct", ctxBar(100, 100) === "\u2593\u2593\u2593\u2593\u2593\u2593\u2593\u2593", ctxBar(100, 100));
+	check("ctxBar-over-100-clamps-full", ctxBar(130, 100) === "\u2593\u2593\u2593\u2593\u2593\u2593\u2593\u2593", ctxBar(130, 100));
+	check("ctxBar-negative-clamps-empty", ctxBar(-10, 100) === "\u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591", ctxBar(-10, 100));
+	// Degenerate budget (characterization, NOT a production path): the only caller
+	// (ctxFill) guards with validBudget(budget>0), so ctxBar itself never sees 0 in
+	// a rendered line. 5/0 → Infinity → clamps to a full 8-cell bar (width OK);
+	// 0/0 → NaN cells → "" (empty). Pinned as-is: if the guard is ever removed the
+	// 0/0 case must be fixed first.
+	check("ctxBar-5-0-full-width", ctxBar(5, 0) === "\u2593\u2593\u2593\u2593\u2593\u2593\u2593\u2593", JSON.stringify(ctxBar(5, 0)));
+	check("ctxBar-0-0-nan-characterization", ctxBar(0, 0) === "", JSON.stringify(ctxBar(0, 0)));
+
+	// ctxFill: `98k/131k ▓▓▓▓▓▓░░ 75%` — note the displayed pct is ROUNDED (74.8% →
+	// "75%") while ctxWarningTier(98000,131000) stays false; the two disagree by
+	// rounding, not by bug. Pinned here so a future "fix" cannot drift silently.
+	check("ctxFill-98-131", ctxFill(98000, 131000) === "98k/131k \u2593\u2593\u2593\u2593\u2593\u2593\u2591\u2591 75%", ctxFill(98000, 131000));
+	check("ctxFill-0-usage", ctxFill(0, 131000) === "0/131k \u2591\u2591\u2591\u2591\u2591\u2591\u2591\u2591 0%", ctxFill(0, 131000));
+	check("ctxFill-over-100", ctxFill(150000, 100000) === "150k/100k \u2593\u2593\u2593\u2593\u2593\u2593\u2593\u2593 150%", ctxFill(150000, 100000));
+	check("ctxFill-no-budget-bare", ctxFill(41000) === "41k", ctxFill(41000));
+	check("ctxFill-zero-budget-bare", ctxFill(41000, 0) === "41k", ctxFill(41000, 0));
+	check("ctxFill-0-0-bare", ctxFill(0, 0) === "0", ctxFill(0, 0));
+
+	// ctxPct: `41k/131k (31%)`; bare token form when the budget is missing/invalid
+	check("ctxPct-41-131", ctxPct(41000, 131000) === "41k/131k (31%)", ctxPct(41000, 131000));
+	check("ctxPct-0-usage", ctxPct(0, 100000) === "0/100k (0%)", ctxPct(0, 100000));
+	check("ctxPct-over-100", ctxPct(150000, 100000) === "150k/100k (150%)", ctxPct(150000, 100000));
+	check("ctxPct-no-budget-bare", ctxPct(41000) === "41k", ctxPct(41000));
+	check("ctxPct-zero-budget-bare", ctxPct(41000, 0) === "41k", ctxPct(41000, 0));
+	check("ctxPct-null-budget-bare", ctxPct(41000, null) === "41k", ctxPct(41000, null));
+	// NaN usage (characterization): formatTokensK(NaN)→"0" but the percentage is
+	// Math.round(NaN)→NaN, so "NaN%" would render. Unreachable today: every call
+	// site feeds a provider-sourced number guarded by `peakContextTokens > 0`.
+	check("ctxPct-nan-usage-characterization", ctxPct(Number.NaN, 131000) === "0/131k (NaN%)", ctxPct(Number.NaN, 131000));
+
+	// ctxWarningTier: the 75% tier is INCLUSIVE — exactly at it warns (user-visible
+	// signal; an off-by-one here is the bug class this suite exists to catch)
+	check("ctxWarningTier-just-under", ctxWarningTier(7499, 10000) === false, String(ctxWarningTier(7499, 10000)));
+	check("ctxWarningTier-exactly-at", ctxWarningTier(7500, 10000) === true, String(ctxWarningTier(7500, 10000)));
+	check("ctxWarningTier-just-over", ctxWarningTier(7501, 10000) === true, String(ctxWarningTier(7501, 10000)));
+	check("ctxWarningTier-74-100-false", ctxWarningTier(74, 100) === false, "false");
+	check("ctxWarningTier-75-100-true", ctxWarningTier(75, 100) === true, "true");
+	check("ctxWarningTier-0-usage-false", ctxWarningTier(0, 10000) === false, "false");
+	check("ctxWarningTier-over-100-true", ctxWarningTier(130, 100) === true, "true");
+	check("ctxWarningTier-no-budget-false", ctxWarningTier(41000) === false, "false");
+	check("ctxWarningTier-zero-budget-false", ctxWarningTier(41000, 0) === false, "false");
+	check("ctxWarningTier-nan-usage-false", ctxWarningTier(Number.NaN, 100) === false, "false");
+}
+
+// ---------------------------------------------------------------- 14. formatTokensK / formatDuration
+section("14. token-and-duration-formatters");
+
+{
+	// formatTokensK: <1000 raw, >=1000 rounded k. 9999 → "10k" (rounds ACROSS the
+	// k threshold), no M unit (999500 → "1000k"), half rounds up (10500 → "11k"),
+	// 0/negative/NaN all collapse to "0" (the `!n` guard also catches NaN).
+	check("fmtK-0", formatTokensK(0) === "0", formatTokensK(0));
+	check("fmtK-1", formatTokensK(1) === "1", formatTokensK(1));
+	check("fmtK-999", formatTokensK(999) === "999", formatTokensK(999));
+	check("fmtK-1000", formatTokensK(1000) === "1k", formatTokensK(1000));
+	check("fmtK-9999-rounds-to-10k", formatTokensK(9999) === "10k", formatTokensK(9999));
+	check("fmtK-10000", formatTokensK(10000) === "10k", formatTokensK(10000));
+	check("fmtK-10500-half-rounds-up", formatTokensK(10500) === "11k", formatTokensK(10500));
+	check("fmtK-99500", formatTokensK(99500) === "100k", formatTokensK(99500));
+	check("fmtK-999500-no-M-unit", formatTokensK(999500) === "1000k", formatTokensK(999500));
+	check("fmtK-1.5M", formatTokensK(1500000) === "1500k", formatTokensK(1500000));
+	check("fmtK-negative-0", formatTokensK(-100) === "0", formatTokensK(-100));
+	check("fmtK-NaN-0", formatTokensK(Number.NaN) === "0", formatTokensK(Number.NaN));
+
+	// formatDuration: units are `Xs` / `XmYs` / `XhYm` (NO day unit — a year
+	// renders as hours); seconds are rounded, negative clamps to 0s,
+	// non-finite → the literal "unknown" (the absent-duration form).
+	check("fmtDur-0", formatDuration(0) === "0s", formatDuration(0));
+	check("fmtDur-400ms-rounds-down", formatDuration(400) === "0s", formatDuration(400));
+	check("fmtDur-500ms-rounds-up", formatDuration(500) === "1s", formatDuration(500));
+	check("fmtDur-1500ms", formatDuration(1500) === "2s", formatDuration(1500));
+	check("fmtDur-59499ms-under-minute", formatDuration(59499) === "59s", formatDuration(59499));
+	check("fmtDur-exact-minute", formatDuration(60000) === "1m0s", formatDuration(60000));
+	check("fmtDur-60500ms", formatDuration(60500) === "1m1s", formatDuration(60500));
+	check("fmtDur-90s", formatDuration(90000) === "1m30s", formatDuration(90000));
+	// the seconds rounding can carry across the minute→hour boundary: 3599.999s → 3600s → "1h0m"
+	check("fmtDur-3599999ms-carries-to-hour", formatDuration(3599999) === "1h0m", formatDuration(3599999));
+	check("fmtDur-1h1m", formatDuration(3661000) === "1h1m", formatDuration(3661000));
+	check("fmtDur-negative-clamps-0s", formatDuration(-1000) === "0s", formatDuration(-1000));
+	check("fmtDur-NaN-unknown", formatDuration(Number.NaN) === "unknown", formatDuration(Number.NaN));
+	check("fmtDur-Infinity-unknown", formatDuration(Number.POSITIVE_INFINITY) === "unknown", formatDuration(Number.POSITIVE_INFINITY));
+	check("fmtDur-one-year-hours-not-days", formatDuration(315360000000) === "87600h0m", formatDuration(315360000000));
+}
+
+// ---------------------------------------------------------------- 15. taskStatusIcon / taskDurationLabel / usageString
+section("15. status-icon-duration-usage");
+
+{
+	// taskStatusIcon: EVERY status TaskStatus (types.ts) allows —
+	// "running" | "done" | "failed" | "cancelled" | "interrupted".
+	const ICONS = [
+		["done", "\u2713"],
+		["failed", "\u2717"],
+		["running", "\u23f3"],
+		["cancelled", "\u21b7"],
+		["interrupted", "\u2300"],
+	];
+	for (const [status, icon] of ICONS) check(`icon-${status}`, taskStatusIcon(status) === icon, JSON.stringify(taskStatusIcon(status)));
+	check(
+		"icon-covers-every-TaskStatus",
+		ICONS.map(([s]) => s)
+			.sort()
+			.join(",") === ["running", "done", "failed", "cancelled", "interrupted"].sort().join(","),
+		"types.ts union",
+	);
+	// Characterization, NOT a production path: an out-of-union string reaches this
+	// function only through a cast — loadPlan normalizes unknown statuses to
+	// "interrupted", and adding a new TaskStatus without a case is a tsc error
+	// (declared return `string`, non-exhaustive switch). Today it returns
+	// undefined → renders as the literal text "undefined" (not blank) in
+	// template-interpolated lines. If this check ever flips, update the comment too.
+	check("icon-unknown-status-undefined-characterization", taskStatusIcon("skipped") === undefined, String(taskStatusIcon("skipped")));
+
+	// taskDurationLabel: null is the absent form (no startedAt; a non-running
+	// task with no endedAt; a negative or unparseable window)
+	check("tdl-no-startedAt-null", taskDurationLabel({ status: "pending" }) === null, String(taskDurationLabel({ status: "pending" })));
+	check(
+		"tdl-running-counts-to-now",
+		taskDurationLabel({ status: "running", startedAt: new Date(0).toISOString() }, 90000) === "1m30s",
+		taskDurationLabel({ status: "running", startedAt: new Date(0).toISOString() }, 90000),
+	);
+	check("tdl-done-uses-endedAt", taskDurationLabel({ status: "done", startedAt: new Date(0).toISOString(), endedAt: new Date(90000).toISOString() }) === "1m30s", "");
+	check(
+		"tdl-done-no-endedAt-null",
+		taskDurationLabel({ status: "done", startedAt: new Date(0).toISOString() }) === null,
+		"null expected: a finished task without an end is not measured",
+	);
+	check("tdl-negative-window-null", taskDurationLabel({ status: "done", startedAt: new Date(90000).toISOString(), endedAt: new Date(0).toISOString() }) === null, "");
+	check("tdl-garbage-dates-null", taskDurationLabel({ status: "done", startedAt: "not-a-date", endedAt: "nope" }) === null, "");
+	check("tdl-running-negative-elapsed-null", taskDurationLabel({ status: "running", startedAt: new Date(90000).toISOString() }, 0) === null, "");
+
+	// usageString: only takes a Usage — the ctx-peak/turns rendering is
+	// ctxPct/turnPct inside widgetLines (covered in section 17). Fields missing
+	// render as 0, not blank.
+	check("usage-none", usageString() === "tokens -", usageString());
+	check(
+		"usage-zeros",
+		usageString({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }) === "tokens 0\u2191 0\u2193 R0 W0",
+		usageString({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }),
+	);
+	check("usage-partial-input-only", usageString({ input: 1234 }) === "tokens 1k\u2191 0\u2193 R0 W0", usageString({ input: 1234 }));
+	check(
+		"usage-full",
+		usageString({ input: 100000, output: 5000, cacheRead: 1200000, cacheWrite: 100 }) === "tokens 100k\u2191 5k\u2193 R1200k W100",
+		usageString({ input: 100000, output: 5000, cacheRead: 1200000, cacheWrite: 100 }),
+	);
+}
+
+// ---------------------------------------------------------------- 16. planSlug
+section("16. plan-slug");
+
+{
+	// planSlug strips ONLY the leading <YYYYMMDD-HHMMSS>- prefix; everything else
+	// passes through verbatim — this is what lands in widget lines, and the plan
+	// id (prefix + this) is the on-disk plan dir name.
+	check("slug-strips-timestamp-prefix", planSlug({ id: "20260825-000000-test" }) === "test", planSlug({ id: "20260825-000000-test" }));
+	check("slug-keeps-collision-suffix", planSlug({ id: "20260825-000000-test-2" }) === "test-2", planSlug({ id: "20260825-000000-test-2" }));
+	check("slug-no-prefix-unchanged", planSlug({ id: "my plan (v2)!" }) === "my plan (v2)!", planSlug({ id: "my plan (v2)!" }));
+	check("slug-empty-id", planSlug({ id: "" }) === "", "");
+	check("slug-prefix-only-empty", planSlug({ id: "20260825-000000-" }) === "", "");
+	// unicode / emoji / combining marks pass through UN-normalized (NFC vs NFD
+	// distinctions survive); no length cap — a long title stays long.
+	check(
+		"slug-unicode-verbatim",
+		planSlug({ id: "20260825-000000-\u00fcber-\u00fcnïcode \u{1F389}" }) === "\u00fcber-\u00fcnïcode \u{1F389}",
+		planSlug({ id: "20260825-000000-\u00fcber-\u00fcnïcode \u{1F389}" }),
+	);
+	check(
+		"slug-combining-char-not-normalized",
+		planSlug({ id: "20260825-000000-e\u0301x" }) === "e\u0301x" && planSlug({ id: "20260825-000000-e\u0301x" }) !== "\u00e9x",
+		"decomposed e+acute stays decomposed",
+	);
+	const longSlug = "a".repeat(300);
+	check("slug-long-title-uncapped", planSlug({ id: `20260825-000000-${longSlug}` }) === longSlug, `len=${planSlug({ id: `20260825-000000-${longSlug}` }).length}`);
+	// near-miss prefixes are NOT stripped (the regex is exact)
+	check("slug-near-miss-prefix-kept", planSlug({ id: "202608250-000000-x" }) === "202608250-000000-x", planSlug({ id: "202608250-000000-x" }));
+}
+
+// ---------------------------------------------------------------- 17. scoutWidgetLines + widget composite line
+section("17. scout-widget-lines");
+
+{
+	const ago = (ms) => new Date(Date.now() - ms).toISOString();
+	// The builder takes exactly ONE RunningInfo — there is no multi-scout / mixed
+	// status form in the API, so "no scouts / several / mixed" are not testable shapes.
+	const full = scoutWidgetLines("api-scan", { taskId: "t1", startedAt: ago(12000), peakContextTokens: 4000, budgetTokens: 131000, turns: 3, turnsBudget: 60 });
+	check("scoutWidgetLines-returns-one-line", Array.isArray(full) && full.length === 1, JSON.stringify(full));
+	check("scoutWidgetLines-names-itself-not-a-plan", full[0].startsWith("\u23f3 scout api-scan \u2014 running "), full[0]);
+	check("scoutWidgetLines-full-form", /running \d+s · ctx 4k\/131k \(3%\) · turns 3\/60 \(5%\)$/.test(full[0]), full[0]);
+	const bare = scoutWidgetLines("x", { taskId: "t1", startedAt: ago(500), peakContextTokens: 0 });
+	check("scoutWidgetLines-zero-peak-omits-ctx", bare.length === 1 && !bare[0].includes("ctx") && !bare[0].includes("turns"), bare[0]);
+	const noTurns = scoutWidgetLines("y", { taskId: "t1", startedAt: ago(1000), peakContextTokens: 1000 });
+	check("scoutWidgetLines-null-turns-omitted", noTurns.length === 1 && !noTurns[0].includes("turns") && noTurns[0].includes("ctx 1k"), noTurns[0]);
+	// Characterization of the width contract: the builder has NO width parameter
+	// and does not truncate or wrap — a 200-char slug yields one 221-char line.
+	// The hard invariant held here is line COUNT = 1 (the widget stays a single
+	// row); column truncation belongs to the widget host, not the builder
+	// (widgetLines behaves identically for long task ids/profiles).
+	const long = scoutWidgetLines("s".repeat(200), { taskId: "t1", startedAt: ago(1000), peakContextTokens: 0 });
+	check("scoutWidgetLines-long-slug-stays-one-line", long.length === 1 && long[0].length > 200, `len=${long[0]?.length}`);
+
+	// widgetLines composite (ctx-peak / turns forms): the running row carries
+	// ctx via ctxPct and turns via turnPct plus the resolved profile tag
+	const w = widgetLines(
+		{ id: "20261201-000000-comp", status: "active", goal: "g", repo: "/r", outlook: ["A"], tasks: [] },
+		{
+			taskId: "t4",
+			startedAt: ago(133000),
+			peakContextTokens: 41000,
+			budgetTokens: 131000,
+			turns: 45,
+			turnsBudget: 60,
+			profile: "balanced",
+		},
+	)[0];
+	check("widget-ctx-peak-and-turns-form", w.includes("t4 running 2m13s") && w.includes("ctx 41k/131k (31%)") && w.includes("turns 45/60 (75%)") && w.includes("· balanced"), w);
+}
+
+// ---------------------------------------------------------------- 18. guarded UI wrappers (print/RPC posture)
+section("18. guarded-ui-wrappers");
+
+{
+	// A recording fake ctx: captures setWidget/notify calls; can be told to throw
+	// (the wrappers must swallow — the UI must never break a run).
+	function mkUiCtx({ hasUI = true, withUi = true, throwOnSet = false, throwOnNotify = false } = {}) {
+		const calls = { setWidget: [], notify: [] };
+		const ctx = { hasUI };
+		if (withUi) {
+			ctx.ui = {
+				setWidget(id, content) {
+					if (throwOnSet) throw new Error("boom");
+					calls.setWidget.push([id, content]);
+				},
+				notify(text, level) {
+					if (throwOnNotify) throw new Error("boom");
+					calls.notify.push([text, level]);
+				},
+			};
+		}
+		return { ctx, calls };
+	}
+	// capture the console.log fallback (print/json mode has no ctx.ui)
+	function captureLog(fn) {
+		const orig = console.log;
+		const lines = [];
+		console.log = (...a) => lines.push(a.join(" "));
+		try {
+			fn();
+		} finally {
+			console.log = orig;
+		}
+		return lines;
+	}
+	const wrapPlan = { id: "20261201-000000-wrap", status: "active", goal: "g", repo: "/r", outlook: ["A"], tasks: [] };
+	const wrapRun = { taskId: "t1", startedAt: new Date().toISOString(), peakContextTokens: 41000, budgetTokens: 131000, turns: 45, turnsBudget: 60, profile: "balanced" };
+
+	// -- setPlanWidget -------------------------------------------------------
+	{
+		const { ctx, calls } = mkUiCtx();
+		setPlanWidget(ctx, wrapPlan, null);
+		setPlanWidget(ctx, wrapPlan, wrapRun);
+		check("setPlanWidget-two-setWidget-calls", calls.setWidget.length === 2, `n=${calls.setWidget.length}`);
+		check(
+			"setPlanWidget-id-is-delegation",
+			calls.setWidget.every(([id]) => id === "delegation"),
+			JSON.stringify(calls.setWidget.map(([id]) => id)),
+		);
+		check(
+			"setPlanWidget-idle-line",
+			Array.isArray(calls.setWidget[0]?.[1]) && calls.setWidget[0][1].length === 1 && calls.setWidget[0][1][0] === "\u23f3 wrap · 0 done · 1 planned · idle",
+			JSON.stringify(calls.setWidget[0]?.[1]),
+		);
+		const runLine = calls.setWidget[1]?.[1]?.[0] ?? "";
+		check(
+			"setPlanWidget-running-line",
+			runLine.includes("t1 running") && runLine.includes("ctx 41k/131k (31%)") && runLine.includes("turns 45/60 (75%)") && runLine.endsWith("· balanced"),
+			runLine,
+		);
+		// a plan with an empty task list and a task with no report: renders fine
+		const reportless = { ...wrapPlan, tasks: [{ id: "t1", title: "nr", status: "done", startedAt: new Date(0).toISOString(), endedAt: new Date(90000).toISOString() }] };
+		let threw = false;
+		try {
+			setPlanWidget(ctx, reportless, null);
+			setPlanWidget(ctx, { ...wrapPlan, tasks: [] }, { taskId: "t1", startedAt: new Date().toISOString(), peakContextTokens: 0 });
+		} catch {
+			threw = true;
+		}
+		check(
+			"setPlanWidget-empty-plan-and-reportless-task-safe",
+			!threw && calls.setWidget[2]?.[1]?.[0]?.includes("1 done") === true,
+			`threw=${threw} line=${JSON.stringify(calls.setWidget[2]?.[1])}`,
+		);
+		// print/RPC posture: hasUI false or ui absent → no-op, no call, no throw
+		const off = mkUiCtx({ hasUI: false });
+		setPlanWidget(off.ctx, wrapPlan, null); // would throw if it dereferenced ctx.ui... it must not
+		check("setPlanWidget-noop-hasUI-false", off.calls.setWidget.length === 0, `n=${off.calls.setWidget.length}`);
+		const absent = mkUiCtx({ withUi: false });
+		let threw2 = false;
+		try {
+			setPlanWidget(absent.ctx, wrapPlan, null);
+		} catch {
+			threw2 = true;
+		}
+		check("setPlanWidget-noop-ui-absent", !threw2 && absent.calls.setWidget.length === 0, `threw=${threw2}`);
+		// a throwing UI must not break the run
+		const boom = mkUiCtx({ throwOnSet: true });
+		let threw3 = false;
+		try {
+			setPlanWidget(boom.ctx, wrapPlan, null);
+		} catch {
+			threw3 = true;
+		}
+		check("setPlanWidget-swallows-ui-throw", !threw3, "threw");
+	}
+
+	// -- setScoutWidget ------------------------------------------------------
+	{
+		const { ctx, calls } = mkUiCtx();
+		setScoutWidget(ctx, "api-scan", { taskId: "t1", startedAt: new Date().toISOString(), peakContextTokens: 0 });
+		const rec = calls.setWidget[0];
+		check("setScoutWidget-sets-delegation-id", rec?.[0] === "delegation", JSON.stringify(rec?.[0]));
+		check(
+			"setScoutWidget-one-line-of-scout-form",
+			Array.isArray(rec?.[1]) && rec[1].length === 1 && rec[1][0].startsWith("\u23f3 scout api-scan \u2014 running "),
+			JSON.stringify(rec?.[1]),
+		);
+		const off = mkUiCtx({ hasUI: false });
+		setScoutWidget(off.ctx, "s", { taskId: "t1", startedAt: new Date().toISOString(), peakContextTokens: 0 });
+		check("setScoutWidget-noop-hasUI-false", off.calls.setWidget.length === 0, "");
+		const absent = mkUiCtx({ withUi: false });
+		let threw = false;
+		try {
+			setScoutWidget(absent.ctx, "s", { taskId: "t1", startedAt: new Date().toISOString(), peakContextTokens: 0 });
+		} catch {
+			threw = true;
+		}
+		check("setScoutWidget-noop-ui-absent", !threw && absent.calls.setWidget.length === 0, `threw=${threw}`);
+		const boom = mkUiCtx({ throwOnSet: true });
+		let threw2 = false;
+		try {
+			setScoutWidget(boom.ctx, "s", { taskId: "t1", startedAt: new Date().toISOString(), peakContextTokens: 0 });
+		} catch {
+			threw2 = true;
+		}
+		check("setScoutWidget-swallows-ui-throw", !threw2, "threw");
+	}
+
+	// -- clearPlanWidget -----------------------------------------------------
+	{
+		const { ctx, calls } = mkUiCtx();
+		clearPlanWidget(ctx);
+		const rec = calls.setWidget[0];
+		check("clearPlanWidget-calls-with-undefined", calls.setWidget.length === 1 && rec?.[0] === "delegation" && rec[1] === undefined, JSON.stringify(rec));
+		const off = mkUiCtx({ hasUI: false });
+		clearPlanWidget(off.ctx);
+		check("clearPlanWidget-noop-hasUI-false", off.calls.setWidget.length === 0, "");
+		const absent = mkUiCtx({ withUi: false });
+		let threw = false;
+		try {
+			clearPlanWidget(absent.ctx);
+		} catch {
+			threw = true;
+		}
+		check("clearPlanWidget-noop-ui-absent", !threw && absent.calls.setWidget.length === 0, `threw=${threw}`);
+		const boom = mkUiCtx({ throwOnSet: true });
+		let threw2 = false;
+		try {
+			clearPlanWidget(boom.ctx);
+		} catch {
+			threw2 = true;
+		}
+		check("clearPlanWidget-swallows-ui-throw", !threw2, "threw");
+	}
+
+	// -- notifyUser ----------------------------------------------------------
+	{
+		const { ctx, calls } = mkUiCtx();
+		notifyUser(ctx, "hello");
+		notifyUser(ctx, "careful", "warning");
+		notifyUser(ctx, "bad", "error");
+		check("notifyUser-default-level-info", calls.notify[0]?.[1] === "info", JSON.stringify(calls.notify[0]));
+		check("notifyUser-level-passthrough", calls.notify[1]?.[1] === "warning" && calls.notify[2]?.[1] === "error", JSON.stringify(calls.notify));
+		check("notifyUser-text-passthrough", calls.notify[0]?.[0] === "hello", JSON.stringify(calls.notify[0]));
+		// print/json posture: no ui → console.log, never notify, never throw
+		const off = mkUiCtx({ hasUI: false });
+		const logged1 = captureLog(() => notifyUser(off.ctx, "print mode"));
+		check("notifyUser-console-fallback-hasUI-false", off.calls.notify.length === 0 && logged1.length === 1 && logged1[0] === "print mode", JSON.stringify(logged1));
+		const absent = mkUiCtx({ withUi: false });
+		let threw = false;
+		const logged2 = captureLog(() => {
+			try {
+				notifyUser(absent.ctx, "no ui object");
+			} catch {
+				threw = true;
+			}
+		});
+		check("notifyUser-console-fallback-ui-absent", !threw && logged2.length === 1 && logged2[0] === "no ui object", `threw=${threw} logged=${JSON.stringify(logged2)}`);
+		// a throwing notify falls back to console.log (still no throw)
+		const boom = mkUiCtx({ throwOnNotify: true });
+		let threw2 = false;
+		const logged3 = captureLog(() => {
+			try {
+				notifyUser(boom.ctx, "rescued");
+			} catch {
+				threw2 = true;
+			}
+		});
+		check("notifyUser-notify-throw-falls-back-to-console", !threw2 && logged3.length === 1 && logged3[0] === "rescued", `threw=${threw2} logged=${JSON.stringify(logged3)}`);
+	}
 }
 
 fs.rmSync(dir, { recursive: true, force: true });
