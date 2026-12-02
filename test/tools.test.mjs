@@ -6399,6 +6399,519 @@ section("standing-rules");
 	}
 }
 
+// ---------------------------------------------------------------- plan-store runtime symbols
+section("plan-store-runtime-symbols");
+//
+// Direct unit tests for plan-store's OWN exported runtime surface — the layer every tool handler
+// sits on top of, previously reached only indirectly (if at all). Priorities, in order:
+// (1) the write path's FILE MODE: plan state and the approved-doc bytes the review gate hashes
+//     land through atomicWrite/writePrivateFile, so a mode regression is a security regression —
+//     asserted under an explicitly permissive umask (000), where a naive write would land 0666;
+// (2) the failure half of the write path: a failed write must not truncate or re-permission what
+//     is already on disk, and a successful one must leave no temp file behind;
+// (3) id ordering/collision (newPlanId/nextTaskId/createPlan's -N suffix);
+// (4) the ON-DISK shape after the supersede and resume transitions, plus what listPlans does with
+//     a plans dir that contains junk.
+// Isolation: this suite fakes HOME at import; the blocks that need an EMPTY plans root swap
+// process.env.HOME to a second temp dir (plansDir() re-reads os.homedir() per call) and restore it
+// in a finally, so nothing here can see or touch the plans earlier sections left behind — or the
+// operator's real ~/.pi/plans.
+{
+	const ps = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "plan-store.ts"));
+	const typesPS = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "types.ts"));
+	const modeOf = (p) => fs.statSync(p).mode & 0o777;
+	const oct = (p) => modeOf(p).toString(8);
+
+	// ------------------------------------------------ write path: mode, retries, failures
+	const ioDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-store-io-"));
+	const roDir = path.join(ioDir, "ro");
+	const keepFile = path.join(roDir, "keep.md");
+	fs.mkdirSync(roDir);
+	fs.writeFileSync(keepFile, "precious\n");
+	fs.chmodSync(keepFile, 0o600);
+	const prevUmask = process.umask(0o000); // deliberately permissive for this block
+	try {
+		// atomicWrite: new file → 0600 explicitly, NOT the umask default (which is 0666 here)
+		const f1 = path.join(ioDir, "plan.json");
+		ps.atomicWrite(f1, "one\n");
+		check("atomicwrite-new-file-is-0600", modeOf(f1) === 0o600, `mode=${oct(f1)} under umask 000`);
+		check("atomicwrite-new-file-bytes", fs.readFileSync(f1, "utf8") === "one\n", JSON.stringify(fs.readFileSync(f1, "utf8")));
+		// the temp file is renamed, never left beside the target
+		check("atomicwrite-leaves-no-temp-file", fs.readdirSync(ioDir).filter((n) => n.includes(".tmp-")).length === 0, fs.readdirSync(ioDir).join(","));
+		// retry over a file a pre-fix run (or an outside writer) left WORLD-READABLE: the rename
+		// must land both the new bytes and 0600 — this is the approved-doc.md re-write path
+		const f2 = path.join(ioDir, "approved-doc.md");
+		fs.writeFileSync(f2, "old bytes longer than the replacement\n\n\n");
+		fs.chmodSync(f2, 0o644);
+		ps.atomicWrite(f2, "new\n");
+		check("atomicwrite-over-0644-restores-0600", modeOf(f2) === 0o600, `mode=${oct(f2)}`);
+		check("atomicwrite-retry-lands-new-bytes", fs.readFileSync(f2, "utf8") === "new\n", JSON.stringify(fs.readFileSync(f2, "utf8")));
+		check(
+			"atomicwrite-retry-leaves-no-temp-file",
+			fs.readdirSync(ioDir).filter((n) => n.includes(".tmp-")).length === 0 && fs.readdirSync(ioDir).includes("approved-doc.md"),
+			fs.readdirSync(ioDir).join(","),
+		);
+		// a FAILED atomicWrite must not truncate or re-permission the file that is already there —
+		// the whole point of tmp+rename (a crash mid-write leaves the previous plan.json intact)
+		fs.chmodSync(roDir, 0o500); // no create/rename possible in this dir
+		let awCode = null;
+		try {
+			ps.atomicWrite(keepFile, "truncating write\n");
+		} catch (e) {
+			awCode = e?.code ?? String(e);
+		}
+		check("atomicwrite-failure-throws", awCode === "EACCES", String(awCode));
+		check(
+			"atomicwrite-failure-keeps-bytes-and-mode",
+			fs.readFileSync(keepFile, "utf8") === "precious\n" && modeOf(keepFile) === 0o600,
+			`bytes=${JSON.stringify(fs.readFileSync(keepFile, "utf8"))} mode=${oct(keepFile)}`,
+		);
+		check("atomicwrite-failure-leaves-no-temp-file", fs.readdirSync(roDir).join(",") === "keep.md", fs.readdirSync(roDir).join(","));
+		fs.chmodSync(roDir, 0o700);
+		// writePrivateFile: the non-rename sibling (report.md, cumulative.diff, approved-doc bytes)
+		const g1 = path.join(ioDir, "report.md");
+		ps.writePrivateFile(g1, "digest\n");
+		check("writeprivatefile-new-file-is-0600", modeOf(g1) === 0o600, `mode=${oct(g1)} under umask 000`);
+		const g2 = path.join(ioDir, "cumulative.diff");
+		fs.writeFileSync(g2, "world-readable before\n");
+		fs.chmodSync(g2, 0o644);
+		ps.writePrivateFile(g2, "now private\n");
+		check("writeprivatefile-over-0644-restores-0600", modeOf(g2) === 0o600, `mode=${oct(g2)} — the mode-at-creation path cannot fix an existing file; the explicit chmod does`);
+		check("writeprivatefile-over-0644-lands-new-bytes", fs.readFileSync(g2, "utf8") === "now private\n", JSON.stringify(fs.readFileSync(g2, "utf8")));
+		// a retry truncates: bytes from a LONGER first write must not survive at the tail
+		ps.writePrivateFile(g2, "short\n");
+		check("writeprivatefile-retry-truncates", fs.readFileSync(g2, "utf8") === "short\n", JSON.stringify(fs.readFileSync(g2, "utf8")));
+		let wpCode = null;
+		fs.chmodSync(roDir, 0o500); // read-only again: no create allowed
+		try {
+			ps.writePrivateFile(path.join(roDir, "x.md"), "boom\n");
+		} catch (e) {
+			wpCode = e?.code ?? String(e);
+		}
+		check("writeprivatefile-failure-throws", wpCode === "EACCES", String(wpCode));
+		check("writeprivatefile-failure-creates-nothing", fs.readdirSync(roDir).sort().join(",") === "keep.md", fs.readdirSync(roDir).join(","));
+		fs.chmodSync(roDir, 0o700);
+		// atomicWrite creates a missing parent chain (callers: the repo review doc, final-report.md);
+		// the created dirs are ambient-mode (only the FILE is guaranteed private) — pinned so a later
+		// hardening of this path is a deliberate change, not a silent one.
+		const nested = path.join(ioDir, "n1", "n2", "deep.md");
+		ps.atomicWrite(nested, "d\n");
+		check("atomicwrite-creates-missing-parents", fs.readFileSync(nested, "utf8") === "d\n" && modeOf(nested) === 0o600, `mode=${oct(nested)}`);
+		check("atomicwrite-parent-dirs-are-ambient-mode", modeOf(path.dirname(nested)) !== 0o600, `parent mode=${oct(path.dirname(nested))} — file private, parents not`);
+		// writePrivateFile does NOT create parents — a typo'd path fails loudly rather than
+		// silently planting a plan file in the wrong place
+		let enoent = null;
+		try {
+			ps.writePrivateFile(path.join(ioDir, "no-such-dir", "r.md"), "x\n");
+		} catch (e) {
+			enoent = e?.code ?? String(e);
+		}
+		check("writeprivatefile-does-not-create-parents", enoent === "ENOENT" && !fs.existsSync(path.join(ioDir, "no-such-dir")), String(enoent));
+	} finally {
+		process.umask(prevUmask);
+		fs.rmSync(ioDir, { recursive: true, force: true });
+	}
+
+	// ------------------------------------------------ ids: shape, clock, slug, ordering, collision
+	{
+		const idA = ps.newPlanId("Cover plan-store runtime symbols (incl. file-mode assertions)");
+		check("newplanid-shape-time-prefixed", /^\d{8}-\d{6}-[a-z0-9]+(?:-[a-z0-9]+){0,2}$/.test(idA), idA);
+		// the stamp is LOCAL time in fixed-width fields — the only reason listPlans' plain id sort
+		// is a chronological sort. Pinned against the local clock, tolerant of a second boundary.
+		const driftMs = Math.abs(
+			new Date(
+				Number(idA.slice(0, 4)),
+				Number(idA.slice(4, 6)) - 1,
+				Number(idA.slice(6, 8)),
+				Number(idA.slice(9, 11)),
+				Number(idA.slice(11, 13)),
+				Number(idA.slice(13, 15)),
+			).getTime() - Date.now(),
+		);
+		check("newplanid-stamp-is-current-local-time", driftMs <= 2000, `${idA.slice(0, 15)} drift ${driftMs}ms`);
+		check("newplanid-slug-first-three-words", idA.endsWith("-cover-plan-store"), idA);
+		check("newplanid-slug-casefolds-and-trims", ps.newPlanId("  Alpha BETA gamma delta  ").endsWith("-alpha-beta-gamma"), ps.newPlanId("  Alpha BETA gamma delta  "));
+		check("newplanid-junk-goal-falls-back-to-plan", ps.newPlanId("  !!! --- ???  ").endsWith("-plan"), ps.newPlanId("  !!! --- ???  "));
+		// monotonic: rapid calls never go backwards, and every id sorts AFTER an older hand-written
+		// id, i.e. lexicographic id order == chronological order (what listPlans relies on)
+		const ids = Array.from({ length: 200 }, () => ps.newPlanId("monotonic probe"));
+		check(
+			"newplanid-monotonic-non-decreasing",
+			ids.every((id, i) => i === 0 || id >= ids[i - 1]),
+			ids[0] === ids[199] ? `${ids[0]} (all equal, same second)` : `${ids[0]} → ${ids[199]}`,
+		);
+		check("newplanid-orders-after-older-ids", ids[0] > "20191231-235959-plan" && ids[199] > "20200101-000000-plan", `${ids[0]} vs 20191231-235959-plan`);
+		// the id itself carries NO random part (slug is a pure function of the goal), which is
+		// exactly why createPlan needs the -N collision suffix below
+		check(
+			"newplanid-slug-is-pure-function-of-goal",
+			ps.newPlanId("Same Goal Here").slice(16) === ps.newPlanId("same goal here").slice(16),
+			`${ps.newPlanId("Same Goal Here").slice(16)} / ${ps.newPlanId("same goal here").slice(16)}`,
+		);
+		check("newplanid-ids-unique-across-rapid-calls", new Set(ids).size <= 2, `${new Set(ids).size} distinct of ${ids.length} (a second boundary is the only allowed split)`);
+	}
+
+	// ------------------------------------------------ plans root: listPlans, collisions, transitions
+	{
+		const storeHome = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deleg-store-home-"));
+		const outerHome = process.env.HOME;
+		process.env.HOME = storeHome; // plansDir() re-reads os.homedir() → a clean, private plans root
+		try {
+			check("listplans-with-no-plans-dir", ps.listPlans().length === 0 && !fs.existsSync(ps.plansDir()), ps.plansDir());
+			fs.mkdirSync(ps.plansDir(), { recursive: true });
+			check("listplans-empty-dir", ps.listPlans().length === 0, ps.plansDir());
+			// junk in the plans dir: a stray FILE, a dir with no plan.json, a malformed one, and one
+			// missing the hard-gate fields — none may crash the listing, none may be listed
+			fs.writeFileSync(path.join(ps.plansDir(), "stray-notes.txt"), "not a plan\n");
+			fs.mkdirSync(path.join(ps.plansDir(), "20260101-000000-no-json"), { recursive: true });
+			fs.mkdirSync(path.join(ps.plansDir(), "20260101-000000-bad-json"), { recursive: true });
+			fs.writeFileSync(path.join(ps.plansDir(), "20260101-000000-bad-json", "plan.json"), "{not json");
+			fs.mkdirSync(path.join(ps.plansDir(), "20260101-000000-no-tasks"), { recursive: true });
+			fs.writeFileSync(path.join(ps.plansDir(), "20260101-000000-no-tasks", "plan.json"), JSON.stringify({ id: "20260101-000000-no-tasks", goal: "no tasks array" }));
+			const alpha = ps.createPlan("Alpha goal", "/r", ["a"], "20260201-000000-alpha");
+			const beta = ps.createPlan("Beta goal", "/r", ["b"], "20260301-000000-beta");
+			const junkListed = ps.listPlans().map((p) => p.id);
+			check("listplans-skips-junk", junkListed.length === 2, junkListed.join(","));
+			check("listplans-lists-real-plans", junkListed.includes(alpha.id) && junkListed.includes(beta.id), junkListed.join(","));
+			check("listplans-newest-first", junkListed[0] === "20260301-000000-beta" && junkListed[1] === "20260201-000000-alpha", junkListed.join(","));
+			// a terminal plan drops out of the recovery list but stays listed
+			ps.updatePlan(alpha, { status: "superseded" });
+			check(
+				"listrecoverable-excludes-terminal",
+				ps.listPlans().length === 2 &&
+					ps
+						.listRecoverablePlans()
+						.map((p) => p.id)
+						.join(",") === "20260301-000000-beta",
+				ps
+					.listRecoverablePlans()
+					.map((p) => p.id)
+					.join(","),
+			);
+			ps.updatePlan(alpha, { status: "active" });
+
+			// createPlan's collision suffix: second-granular ids collide on rapid successive plans
+			{
+				const goal = "Collision probe goal";
+				let landed = null;
+				let expected = "";
+				for (let attempt = 0; attempt < 6 && landed === null; attempt++) {
+					const b = ps.newPlanId(goal);
+					for (const taken of [b, `${b}-2`, `${b}-3`]) {
+						fs.mkdirSync(ps.planDir(taken), { recursive: true });
+						fs.writeFileSync(ps.planJsonPath(taken), "{}");
+					}
+					const created = ps.createPlan(goal, "/r", []);
+					// only trustworthy if the clock did not tick between the probe and the create
+					if (ps.newPlanId(goal) === b) {
+						landed = created;
+						expected = `${b}-4`;
+					} else {
+						fs.rmSync(ps.planDir(created.id), { recursive: true, force: true });
+						for (const taken of [b, `${b}-2`, `${b}-3`]) fs.rmSync(ps.planDir(taken), { recursive: true, force: true });
+					}
+				}
+				check("createplan-takes-first-free-suffix", landed !== null && landed.id === expected, landed ? `${landed.id} (expected ${expected})` : "clock ticked on every attempt");
+				if (landed) {
+					check("createplan-suffix-plan-is-loadable", ps.loadPlan(landed.id)?.goal === goal, String(ps.loadPlan(landed.id)?.goal));
+					fs.rmSync(ps.planDir(landed.id), { recursive: true, force: true });
+					for (const taken of [ps.newPlanId(goal), `${ps.newPlanId(goal)}-2`, `${ps.newPlanId(goal)}-3`]) fs.rmSync(ps.planDir(taken), { recursive: true, force: true });
+				}
+				// an explicit planId that exists is REFUSED, and the refusal writes nothing
+				fs.mkdirSync(ps.planDir("dup-id"), { recursive: true });
+				fs.writeFileSync(ps.planJsonPath("dup-id"), "{}");
+				let dupMsg = "";
+				try {
+					ps.createPlan("x", "/r", [], "dup-id");
+				} catch (e) {
+					dupMsg = e?.message ?? String(e);
+				}
+				check("createplan-explicit-existing-id-refuses", /plan already exists: dup-id/.test(dupMsg), dupMsg);
+				check("createplan-refusal-writes-nothing", fs.readFileSync(ps.planJsonPath("dup-id"), "utf8") === "{}", fs.readFileSync(ps.planJsonPath("dup-id"), "utf8"));
+				fs.rmSync(ps.planDir("dup-id"), { recursive: true, force: true });
+			}
+			// nextTaskId: sequential by convention, and length-based in fact
+			check("nexttaskid-empty-is-t1", ps.nextTaskId({ tasks: [] }) === "t1", ps.nextTaskId({ tasks: [] }));
+			check("nexttaskid-dense-follows-count", ps.nextTaskId({ tasks: [{ id: "t1" }, { id: "t2" }] }) === "t3", ps.nextTaskId({ tasks: [{ id: "t1" }, { id: "t2" }] }));
+			// KNOWN LIMITATION, pinned not fixed: numbering is `tasks.length + 1`, so a GAPPED
+			// plan.json (hand-torn — the engine has no task-removal path) yields an id that already
+			// exists, and addTask/updateTask would then see two t3 rows.
+			const gapped = { tasks: [{ id: "t1" }, { id: "t3" }] };
+			const gapId = ps.nextTaskId(gapped);
+			check(
+				"nexttaskid-gapped-plan-reuses-an-existing-id",
+				gapId === "t3" && gapped.tasks.some((t) => t.id === gapId),
+				`${gapId} collides with an existing task id when numbering has gaps`,
+			);
+
+			// addTask / updateTask persist (they are the write path the dispatch handler uses)
+			{
+				const p = ps.createPlan("Mutation goal", "/r", ["m"], "20260401-000000-mutate");
+				const added = ps.addTask(p, { id: "t1", title: "One", mission: "mission one", attachedReports: [], status: "running", failureReason: null });
+				const afterAdd = ps.loadPlan(p.id);
+				check(
+					"addtask-persists-to-disk",
+					afterAdd.tasks.length === 1 && afterAdd.tasks[0].id === "t1" && afterAdd.tasks[0].status === "running",
+					JSON.stringify(afterAdd.tasks.map((t) => [t.id, t.status])),
+				);
+				check(
+					"addtask-returns-the-same-plan-object",
+					added === p && p.tasks.length === 1,
+					"in-memory push + savePlan of the snapshot — the merge-on-write path is savePlanMerged, not this",
+				);
+				const same = ps.updateTask(afterAdd, "t1", { status: "done", failureReason: null, digest: "d" });
+				const afterUpdate = ps.loadPlan(p.id);
+				check(
+					"updatetask-persists-patch",
+					afterUpdate.tasks[0].status === "done" && afterUpdate.tasks[0].digest === "d",
+					JSON.stringify([afterUpdate.tasks[0].status, afterUpdate.tasks[0].digest]),
+				);
+				check("updatetask-returns-the-same-plan-object", same === afterAdd && same.tasks[0] === afterAdd.tasks[0], "snapshot write-back, not a reload");
+				let uMsg = "";
+				try {
+					ps.updateTask(afterUpdate, "t9", { status: "done" });
+				} catch (e) {
+					uMsg = e?.message ?? String(e);
+				}
+				check("updatetask-unknown-task-throws", /unknown task: t9/.test(uMsg), uMsg);
+				check("updatetask-unknown-leaves-disk-unchanged", ps.loadPlan(p.id).tasks[0].status === "done", ps.loadPlan(p.id).tasks[0].status);
+				fs.rmSync(ps.planDir(p.id), { recursive: true, force: true });
+			}
+
+			// ------------------------------------------------ path shapes + ensure* idempotency
+			{
+				const id = "20260501-000000-paths";
+				check(
+					"paths-hang-off-plans-root",
+					ps.planDir(id) === path.join(ps.plansDir(), id) &&
+						ps.planJsonPath(id) === path.join(ps.planDir(id), "plan.json") &&
+						ps.finalReportPath(id) === path.join(ps.planDir(id), "final-report.md") &&
+						ps.artifactsDir(id) === path.join(ps.planDir(id), "artifacts") &&
+						ps.artifactDir(id, "t1") === path.join(ps.artifactsDir(id), "t1") &&
+						ps.taskDir(id, "t1") === path.join(ps.planDir(id), "tasks", "t1") &&
+						ps.reportPath(id, "t1") === path.join(ps.taskDir(id, "t1"), "report.md") &&
+						ps.sessionPath(id, "t1") === path.join(ps.taskDir(id, "t1"), "session.jsonl"),
+					ps.artifactDir(id, "t1"),
+				);
+				check(
+					"final-report-path-sits-at-plan-dir-root",
+					path.dirname(ps.finalReportPath(id)) === ps.planDir(id) && path.basename(ps.finalReportPath(id)) === "final-report.md",
+					ps.finalReportPath(id),
+				);
+				check(
+					"artifacts-is-sibling-of-tasks",
+					path.dirname(ps.artifactsDir(id)) === ps.planDir(id) && !ps.artifactDir(id, "t1").startsWith(ps.taskDir(id, "t1") + path.sep),
+					`${ps.artifactsDir(id)} vs ${ps.taskDir(id, "t1")}`,
+				);
+				const prevU = process.umask(0o000);
+				try {
+					const adir = ps.ensureArtifactsDir(id);
+					check("ensure-artifacts-dir-creates-private-0700", adir === ps.artifactsDir(id) && modeOf(adir) === 0o700, `mode=${oct(adir)} under umask 000`);
+					check("ensure-artifacts-dir-parent-plan-dir-private", modeOf(ps.planDir(id)) === 0o700, `plan dir mode=${oct(ps.planDir(id))}`);
+					fs.writeFileSync(path.join(adir, "keep.txt"), "x\n");
+					ps.ensureArtifactsDir(id);
+					ps.ensureArtifactsDir(id);
+					check("ensure-artifacts-dir-idempotent", fs.readdirSync(adir).join(",") === "keep.txt" && modeOf(adir) === 0o700, `${fs.readdirSync(adir).join(",")} mode=${oct(adir)}`);
+					ps.ensureTaskDir(id, "t1");
+					const td = ps.taskDir(id, "t1");
+					const atd = ps.artifactDir(id, "t1");
+					check(
+						"ensure-task-dir-creates-task-and-artifact-dirs",
+						fs.statSync(td).isDirectory() && fs.statSync(atd).isDirectory() && modeOf(td) === 0o700 && modeOf(atd) === 0o700,
+						`task=${oct(td)} artifact=${oct(atd)}`,
+					);
+					fs.writeFileSync(path.join(atd, "finding.md"), "1\n");
+					fs.chmodSync(atd, 0o755);
+					fs.chmodSync(td, 0o755);
+					ps.ensureTaskDir(id, "t1");
+					check(
+						"ensure-task-dir-idempotent-and-re-asserts-0700",
+						modeOf(td) === 0o700 && modeOf(atd) === 0o700 && fs.readFileSync(path.join(atd, "finding.md"), "utf8") === "1\n",
+						`task=${oct(td)} artifact=${oct(atd)}`,
+					);
+					// a plan dir that is world-readable (written before the 0700 treatment existed)
+					// self-heals on the next savePlan — and plan.json itself is 0600 either way
+					fs.chmodSync(ps.planDir(id), 0o755);
+					ps.savePlan({ id, version: 1, goal: "g", repo: "/r", createdAt: "c", updatedAt: "u", status: "active", outlook: [], tasks: [] });
+					check(
+						"saveplan-re-asserts-plan-dir-0700",
+						modeOf(ps.planDir(id)) === 0o700 && modeOf(ps.planJsonPath(id)) === 0o600,
+						`dir=${oct(ps.planDir(id))} json=${oct(ps.planJsonPath(id))}`,
+					);
+				} finally {
+					process.umask(prevU);
+				}
+				fs.rmSync(ps.planDir(id), { recursive: true, force: true });
+			}
+
+			// ------------------------------------------------ resume + supersede: on-disk shape
+			{
+				const T = (id, status, extra = {}) => ({
+					id,
+					title: `Task ${id}`,
+					mission: "mission",
+					attachedReports: [],
+					status,
+					failureReason: status === "done" ? null : "max_turns",
+					...extra,
+				});
+				const rp = ps.createPlan("Supersede drill", "/r", ["Work"], "20260601-000000-supersede");
+				ps.addTask(rp, T("t1", "failed"));
+				ps.ensureTaskDir(rp.id, "t1");
+				ps.writePrivateFile(
+					ps.reportPath(rp.id, "t1"),
+					"# t1 report\n\n## Open Issues / Needs Decision\n\n- t1 needs the schema decided\n- none\n\n## Caveats / could not verify\n\n- t1 could not run the drills\n",
+				);
+				ps.updateTask(rp, "t1", { reportPath: ps.reportPath(rp.id, "t1"), resumedBy: "t2" });
+				ps.addTask(rp, T("t2", "done", { resumedFrom: "t1" }));
+				ps.ensureTaskDir(rp.id, "t2");
+				ps.writePrivateFile(ps.reportPath(rp.id, "t2"), "# t2 report\n\n## Open Issues / Needs Decision\n\nNone\n");
+				ps.updateTask(rp, "t2", { reportPath: ps.reportPath(rp.id, "t2") });
+				// a report OUTSIDE the plan dir must be skipped, never read (path-trust boundary) —
+				// it WOULD contribute issues, so its absence proves the refusal rather than a parse miss
+				const outside = path.join(storeHome, "outside-report.md");
+				fs.writeFileSync(outside, "## Open Issues / Needs Decision\n\n- SMUGGLED from outside the plan dir\n");
+				ps.addTask(rp, T("t3", "done", { reportPath: outside }));
+				ps.updateTask(rp, "t3", { reportPath: outside });
+				// and one with NO report at all: skipped, no crash
+				ps.addTask(rp, T("t4", "cancelled"));
+
+				const disk = ps.loadPlan(rp.id);
+				check(
+					"resume-both-halves-on-disk",
+					disk.tasks[0].resumedBy === "t2" && disk.tasks[1].resumedFrom === "t1",
+					JSON.stringify(disk.tasks.map((t) => [t.id, t.resumedFrom, t.resumedBy])),
+				);
+				// resumedInto: one link, only when it points at a task that EXISTS
+				check("resumedinto-links-predecessor-to-successor", ps.resumedInto(disk.tasks[0], disk) === "t2", String(ps.resumedInto(disk.tasks[0], disk)));
+				check("resumedinto-null-without-backlink", ps.resumedInto(disk.tasks[1], disk) === null, String(ps.resumedInto(disk.tasks[1], disk)));
+				const dangling = { tasks: [T("t1", "failed", { resumedBy: "t99" })] };
+				check("resumedinto-dangling-backlink-is-null", ps.resumedInto(dangling.tasks[0], dangling) === null, String(ps.resumedInto(dangling.tasks[0], dangling)));
+				// the chain is NEVER followed: t1 → t2 holds even when t2 itself died
+				const chain = { tasks: [T("t1", "failed", { resumedBy: "t2" }), T("t2", "failed", { resumedBy: "t3" }), T("t3", "done")] };
+				check(
+					"resumedinto-does-not-follow-the-chain",
+					ps.resumedInto(chain.tasks[0], chain) === "t2" && ps.resumedInto(chain.tasks[1], chain) === "t3",
+					`${ps.resumedInto(chain.tasks[0], chain)} / ${ps.resumedInto(chain.tasks[1], chain)}`,
+				);
+				check("resumedinto-empty-plan-safe", ps.resumedInto(T("t1", "failed", { resumedBy: "t2" }), { tasks: [] }) === null, "no successor on disk → open");
+
+				// aggregateOpenIssues is RESUME-BLIND: the cleanly-resumed predecessor's open issues are
+				// still aggregated (the report is the audit trail); the resume filtering lives in the
+				// completion counts (index.ts: `closed by resume`), NOT here. Pinned as-is.
+				const agg = ps.aggregateOpenIssues(disk);
+				check(
+					"aggregate-open-issues-includes-resume-closed-task",
+					agg.length === 1 && agg[0].taskId === "t1" && agg[0].lines.some((l) => l.includes("t1 needs the schema decided")),
+					JSON.stringify(agg),
+				);
+				check("aggregate-open-issues-drops-none-answers", !JSON.stringify(agg).includes("None") && agg.every((g) => g.lines.length > 0), JSON.stringify(agg));
+				check("aggregate-open-issues-skips-outside-plan-report", !JSON.stringify(agg).includes("SMUGGLED"), JSON.stringify(agg));
+				check(
+					"aggregate-open-issues-skips-task-without-report",
+					agg.every((g) => g.taskId !== "t4"),
+					JSON.stringify(agg.map((g) => g.taskId)),
+				);
+				check(
+					"aggregate-caveats-same-boundary",
+					ps
+						.aggregateCaveats(disk)
+						.map((g) => g.taskId)
+						.join(",") === "t1",
+					JSON.stringify(ps.aggregateCaveats(disk)),
+				);
+
+				// supersedePlan: the report AND plan.json must both record the transition
+				const reportFile = ps.supersedePlan(disk, "the approach was infeasible because X", "schema cannot be frozen mid-plan", "local/next-plan.md");
+				check("supersede-returns-final-report-path", reportFile === ps.finalReportPath(rp.id) && fs.existsSync(reportFile), reportFile);
+				const raw = JSON.parse(fs.readFileSync(ps.planJsonPath(rp.id), "utf8"));
+				check(
+					"supersede-plan-json-shape",
+					raw.status === "superseded" && raw.supersededReason === "schema cannot be frozen mid-plan" && raw.supersededBy === "local/next-plan.md",
+					JSON.stringify([raw.status, raw.supersededReason, raw.supersededBy]),
+				);
+				check("supersede-stamps-updatedAt", typeof raw.updatedAt === "string" && raw.updatedAt !== raw.createdAt, `${raw.createdAt} → ${raw.updatedAt}`);
+				check(
+					"supersede-keeps-tasks-and-loads",
+					ps.loadPlan(rp.id)?.tasks.length === 4 && typesPS.IS_TERMINAL_PLAN(ps.loadPlan(rp.id)) === true,
+					String(ps.loadPlan(rp.id)?.tasks.length),
+				);
+				check(
+					"supersede-excludes-plan-from-recovery",
+					ps
+						.listRecoverablePlans()
+						.map((p) => p.id)
+						.join(",")
+						.includes("beta") &&
+						!ps
+							.listRecoverablePlans()
+							.map((p) => p.id)
+							.includes(rp.id),
+					ps
+						.listRecoverablePlans()
+						.map((p) => p.id)
+						.join(","),
+				);
+				const rep = fs.readFileSync(reportFile, "utf8");
+				check(
+					"supersede-report-header-section",
+					rep.includes("## Superseded — schema cannot be frozen mid-plan") && rep.includes("This plan was superseded"),
+					rep.split("\n").find((l) => l.startsWith("## Superseded")) ?? "(no heading)",
+				);
+				check(
+					"supersede-report-names-successor",
+					rep.includes("Successor plan file: local/next-plan.md"),
+					rep.split("\n").find((l) => l.startsWith("Successor plan file:")) ?? "(no successor line)",
+				);
+				check(
+					"supersede-report-carries-summary-and-aggregated-issues",
+					rep.includes("the approach was infeasible because X") && rep.includes("- [t1] t1 needs the schema decided") && !rep.includes("SMUGGLED"),
+					rep.split("## Open Issues")[1]?.split("\n").slice(1, 4).join(" | ").slice(0, 160),
+				);
+				check(
+					"supersede-report-carries-caveats",
+					rep.includes("- [t1] t1 could not run the drills"),
+					rep.split("## Caveats")[1]?.split("\n").slice(1, 3).join(" | ").slice(0, 120),
+				);
+				check(
+					"supersede-report-resume-arrows",
+					(rep.split("### t1")[1] ?? "").includes("→ resumed by t2") && (rep.split("### t2")[1] ?? "").includes("resumes t1"),
+					(rep.split("### t1")[1] ?? "").split("\n")[1]?.slice(0, 160) ?? "(no t1 row)",
+				);
+				check("supersede-final-report-is-0600", modeOf(reportFile) === 0o600, `mode=${oct(reportFile)}`);
+				// what supersede does NOT require: a successor file (optional). A SECOND supersede of
+				// the SAME plan is also allowed (no terminal-state guard) — and note it does not clear a
+				// successor recorded by an earlier supersede, so pin the fresh-plan case here.
+				const rp2 = ps.createPlan("Supersede without successor", "/r", [], "20260602-000000-supersede2");
+				const again = ps.supersedePlan(rp2, "again", "second reason");
+				check(
+					"supersede-without-successor-is-allowed",
+					JSON.parse(fs.readFileSync(ps.planJsonPath(rp2.id), "utf8")).supersededBy === undefined && fs.readFileSync(again, "utf8").includes("## Superseded — second reason"),
+					String(JSON.parse(fs.readFileSync(ps.planJsonPath(rp2.id), "utf8")).supersededBy),
+				);
+				const rere = ps.loadPlan(rp.id);
+				check(
+					"re-supersede-is-not-guarded-against",
+					ps.loadPlan(rp.id)?.status === "superseded" && ps.supersedePlan(rere, "re", "third reason") === ps.finalReportPath(rp.id),
+					String(ps.loadPlan(rp.id)?.status),
+				);
+				// an EMPTY reason is NOT rejected here — the requirement is enforced one layer up, in
+				// complete_plan (index.ts). Pinned so the two layers' split stays visible.
+				ps.supersedePlan(ps.loadPlan(rp.id), "s", "");
+				const emptyReason = fs.readFileSync(ps.finalReportPath(rp.id), "utf8");
+				check(
+					"supersede-empty-reason-degrades-silently",
+					JSON.parse(fs.readFileSync(ps.planJsonPath(rp.id), "utf8")).status === "superseded" && !emptyReason.includes("## Superseded"),
+					`status superseded, report has no Superseded heading: ${!emptyReason.includes("## Superseded")}`,
+				);
+			}
+		} finally {
+			process.env.HOME = outerHome;
+			fs.rmSync(storeHome, { recursive: true, force: true });
+		}
+	}
+}
+
 // ---------------------------------------------------------------- cleanup
 section("cleanup");
 
