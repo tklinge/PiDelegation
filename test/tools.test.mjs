@@ -6912,6 +6912,298 @@ section("plan-store-runtime-symbols");
 	}
 }
 
+// ---------------------------------------------------------------- protocol/config/prompts/index helper units (plan §3 gap)
+section("helper-units-protocol-config-prompts");
+//
+// Direct unit tests for the exported protocol/digest/config helpers — the text the
+// conductor and workers actually exchange. Until now these symbols (protocolInjection,
+// PROTOCOL_CUSTOM_TYPE, resumePreambleLine, kNotation, appendPlanNotes, reportCapsHint)
+// were reachable only indirectly through the tool/UI layer. Fake HOME (tmpHome) is
+// already in effect; the Plan used here is built with the plan-store creator, never
+// hand-rolled (a literal would drift from the real shape and pin a fiction).
+{
+	const conductorT7 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/conductor.ts"));
+	const promptsT7 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/prompts.ts"));
+	const configT7 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/config.ts"));
+	const indexT7 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/index.ts"));
+	const typesT7 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/types.ts"));
+	const planStoreT7 = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation/plan-store.ts"));
+	const { protocolInjection, PROTOCOL_CUSTOM_TYPE } = conductorT7;
+	const { resumePreambleLine, capToBytes } = promptsT7;
+	const { kNotation } = configT7;
+	const { appendPlanNotes, reportCapsHint } = indexT7;
+
+	// A real Plan from the plan-store creator under the fake HOME.
+	const t7Plan = planStoreT7.createPlan("Helper coverage drill", "/tmp/t7-repo", ["First"], "20261202-000000-t7helpers");
+	const ctxWith = (entries) => ({ sessionManager: { buildContextEntries: () => entries } });
+
+	// ---- protocolInjection: the (re)injection predicate ----------------------
+	// Load-bearing mechanism: while a plan is active the protocol rides the session as one
+	// custom message; before_agent_start re-injects it when MISSING and must EXCLUDE it from
+	// re-prompted history when PRESENT. Break the predicate one way and protocol text
+	// duplicates into every re-prompt; break it the other and the worker loses its rules.
+	check("protocol-custom-type-constant", PROTOCOL_CUSTOM_TYPE === "delegation-protocol", JSON.stringify(PROTOCOL_CUSTOM_TYPE));
+
+	// PRESENT (exact envelope: custom_message + the protocol customType) → nothing to inject
+	const presentInjection = protocolInjection(ctxWith([{ type: "custom_message", customType: PROTOCOL_CUSTOM_TYPE, content: "x", display: false }]), t7Plan);
+	check("protocol-injection-skipped-when-present", presentInjection === undefined, JSON.stringify(presentInjection)?.slice(0, 80) ?? "undefined");
+
+	// a custom_message of a DIFFERENT customType is not the protocol → re-inject
+	const otherType = protocolInjection(ctxWith([{ type: "custom_message", customType: "some-other-extension", content: "x" }]), t7Plan);
+	check(
+		"protocol-injection-fires-for-other-custom-type",
+		otherType?.message?.customType === PROTOCOL_CUSTOM_TYPE && otherType.message.display === false,
+		JSON.stringify(otherType?.message?.customType) ?? "undefined",
+	);
+
+	// a plain message is not a custom message → re-inject
+	const plainMsg = protocolInjection(ctxWith([{ type: "message", role: "user", content: "hello" }]), t7Plan);
+	check("protocol-injection-fires-for-plain-message", plainMsg !== undefined && plainMsg.message?.customType === PROTOCOL_CUSTOM_TYPE, plainMsg ? "injected" : "undefined");
+
+	// right customType under the WRONG type field must not count as present (that would
+	// silently stop re-injecting a protocol the session never carries)
+	const wrongType = protocolInjection(ctxWith([{ type: "message", customType: PROTOCOL_CUSTOM_TYPE, content: "x" }]), t7Plan);
+	check("protocol-injection-right-customtype-wrong-type", wrongType !== undefined, wrongType ? "injected" : "undefined");
+
+	// malformed/partial entries must not throw and must not count as present
+	let malformedThrew = null;
+	let malformed = null;
+	try {
+		malformed = protocolInjection(ctxWith([null, undefined, {}, { type: "custom_message" }, { customType: PROTOCOL_CUSTOM_TYPE }, "a string", 42]), t7Plan);
+	} catch (e) {
+		malformedThrew = e;
+	}
+	check(
+		"protocol-injection-malformed-entries-no-throw",
+		malformedThrew === null && malformed !== undefined && malformed.message?.customType === PROTOCOL_CUSTOM_TYPE,
+		malformedThrew ? malformedThrew.message : malformed ? "injected" : "undefined",
+	);
+
+	// a sessionManager that throws (or is absent) reads as "no protocol" — never fatal
+	let throwErr = null;
+	let throwInject = null;
+	try {
+		throwInject = protocolInjection(
+			{
+				sessionManager: {
+					buildContextEntries: () => {
+						throw new Error("session gone");
+					},
+				},
+			},
+			t7Plan,
+		);
+		throwInject = [throwInject, protocolInjection({}, t7Plan)];
+	} catch (e) {
+		throwErr = e;
+	}
+	check(
+		"protocol-injection-unreadable-session-means-missing",
+		throwErr === null && throwInject !== undefined && throwInject.every((i) => i?.message?.customType === PROTOCOL_CUSTOM_TYPE),
+		throwErr ? throwErr.message : "both injected",
+	);
+
+	// the injected envelope itself: shape + the plan facts + profile table + k-notated budget
+	const inj = protocolInjection(ctxWith([]), t7Plan, "Available model profiles:\n - fast (m, no thinking, · 8k budget)", 90000);
+	check(
+		"protocol-injection-envelope-shape",
+		inj?.message?.customType === "delegation-protocol" &&
+			inj.message.display === false &&
+			typeof inj.message.content === "string" &&
+			inj.message.content.includes(`plan ${t7Plan.id} is ACTIVE`) &&
+			inj.message.content.includes("Helper coverage drill") &&
+			inj.message.content.trimEnd().endsWith("· 8k budget)"),
+		Object.keys(inj?.message ?? {}).join(","),
+	);
+	const injDefault = protocolInjection(ctxWith([]), t7Plan);
+	check(
+		"protocol-injection-budget-knotation",
+		injDefault.message.content.includes(`${kNotation(typesT7.DEFAULT_CONFIG.contextBudgetTokens)}-token budget`) && inj.message.content.includes("90k-token budget"),
+		inj.message.content.match(/Budget: each task defaults to a \S+-token/)?.[0] ?? "(no budget bullet)",
+	);
+
+	// ---- kNotation: the number formatting budgets and displays share ----------
+	// Exact suffix and the rounding edge at 10k (whole k) and at the 1-decimal band.
+	check("k-notation-zero-small", kNotation(0) === "0k" && kNotation(1) === "0k" && kNotation(500) === "0.5k", `${kNotation(0)}/${kNotation(1)}/${kNotation(500)}`);
+	check("k-notation-rounds-to-k", kNotation(999) === "1k" && kNotation(1000) === "1k" && kNotation(1024) === "1k", `${kNotation(999)}/${kNotation(1024)}`);
+	check(
+		"k-notation-decimal-band-rounding-edge",
+		kNotation(1449) === "1.4k" && kNotation(1450) === "1.5k" && kNotation(1499) === "1.5k" && kNotation(1500) === "1.5k",
+		`${kNotation(1449)}/${kNotation(1450)}`,
+	);
+	check(
+		"k-notation-10k-boundary-whole-k",
+		kNotation(9999) === "10k" && kNotation(10000) === "10k" && kNotation(10499) === "10k" && kNotation(10500) === "11k",
+		`${kNotation(9999)}/${kNotation(10499)}/${kNotation(10500)}`,
+	);
+	check("k-notation-large", kNotation(131072) === "131k" && kNotation(1500000) === "1500k", `${kNotation(131072)}/${kNotation(1500000)}`);
+	// negative/NaN/Infinity/fraction admit NO live call site (coerceNumber and
+	// resolveEffectiveBudget guard positive-finite before kNotation is reached) — pinned as
+	// non-throwing behavior documentation, not as a rendering contract.
+	check(
+		"k-notation-nonpositive-nonfinite-nonthrowing",
+		kNotation(-1000) === "-1k" && kNotation(Number.NaN) === "NaNk" && kNotation(Number.POSITIVE_INFINITY) === "Infinityk" && kNotation(1500.4) === "1.5k",
+		`${kNotation(-1000)}/${kNotation(Number.NaN)}`,
+	);
+
+	// ---- resumePreambleLine: the resume back-link line ------------------------
+	// Every resumable status gets its own sentence (per-status phrasing is the point);
+	// the reportMissing variant must NEVER imply a handoff report exists.
+	const rFailed = resumePreambleLine("t3", "failed");
+	const rCancelled = resumePreambleLine("t3", "cancelled");
+	const rInterrupted = resumePreambleLine("t3", "interrupted");
+	const rUnknown = resumePreambleLine("t3", "aborted-by-kernel");
+	const rDoneBudget = resumePreambleLine("t3", "done");
+	const rDoneTurns = resumePreambleLine("t3", "done", true);
+	const rNoReport = resumePreambleLine("t3", "done", true, true);
+	check(
+		"resume-line-shape-bullet-names-task",
+		[rFailed, rCancelled, rInterrupted, rDoneBudget, rNoReport].every((l) => l.startsWith("- ") && l.includes("This continues task t3")),
+		rFailed.slice(0, 60),
+	);
+	check("resume-line-failed", rFailed.includes("(previous status: failed)") && rFailed.includes("stopped before finishing"), rFailed.slice(-60));
+	check("resume-line-cancelled", rCancelled.includes("(previous status: cancelled)") && rCancelled.includes("cancelled mid-work"), rCancelled.slice(-60));
+	check("resume-line-interrupted", rInterrupted.includes("(previous status: interrupted)") && rInterrupted.includes("interrupted mid-work"), rInterrupted.slice(-60));
+	check(
+		"resume-line-unknown-status-quotes-raw-status",
+		rUnknown.includes("(previous status: aborted-by-kernel)") && rUnknown.includes("interrupted mid-work"),
+		rUnknown.slice(0, 80),
+	);
+	check(
+		"resume-line-done-over-budget",
+		rDoneBudget.includes("done, over budget") && rDoneBudget.includes("ran past the context budget") && !rDoneBudget.includes("turn"),
+		rDoneBudget.slice(-80),
+	);
+	check(
+		"resume-line-done-over-turns",
+		rDoneTurns.includes("over turns — the turn budget ran out") && rDoneTurns.includes("handoff report") && rDoneTurns.includes("fresh turn budget"),
+		rDoneTurns.slice(-90),
+	);
+	check(
+		"resume-line-report-missing-wins-over-status",
+		rNoReport.includes("wrote NO report") && rNoReport.includes("fresh budget") && !rNoReport.includes("handoff report") && !rNoReport.includes("over turns"),
+		rNoReport.slice(0, 90),
+	);
+	// call-site defaults (WorkingState in buildMissionPrompt): no status → "interrupted";
+	// no resumedTaskId at all → NO resume line (git-only working state stays quiet)
+	const wsLine = promptsT7
+		.buildMissionPrompt({ taskId: "t4", title: "T", mission: "m", workingState: { resumedTaskId: "t3" } })
+		.split("\n")
+		.find((l) => l.includes("continues task"));
+	check("resume-line-callsite-status-defaults-interrupted", wsLine?.includes("previous status: interrupted") === true, wsLine ?? "(no resume line)");
+	const wsGitOnly = promptsT7.buildMissionPrompt({ taskId: "t4", title: "T", mission: "m", workingState: { gitState: " M file.txt" } });
+	check(
+		"resume-line-absent-without-task-id",
+		!wsGitOnly.includes("continues task") && wsGitOnly.includes("M file.txt") && wsGitOnly.includes("uncommitted changes"),
+		"git-only state → no resume line",
+	);
+	// the resumed-into/resumed-by PAIR side of the back-link (plan-store.resumedInto) is
+	// pinned in the plan-store-runtime-symbols section (resumedinto-* checks above).
+
+	// ---- appendPlanNotes: the standing-rules merge helper ---------------------
+	check(
+		"append-notes-to-empty",
+		appendPlanNotes(undefined, " Rule A. ") === "Rule A." && appendPlanNotes("", "Rule A.") === "Rule A." && appendPlanNotes(" \n ", "Rule A.") === "Rule A.",
+		JSON.stringify(appendPlanNotes(undefined, " Rule A. ")),
+	);
+	check("append-notes-join-blank-line", appendPlanNotes("A.", "B.") === "A.\n\nB.", JSON.stringify(appendPlanNotes("A.", "B.")));
+	// dedupe is LINE-wise after trim — the tool description promises it
+	check(
+		"append-notes-dedup-after-trim",
+		appendPlanNotes("A.", "  A.  ") === "A." && appendPlanNotes("A.\n\nB.", "A.") === "A.\n\nB.",
+		JSON.stringify(appendPlanNotes("A.", "  A.  ")),
+	);
+	check(
+		"append-notes-dedup-linewise-preserves-order",
+		appendPlanNotes("A.\n\nB.", "B.\nC.\nD.") === "A.\n\nB.\n\nC.\n\nD.",
+		JSON.stringify(appendPlanNotes("A.\n\nB.", "B.\nC.\nD.")),
+	);
+	check("append-notes-blank-lines-stripped", appendPlanNotes("\n\nA.\n \n", "\n\nB.\n\n") === "A.\n\nB.", JSON.stringify(appendPlanNotes("\n\nA.\n \n", "\n\nB.\n\n")));
+	// unicode survives the merge byte-intact (the helper never re-encodes)
+	check(
+		"append-notes-unicode-intact",
+		appendPlanNotes("🚫 never sed -i.", "🧹 kill what you spawn 🧹") === "🚫 never sed -i.\n\n🧹 kill what you spawn 🧹",
+		JSON.stringify(appendPlanNotes("🚫 never sed -i.", "🧹 kill what you spawn 🧹")),
+	);
+	// The 4096 WRITE cap is enforced by set_plan_notes (pinned by
+	// standing-rules-write-over-4096-rejected above), NOT here: the helper must pass text
+	// through whole, so the tool can reject with a byte count instead of silently cutting.
+	{
+		const big = `règle ${"é".repeat(50)}.`.repeat(1000); // >4096 bytes, multi-byte heavy
+		const joined = appendPlanNotes("base rule", big);
+		check(
+			"append-notes-helper-does-not-cap",
+			joined.startsWith("base rule\n\n") && Buffer.byteLength(joined, "utf8") === Buffer.byteLength("base rule", "utf8") + 2 + Buffer.byteLength(big, "utf8"),
+			`${Buffer.byteLength(joined, "utf8")} bytes`,
+		);
+	}
+	// the INJECTION cap (2048, middle-out) must not split a 4-byte emoji at either cut —
+	// the é (2-byte) case is pinned above; surrogate pairs are the split-prone class
+	{
+		const intact = (s) => !s.includes("\ufffd") && Buffer.from(s, "utf8").toString("utf8") === s;
+		const [cEm, rEm] = capToBytes("😀".repeat(500), 200);
+		check(
+			"cap-bytes-emoji-single-line-no-split",
+			rEm > 0 && cEm.startsWith("😀") && cEm.endsWith("😀") && cEm.includes("middle truncated") && intact(cEm) && Buffer.byteLength(cEm, "utf8") <= 200,
+			`removed=${rEm} bytes=${Buffer.byteLength(cEm, "utf8")}`,
+		);
+		const multi = Array.from({ length: 200 }, (_, i) => `rule ${i} 😀 do the thing`).join("\n") + "\n";
+		const [cMul, rMul] = capToBytes(multi, 2048);
+		check(
+			"cap-bytes-emoji-multiline-no-split",
+			rMul > 0 && cMul.startsWith("rule 0 😀") && cMul.trimEnd().endsWith("do the thing") && intact(cMul),
+			`removed=${rMul} bytes=${Buffer.byteLength(cMul, "utf8")}`,
+		);
+	}
+
+	// ---- reportCapsHint: the digest/report cap hint text ----------------------
+	// The dangerous direction is a hint that lies about the numbers (the byte budget is
+	// what makes five attachments a hard rejection), so pin both sources: derived from the
+	// merged GLOBAL config, and the built-in defaults when that config is broken.
+	{
+		const globalCfgFile = path.join(tmpHome, ".pi", "agent", "delegation.json");
+		const originalGlobal = fs.readFileSync(globalCfgFile, "utf8");
+		const D = typesT7.DEFAULT_CONFIG;
+		try {
+			// derived from config: configured numbers must appear verbatim
+			fs.writeFileSync(globalCfgFile, JSON.stringify({ reportCapBytes: 12345, maxAttachedReportBytes: 54321 }));
+			const derived = reportCapsHint();
+			check("caps-hint-quotes-configured-bytes", derived.includes("capped on disk at 12345 bytes") && derived.includes("under 54321 bytes"), derived.slice(0, 120));
+			// broken global config (bad defaultProfile) must NOT crash registration and must
+			// fall back to the built-in defaults, quoted exactly
+			fs.writeFileSync(globalCfgFile, JSON.stringify({ defaultProfile: "ghost", reportCapBytes: 12345 }));
+			let hintErr = null;
+			let fallback = null;
+			try {
+				fallback = reportCapsHint();
+			} catch (e) {
+				hintErr = e;
+			}
+			check(
+				"caps-hint-falls-back-to-defaults-on-bad-config",
+				hintErr === null && fallback.includes(`capped on disk at ${D.reportCapBytes} bytes`) && fallback.includes(`under ${D.maxAttachedReportBytes} bytes`),
+				hintErr ? hintErr.message : fallback.slice(0, 120),
+			);
+			// the hint's actual purpose: tell the conductor the on-disk alternative to attaching
+			check(
+				"caps-hint-names-middleout-and-path-alternative",
+				derived.includes("middle-out") && /report paths in the mission/i.test(derived) && derived.includes("tasks/<taskId>/report.md"),
+				derived.slice(-160),
+			);
+		} finally {
+			fs.writeFileSync(globalCfgFile, originalGlobal);
+		}
+		// with the suite's fixture config restored, the hint agrees with loadConfig()
+		const merged = configT7.loadConfig();
+		const restored = reportCapsHint();
+		check(
+			"caps-hint-matches-merged-config",
+			restored.includes(`capped on disk at ${merged.reportCapBytes} bytes`) && restored.includes(`under ${merged.maxAttachedReportBytes} bytes`),
+			restored.slice(0, 90),
+		);
+	}
+}
+
 // ---------------------------------------------------------------- cleanup
 section("cleanup");
 
