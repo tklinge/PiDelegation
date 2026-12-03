@@ -80,10 +80,10 @@ these landmarks (in this order):
 ```
 [typecheck] pi: /home/<you>/.local/lib/node_modules/@earendil-works/pi-coding-agent (v<the pi you ran>)
 [typecheck] OK — no type errors
-> biome lint
-Checked 17 files in NNms. No fixes applied.          ← exit 0, zero diagnostics
+> biome lint --error-on-warnings
+Checked 18 files in NNms. No fixes applied.          ← exit 0, zero diagnostics
 > biome format
-Checked 17 files in NNms. No fixes applied.          ← exit 0, tree already formatted
+Checked 18 files in NNms. No fixes applied.          ← exit 0, tree already formatted
 ALL GUARD TESTS PASSED
 ALL TOOLS TESTS PASSED
 ALL REVIEW FOUNDATION TESTS PASSED

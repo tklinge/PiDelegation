@@ -52,7 +52,7 @@
     "test": "node test/guards.test.mjs && node test/tools.test.mjs && node test/review.test.mjs && node test/transcript.test.mjs && node test/overlay.test.mjs",
     "test:load": "pi -p --no-extensions -e .pi/extensions/delegation --thinking off \"/delegation-test\"",
     "typecheck": "node scripts/typecheck.mjs",
-    "lint": "biome lint",
+    "lint": "biome lint --error-on-warnings",
     "format": "biome format",
     "format:write": "biome format --write",
     "check": "npm run typecheck && npm run lint && npm run format && npm test && npm run test:load"

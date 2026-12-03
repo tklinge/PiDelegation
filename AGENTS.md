@@ -150,13 +150,16 @@ checks — an npm user installs pi plus the extension, nothing else.
   `exactOptionalPropertyTypes` (46 sites) and
   `noPropertyAccessFromIndexSignature` (115 sites) — shape noise, no bug class
   behind either.
-- `npm run lint` — bare `biome lint`; the **scope lives in `biome.json`**
+- `npm run lint` — `biome lint --error-on-warnings`; the **scope lives in
+  `biome.json`**
   (`files.includes`: the extension's `.ts` files plus `test/`'s `.mjs`; `local/`
   and `node_modules/` drop out via `vcs.useIgnoreFile`). Rules stay at biome's
-  `recommended` preset with exactly one exception, `style/useTemplate: "off"`:
-  its 57 findings sat on model-facing strings (the worker protocol text and the
-  tool descriptions), where "fixing" the style means re-flowing prompt content
-  nobody asked to change. Any further `off`/override needs a finding it
+  `recommended` preset with exactly two deviations, both in `style`: one
+  **off** (`useTemplate` — its 57 findings sat on model-facing strings, the
+  worker protocol text and the tool descriptions, where "fixing" the style means
+  re-flowing prompt content nobody asked to change) and one **escalated to
+  `error`** (`noNonNullAssertion`, zero findings today, so the escalation is
+  free; see the severity note below). Any further `off`/override needs a finding it
   silences, cited in the commit message — `noConsole` fires zero times under
   2.6.9 recommended, so it gets no override. Findings that must stay as written
   carry a `biome-ignore` with its reason; four sites today: the empty-mission
@@ -165,6 +168,30 @@ checks — an npm user installs pi plus the extension, nothing else.
   the intended tool error), the two deliberate grouping blocks in
   `test/tools.test.mjs`, and the two-space marker regex in
   `test/guards.test.mjs`.
+- **Lint severity is the gate's blind spot, so it is configured, not assumed
+  (owner decision, 2026-12-02).** Biome only fails the process on *error*
+  severity, and `recommended` ships rules at warn and info too — so a tree can
+  drift and `npm run check` still prints green. Measured, not theorised: an
+  added `"constructor" in o && o.hasOwnProperty(k)` yields
+  `lint/suspicious/noPrototypeBuiltins` at **warn**, bare `biome lint` exits
+  **0**, and `biome lint --error-on-warnings` exits **1**. That is not
+  hypothetical — the code-quality pass of 2026-12-02 regressed lint from 0
+  findings to 4 (2 warn + 2 info) and the gate stayed green the whole way
+  through. Two consequences:
+  - `lint` runs with `--error-on-warnings`, which closes the warn class for
+    every rule at once, with no per-rule maintenance.
+  - Where a rule matters enough to be fatal at *info* too, escalate **that rule**
+    in `biome.json` (e.g. `"noNonNullAssertion": "error"`) so the exit code
+    follows the config and no flag is needed to remember it. **Never escalate a
+    group** (`"complexity": "error"`): a group-level severity enables *every*
+    rule in the group, not the recommended subset, which measured 146 findings
+    on this tree and would quietly void the "recommended preset" policy above.
+  - **Info-level findings are still invisible to the gate** unless escalated —
+    `--error-on-warnings` does not catch them. So: when a new info finding
+    appears, either fix it or escalate that rule in the same commit, and cite
+    the finding, exactly as the `off` rule above requires.
+  This is the same move as chaining `format` into `check`: the guarantee is
+  enforced by the gate rather than remembered by the worker.
 - **The formatter is enabled** (reverses the earlier "off, permanently" —
   adopted 2026-12-02 in its own isolated commit, as the standing rule required).
   `biome.json` → `formatter: { enabled: true, indentStyle: "tab", lineWidth: 180 }` —

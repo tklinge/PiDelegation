@@ -317,7 +317,11 @@ Both self-preflight in ≤30s when the server is down and are single-instance:
   copies instead of installing our own is the point: the types being checked
   are the ones the running pi ships, which is what keeps the no-pin policy
   honest.
-- `npm run lint` is Biome lint; `npm run format` is Biome format (enabled by
+- `npm run lint` is Biome lint with `--error-on-warnings` (biome fails the
+  process only on error severity, so without the flag a warning-level finding
+  passes the gate — run it through `npm run lint` rather than `npx biome lint`
+  by hand, which is the un-flagged form and will disagree with the gate);
+  `npm run format` is Biome format (enabled by
   decision, house settings: tabs, 180 cols — the churn was 15 files,
   +2,277/−1,278, versus 14,065 lines at Biome's default 80). Both are in
   `npm run check`; fix formatting yourself with `npm run format:write`.

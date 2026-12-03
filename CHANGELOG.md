@@ -522,6 +522,16 @@ before and after, not asserted.
   `Object.prototype.hasOwnProperty.call` → `Object.hasOwn`; no new
   `biome-ignore`, no rule turned off. guards 159 → 160, so the battery stands
   at 1,217 checks.
+- **Lint severity is now configured so the gate cannot miss findings again.**
+  `lint` runs `biome lint --error-on-warnings`, and `style.noNonNullAssertion`
+  is escalated to `error` in `biome.json` (zero findings today, so it costs
+  nothing and makes the plan's zero-`!` guarantee enforced rather than
+  instructed). Reproduced on the rule that actually slipped: `noPrototypeBuiltins`
+  at warn → bare `biome lint` exits **0**, with the flag exits **1**. Escalation
+  is per-rule on purpose: a group-level severity (`"complexity": "error"`)
+  enables every rule in the group, not the recommended subset, and measured 146
+  findings here. Info-level findings remain invisible to the gate, so the new
+  rule is fix-or-escalate in the same commit whenever one appears.
 - **23 wrong comments fixed in the extension** — stale section cites, comments
   describing behavior the code no longer has, and citations pointing at the
   wrong mechanism.
