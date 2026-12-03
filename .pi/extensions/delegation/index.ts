@@ -2342,8 +2342,11 @@ function registerTools(pi: ExtensionAPI): void {
 			if (plan) {
 				const done = plan.tasks.filter((t) => t.status === "done").length;
 				const notDoneAll = plan.tasks.filter((t) => t.status !== "done" && t.status !== "running");
-				// same split as complete_plan's warning: a not-done task with a live successor is
-				// closed by resume, not an open problem (see resumedInto)
+				// the same resume split as complete_plan's warning (see resumedInto): a not-done task
+				// whose successor still exists in the plan is closed by resume, not an open problem.
+				// The POPULATIONS differ, though: complete_plan counts `running` inside its not-done
+				// set, while `notDoneAll` here drops `running` (reported separately as `runningTasks`),
+				// so a live task is never counted as open AND as running.
 				const closedResume = notDoneAll.filter((t) => resumedInto(t, plan) !== null);
 				const notDone = notDoneAll.length - closedResume.length;
 				const runningTasks = plan.tasks.filter((t) => t.status === "running").length;
@@ -2478,7 +2481,10 @@ function registerTools(pi: ExtensionAPI): void {
 			// works in that repo with those same tools) while a scout with no active plan is composed
 			// without them. Composed HERE, always: the `executeTask` default prompt carries no
 			// planContext, and the requirement text names "the ARTIFACT DIR named in the mission" —
-			// a scout must actually be given that dir, because it is the dir the copy-back collects.
+			// the copy-back collects that dir, so the scout has to be told about it. Naming it is
+			// conditional on `cfg.planDocPointer` (default true): with the flag off the scout's mission
+			// carries no PLAN OF RECORD block at all, while `copyScoutArtifactsToActivePlan` below
+			// still copies the scratch artifact dir into the active plan.
 			const scoutPlan = getActivePlan();
 			const scoutMissionPrompt = buildMissionPrompt({
 				taskId,
@@ -2593,7 +2599,9 @@ function registerTools(pi: ExtensionAPI): void {
 				};
 			} finally {
 				// the scout owns the widget line only while it runs: hand it back to the active
-				// plan (its own idle/running line) or clear it outright when there is no plan
+				// plan or clear it outright when there is no plan. `setPlanWidget(ctx, restore, null)`
+				// takes `widgetLines`' no-running branch, so what comes back is the plan's IDLE line —
+				// a plan task still running in this session is not restored as running by this call.
 				runningPlans.delete(plan.id);
 				const restore = getActivePlan();
 				if (restore) setPlanWidget(ctx, restore, null);
@@ -2618,8 +2626,12 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 	if (resumeMatch) {
 		const planArg = resumeMatch[1];
 		if (!planArg) {
-			// unreachable for this pattern — `(?::(t\d+))?` is the only optional group, so a
-			// successful match always binds group 1 to at least one non-space character
+			// Unreachable for this pattern: `(\S+)` is required and greedy, so a successful match
+			// always binds group 1 to at least one non-space character — the `!planArg` branch exists
+			// only to narrow the `string | undefined` from `noUncheckedIndexedAccess`. The group that
+			// really is dead is group 2: greedy `\S+` swallows the `:tN` suffix (the whole token is
+			// non-space), so `resumeMatch[2]` is always undefined and the `[:tN]` form named by the
+			// usage line above never selects a task — it reads as a plan id and fails to load.
 			emit(ctx, "Usage: /delegation-test --resume <planId>[:tN]");
 			return;
 		}
