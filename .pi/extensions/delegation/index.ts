@@ -2613,6 +2613,23 @@ function registerTools(pi: ExtensionAPI): void {
 
 // ---------------------------------------------------------------- dev command (/delegation-test)
 
+/** Parse the `/delegation-test --resume <planId>[:tN]` form.
+ * Returns `null` for anything that is not a resume form — the caller then treats the whole
+ * argument as a mission, which is how a bare `/delegation-test <mission>` reaches `executeTask`.
+ *
+ * Group 1 EXCLUDES `:` on purpose (`[^\s:]+`). A greedy `(\S+)` there — the obvious spelling —
+ * swallows the `:tN` suffix because the whole token is non-space, so the optional task group
+ * never binds and the `[:tN]` form the usage line advertises silently degrades to a plan id
+ * that fails to load. Plan ids are `YYYYMMDD-HHMMSS-<slug>` and contain no colon, so refusing
+ * the colon in group 1 encodes that invariant instead of relying on backtracking. */
+export function parseDelegationTestResume(args: string): { planId: string; taskId?: string } | null {
+	const m = args.trim().match(/^--resume\s+([^\s:]+)(?::(t\d+))?$/);
+	const planId = m?.[1];
+	if (!planId) return null;
+	const taskId = m?.[2];
+	return taskId ? { planId, taskId } : { planId };
+}
+
 async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Promise<void> {
 	const argStr = args.trim();
 	if (!argStr) {
@@ -2622,20 +2639,9 @@ async function runDelegationTest(args: string, ctx: ExtensionCommandContext): Pr
 
 	const onLine = makeLineSink(ctx);
 
-	const resumeMatch = argStr.match(/^--resume\s+(\S+)(?::(t\d+))?$/);
-	if (resumeMatch) {
-		const planArg = resumeMatch[1];
-		if (!planArg) {
-			// Unreachable for this pattern: `(\S+)` is required and greedy, so a successful match
-			// always binds group 1 to at least one non-space character — the `!planArg` branch exists
-			// only to narrow the `string | undefined` from `noUncheckedIndexedAccess`. The group that
-			// really is dead is group 2: greedy `\S+` swallows the `:tN` suffix (the whole token is
-			// non-space), so `resumeMatch[2]` is always undefined and the `[:tN]` form named by the
-			// usage line above never selects a task — it reads as a plan id and fails to load.
-			emit(ctx, "Usage: /delegation-test --resume <planId>[:tN]");
-			return;
-		}
-		const taskArg = resumeMatch[2];
+	const resume = parseDelegationTestResume(argStr);
+	if (resume) {
+		const { planId: planArg, taskId: taskArg } = resume;
 		const plan = loadPlan(planArg);
 		if (!plan) {
 			emit(ctx, `No such plan: ${planArg}`);

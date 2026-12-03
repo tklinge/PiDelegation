@@ -520,8 +520,9 @@ before and after, not asserted.
   were info-level, which even `--error-on-warnings` ignores. Cleared without
   suppression: two declaration-free section blocks removed and
   `Object.prototype.hasOwnProperty.call` → `Object.hasOwn`; no new
-  `biome-ignore`, no rule turned off. guards 159 → 160, so the battery stands
-  at 1,217 checks.
+  `biome-ignore`, no rule turned off. guards 159 → 160 (the `+1` is
+  `rungit-nongit-child-ran`, which is what makes an empty capture impossible to
+  pass by absence).
 - **Lint severity is now configured so the gate cannot miss findings again.**
   `lint` runs `biome lint --error-on-warnings`, and `style.noNonNullAssertion`
   is escalated to `error` in `biome.json` (zero findings today, so it costs
@@ -532,6 +533,23 @@ before and after, not asserted.
   enables every rule in the group, not the recommended subset, and measured 146
   findings here. Info-level findings remain invisible to the gate, so the new
   rule is fix-or-escalate in the same commit whenever one appears.
+- **Fixed: `/delegation-test --resume <planId>:tN` never selected a task.** The
+  pattern was `^--resume\s+(\S+)(?::(t\d+))?$`; `\S+` is greedy and the whole
+  token is non-space, so it swallowed `:tN` and the task group never bound — the
+  input parsed as a plan id ending in `:t2` and failed to load, while the usage
+  line advertised the form. Group 1 is now `[^\s:]+`, which encodes the actual
+  invariant (plan ids are `YYYYMMDD-HHMMSS-<slug>`, no colons) instead of relying
+  on backtracking. Bounded blast radius: the real `dispatch_task(resumeTaskId)`
+  path passes a structured tool argument and never touches this parser, so
+  production resume was always fine — only the dev command was broken. Found by
+  reading the `index.ts` tail comment-by-comment, not by a failure report: the
+  reason it survived is that `/delegation-test` argument parsing had **no tests
+  at all**, so the parser is now an exported pure function
+  (`parseDelegationTestResume`) with 18 direct checks covering the task form, the
+  plan-only form, whitespace, malformed suffixes (`:9`, `:tx`, `:`, `:T2`), and
+  every non-resume input that must fall through as a mission rather than error.
+  Teeth verified by reverting the pattern in a scratch clone: 8 checks FAIL and
+  the suite exits 1. tools 701 → 719, so the battery stands at 1,235 checks.
 - **23 wrong comments fixed in the extension** — stale section cites, comments
   describing behavior the code no longer has, and citations pointing at the
   wrong mechanism.

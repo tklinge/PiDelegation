@@ -7204,6 +7204,60 @@ section("helper-units-protocol-config-prompts");
 	}
 }
 
+// ---------------------------------------------------------------- dev-command arg parsing
+section("dev-command parsing (/delegation-test --resume)");
+
+{
+	const { parseDelegationTestResume } = await jiti.import(path.join(repoRoot, ".pi/extensions/delegation", "index.ts"));
+	const ID = "20261202-213922-index-ts-tail";
+	const r = (s) => parseDelegationTestResume(s);
+
+	// the regression: `[:tN]` must actually bind a task. The shipped pattern used a greedy
+	// `(\S+)` for the plan id, which swallowed ":t2" (the whole token is non-space), so the task
+	// group never bound and the form the usage line advertises degraded to an unloadable plan id.
+	const withTask = r(`--resume ${ID}:t2`);
+	check("resume-task-suffix-binds", withTask?.planId === ID && withTask?.taskId === "t2", JSON.stringify(withTask));
+	check("resume-task-suffix-multidigit", r(`--resume ${ID}:t12`)?.taskId === "t12", JSON.stringify(r(`--resume ${ID}:t12`)));
+	// and the plan-only form must stay plan-only, not invent a task
+	const planOnly = r(`--resume ${ID}`);
+	check("resume-plan-only-has-no-task", planOnly?.planId === ID && planOnly?.taskId === undefined, JSON.stringify(planOnly));
+	// the id must survive whole (slug digits and hyphens included) — a group that stopped early
+	// would look like a pass while loading the wrong plan
+	check("resume-plan-id-not-truncated", planOnly?.planId === ID && !planOnly?.planId.includes(":"), String(planOnly?.planId));
+
+	// surrounding whitespace is the caller's trim, not part of the id
+	const trimmed = r(`   --resume   ${ID}:t3   `);
+	check("resume-tolerates-surrounding-whitespace", trimmed?.planId === ID && trimmed?.taskId === "t3", JSON.stringify(trimmed));
+
+	// --- non-resume input must return null so it falls through as a MISSION, not error out ---
+	for (const [name, s] of [
+		["resume-plain-mission-is-null", "write the parser and its tests"],
+		["resume-flag-alone-is-null", "--resume"],
+		["resume-missing-id-is-null", "--resume   "],
+		["resume-empty-is-null", ""],
+		["resume-lookalike-flag-is-null", `--resumeX ${ID}`],
+		["resume-trailing-token-is-null", `--resume ${ID} extra`],
+		["resume-space-before-task-is-null", `--resume ${ID} :t2`],
+	]) {
+		check(name, r(s) === null, JSON.stringify(s));
+	}
+
+	// --- malformed task suffixes must NOT silently become a plan-only resume: a wrong-but-
+	// accepted parse would resume the wrong thing, which is worse than falling through ---
+	for (const [name, s] of [
+		["resume-non-t-suffix-is-null", `--resume ${ID}:9`],
+		["resume-non-numeric-task-is-null", `--resume ${ID}:tx`],
+		["resume-empty-suffix-is-null", `--resume ${ID}:`],
+		["resume-colon-only-is-null", "--resume :t2"],
+		["resume-uppercase-task-is-null", `--resume ${ID}:T2`],
+		// documented consequence of excluding `:` from the plan-id group: a slug containing a
+		// colon is not a plan id this tool can accept. Plan ids are `YYYYMMDD-HHMMSS-<slug>`.
+		["resume-colon-in-slug-is-null", "--resume 2026-12-02:odd:t2"],
+	]) {
+		check(name, r(s) === null, JSON.stringify(s));
+	}
+}
+
 // ---------------------------------------------------------------- cleanup
 section("cleanup");
 
